@@ -424,6 +424,9 @@ bool App::init() {
                                       m_ui->FindControl("prop_color"),
                                       m_ui->FindControl("prop_visible"),
                                       m_ui->FindControl("prop_enabled"));
+        if (auto b = m_ui->FindControl("propSlots"); b.IsValid())
+            b.SetCallback(PropertyNames::kEventClick,
+                          [this](const Event&) { if (m_canvas) m_canvas->ShowSlotManagerDialog(); });
     }
 
     // 初始化基准尺寸（同时捕获主窗口句柄——仅此一窗时 [0] 即主窗）
@@ -732,6 +735,7 @@ void App::registerActions() {
         "onMenuImportJson", "onMenuExportJson", "onMenuExportCode", "onMenuExportCpp",
         "onMenuExportReport", "onMenuExit",
         "onMenuUndo", "onMenuRedo", "onMenuCopy", "onMenuPaste", "onMenuDelete",
+        "onMenuSlots",
         "onMenuEditJson", "onMenuTheme", "onMenuThemeJson",
         "onMenuThemeLight", "onMenuThemeDark", "onMenuThemeLoad",
         "onMenuCreateComponent", "onMenuEditComponent",
@@ -938,6 +942,10 @@ void App::registerActions() {
             }));
         } else if (std::string(name) == "onMenuDelete") {
             m_ui->RegisterAction(name, guard([this](Control) { if (m_canvas) m_canvas->deleteSelected(); }));
+        } else if (std::string(name) == "onMenuSlots") {
+            m_ui->RegisterAction(name, guard([this](Control) {
+                if (m_canvas) m_canvas->ShowSlotManagerDialog();
+            }));
         } else if (std::string(name).rfind("onMenuZoom", 0) == 0) {
             // 视图菜单缩放档（onMenuZoomNN → NN%）——与工具栏档位同路径
             const float z = std::stof(std::string(name).substr(10)) / 100.0f;
@@ -1853,11 +1861,17 @@ int App::run(int autoSeconds) {
 
         m_ui->Update(delta);
         if (m_canvas) {
+            m_canvas->SetExternalOverlay(
+                (m_canvasSizeDlg.IsValid() &&
+                 m_canvasSizeDlg.GetBool(PropertyNames::kPopupVisible)) ||
+                (m_resDlg.IsValid() &&
+                 m_resDlg.GetBool(PropertyNames::kPopupVisible)));
             m_canvas->TickInput();                    // 画布交互（放置/选中/拖动）
             if (m_sdl.getMouseState) {
                 float mx = 0, my = 0;
                 const unsigned btn = m_sdl.getMouseState(&mx, &my);
                 m_canvas->DragCodeEditor(mx, my, (btn & 1u) != 0);
+                m_canvas->DragSlotDialog(mx, my, (btn & 1u) != 0);
             }
             m_canvas->UpdateViewport((float)delta);
         }

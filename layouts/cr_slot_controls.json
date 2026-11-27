@@ -1,0 +1,201 @@
+﻿{
+  "viewport": {
+    "width": 960,
+    "height": 600,
+    "background": "#202020FF"
+  },
+  "controls": [
+    {
+      "type": "menu-bar",
+      "id": "slotMenu",
+      "rect": {
+        "x": 0,
+        "y": 0,
+        "w": 960,
+        "h": 32
+      },
+      "menus": [
+        {
+          "caption": "文件",
+          "items": [
+            {
+              "caption": "新建",
+              "leadingControl": {
+                "type": "label",
+                "id": "menuLead",
+                "caption": "M"
+              }
+            },
+            {
+              "type": "separator"
+            },
+            {
+              "caption": "退出"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "tree-view",
+      "id": "slotTree",
+      "rect": {
+        "x": 16,
+        "y": 48,
+        "w": 300,
+        "h": 240
+      },
+      "items": [
+        {
+          "id": "n1",
+          "label": "模块",
+          "expanded": true,
+          "leadingControl": {
+            "type": "check-box",
+            "checked": true,
+            "id": "treeLead"
+          },
+          "editorControl": {
+            "type": "edit-box",
+            "caption": "行内编辑",
+            "id": "treeEdit"
+          },
+          "editorWidth": 160,
+          "editorGap": 6,
+          "editorAlign": "mid-left",
+          "rowHeight": 30,
+          "children": [
+            {
+              "id": "n2",
+              "label": "子节点"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "list-view",
+      "id": "slotList",
+      "rect": {
+        "x": 336,
+        "y": 48,
+        "w": 300,
+        "h": 240
+      },
+      "columns": [
+        {
+          "title": "名称",
+          "width": 180,
+          "leadingControl": {
+            "type": "label",
+            "id": "colLead",
+            "caption": "C",
+            "alignment": "center"
+          }
+        },
+        {
+          "title": "值",
+          "width": 100
+        }
+      ],
+      "rows": [
+        {
+          "id": "r1",
+          "leadingControl": {
+            "type": "check-box",
+            "checked": true,
+            "id": "rowLead"
+          },
+          "cells": [
+            "Alpha",
+            "1"
+          ],
+          "cellControls": [
+            {
+              "col": 1,
+              "layout": "fill",
+              "control": {
+                "type": "button",
+                "caption": "编辑",
+                "id": "cellCtl"
+              }
+            }
+          ]
+        },
+        {
+          "id": "r2",
+          "cells": [
+            "Beta",
+            "2"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "tab-control",
+      "id": "slotTab",
+      "rect": {
+        "x": 660,
+        "y": 48,
+        "w": 284,
+        "h": 240
+      },
+      "tabs": [
+        {
+          "title": "页 1",
+          "leadingControl": {
+            "type": "check-box",
+            "checked": true,
+            "id": "tabLead"
+          },
+          "page": {
+            "type": "panel",
+            "id": "slotPage1",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "w": 284,
+              "h": 210
+            },
+            "layout": "v-flow"
+          }
+        },
+        {
+          "title": "页 2",
+          "page": {
+            "type": "panel",
+            "id": "slotPage2",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "w": 284,
+              "h": 210
+            },
+            "layout": "v-flow"
+          }
+        }
+      ]
+    },
+    {
+      "type": "status-bar",
+      "id": "slotBar",
+      "rect": {
+        "x": 0,
+        "y": 568,
+        "w": 960,
+        "h": 32
+      },
+      "items": [
+        {
+          "id": "s1",
+          "text": "就绪",
+          "leadingControl": {
+            "type": "check-box",
+            "id": "barLead",
+            "checked": true
+          }
+        }
+      ]
+    }
+  ]
+}

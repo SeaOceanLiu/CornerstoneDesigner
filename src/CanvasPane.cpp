@@ -13,6 +13,7 @@
 #include "Designer/ConstDef.h"
 
 #include "Designer/ControlModel.h"
+#include "Designer/SlotModel.h"
 
 #include "UICornerstone.h"
 #include "Control.h"
@@ -327,6 +328,11 @@ std::string sanitizePropValue(const std::string& prop, std::string s) {
 }  // namespace
 
 namespace Designer {
+
+static std::string slotTargetMatchKey(const std::vector<std::string>& path,
+                                      const std::string& slotKey,
+                                      bool cellEntry, int cellCol);
+static std::string menuItemMatchKey(const std::string& itemPath);
 
 static void stripGhostJson(nlohmann::json& j);   // C4：JSON 视图/载入剥离幽灵（定义见 F3.5 段）
 static std::string wrapDialogText(const std::string& text, size_t width);   // 通知/确认对话框换行
@@ -995,6 +1001,24 @@ static std::string controlTypeOf(const std::string& tb) {
     return "panel";
 }
 
+// 引擎控件类型串 → 工具箱 id（controlTypeOf 的反查；槽控件 JSON 复用普通创建路径）。
+static const char* toolboxIdOfControlType(const std::string& type) {
+    static const std::pair<const char*, const char*> kMap[] = {
+        { "button", "tBtn" },   { "label", "tLabel" },   { "image", "tImage" },
+        { "check-box", "tCheck" }, { "edit-box", "tEdit" }, { "text-area", "tArea" },
+        { "progress-bar", "tBar" }, { "slider", "tSlider" }, { "scroll-bar", "tScroll" },
+        { "shape", "tShape" },  { "panel", "tPanel" },   { "win-frame", "tWin" },
+        { "splitter", "tSplit" }, { "tab-control", "tTabs" }, { "combo-box", "tCombo" },
+        { "list-view", "tList" }, { "tree-view", "tTree" }, { "numeric-up-down", "tNum" },
+        { "color-picker", "tColor" }, { "menu-bar", "tMenu" }, { "status-bar", "tStatus" },
+        { "animation", "tAni" }, { "dialog", "tDialog" }, { "context-menu", "tCtx" },
+        { "popup", "tPopup" }, { "confirm-popup", "tConfirm" },
+    };
+    for (const auto& m : kMap)
+        if (type == m.first) return m.second;
+    return nullptr;
+}
+
 // P1-a/P1-b：容器类控件（内容区可承载子控件——WinFrame 严格 ClientPanel）
 static bool isContainerType(const std::string& type) {
     return type == "panel" || type == "win-frame" ||
@@ -1317,6 +1341,9 @@ bool CanvasPane::hitTest(float cx, float cy, std::string& outId) {
 }
 
 ControlModel* CanvasPane::findModel(const std::string& id) {
+    if (m_slotPropEditActive && m_slotPropPlaced.model &&
+        id == m_slotPropPlaced.model->props.id)
+        return m_slotPropPlaced.model.get();
     for (auto& it : m_items)
         if (it.model->props.id == id) return it.model.get();
     return nullptr;
@@ -1379,6 +1406,8 @@ void CanvasPane::SetStatePreview(int mode) {
 
 // P2 多选：选择集统一入口（去重/过滤失效 id；末位=主选）——手柄/外框/面板/树/对齐启用同步。
 void CanvasPane::setSelection(std::vector<std::string> ids) {
+    if (m_slotPropEditActive && !m_slotPropEditClosing)
+        endSlotPropEdit(false);   // 切换选中/树选择：结束槽属性临时编辑
     commitPendingIdRename();   // 切换选中前先提交未完成的 id 编辑
     std::vector<std::string> norm;
     for (const auto& id : ids) {
@@ -1420,6 +1449,8 @@ void CanvasPane::setSelection(std::vector<std::string> ids) {
 
 // 选中画布（Bench）——空白单击路径；与控件选择互斥（setSelection 清 bench 标记）。
 void CanvasPane::selectBench() {
+    if (m_slotPropEditActive && !m_slotPropEditClosing)
+        endSlotPropEdit(false);
     commitPendingIdRename();   // 切换画布前先提交未完成的 id 编辑
     m_benchSelected = true;
     m_selIds.clear();
@@ -1447,6 +1478,11 @@ void CanvasPane::toggleSelection(const std::string& id) {
 // P2 多选：次级选中外框（主选由 HandleControl 呈现）——橙 1px 描边，池化复用。
 void CanvasPane::updateSelOutlines() {
     if (!m_viewport) return;
+    if (m_slotPropEditActive) {
+        for (auto& o : m_selOutlines)
+            if (o.IsValid()) o.SetBool(PropertyNames::kVisible, 0);
+        return;
+    }
     const size_t need = m_selIds.size() > 1 ? m_selIds.size() - 1 : 0;
     while (m_selOutlines.size() < need) {
         Control p = m_viewport->CreatePanel(0, 0, 1, 1);
@@ -1838,8 +1874,63 @@ void CanvasPane::AlignSelection(int mode) {
 void CanvasPane::fillPropertyPanel() {
     if (!m_propX.IsValid()) return;
     m_propSync = true;
+    if (m_ui) {
+        if (auto b = m_ui->FindControl("propSlots"); b.IsValid()) {
+            bool en = false;
+            if (!m_slotPropEditActive && !m_benchSelected && m_selIds.size() == 1) {
+                const ControlModel* mm = findModel(m_selectedId);
+                en = mm && isSlotHost(mm->props.type);
+            }
+            b.SetBool(PropertyNames::kEnabled, en);
+        }
+    }
     if (m_propVisible.IsValid()) m_propVisible.SetBool(PropertyNames::kVisible, true);   // 画布选中曾隐藏 → 恢复
     if (m_propEnabled.IsValid()) m_propEnabled.SetBool(PropertyNames::kVisible, true);
+    if (m_slotPropEditActive && m_slotPropPlaced.model) {
+        // 槽控件临时属性对象：几何由宿主管理（只读回显），caption/可见/启用/动态 schema 行可编辑
+        const ControlModel& sm = *m_slotPropPlaced.model;
+        const Control& sc = m_slotPropPlaced.ctl;
+        const UIRect gr = sc.IsValid() ? sc.GetRect() : UIRect{};
+        m_propX.SetBool(PropertyNames::kEnabled, false);
+        m_propY.SetBool(PropertyNames::kEnabled, false);
+        m_propW.SetBool(PropertyNames::kEnabled, false);
+        m_propH.SetBool(PropertyNames::kEnabled, false);
+        m_propX.SetFloat(PropertyNames::kValue, gr.x);
+        m_propY.SetFloat(PropertyNames::kValue, gr.y);
+        m_propW.SetFloat(PropertyNames::kValue, gr.w);
+        m_propH.SetFloat(PropertyNames::kValue, gr.h);
+        const bool noText = (sm.props.type == "image" || sm.props.type == "animation");
+        if (m_propCaption.IsValid()) {
+            m_propCaption.SetBool(PropertyNames::kVisible, !noText);
+            m_propCaption.SetString(PropertyNames::kTextContent,
+                sm.props.extended.value("caption", std::string()));
+        }
+        if (m_propColor.IsValid()) m_propColor.SetBool(PropertyNames::kVisible, false);
+        if (m_propVisible.IsValid()) {
+            const bool visExpr = sm.props.extended.contains("visible") &&
+                                 sm.props.extended["visible"].is_string();
+            m_propVisible.SetBool(PropertyNames::kChecked, sm.props.visible);
+            m_propVisible.SetBool(PropertyNames::kTriState, visExpr ? 1 : 0);
+            if (visExpr) m_propVisible.SetEnum(PropertyNames::kCheckState,
+                                               PropertyNames::kCheckIndeterminate);
+            m_propVisible.SetBool(PropertyNames::kEnabled, visExpr ? 0 : 1);
+        }
+        if (m_propEnabled.IsValid()) {
+            const bool enExpr = sm.props.extended.contains("enabled") &&
+                                sm.props.extended["enabled"].is_string();
+            const bool en = sm.props.extended.contains("enabled") &&
+                            sm.props.extended["enabled"].is_boolean()
+                                ? sm.props.extended["enabled"].get<bool>()
+                                : (sc.IsValid() ? sc.GetBool(PropertyNames::kEnabled) : true);
+            m_propEnabled.SetBool(PropertyNames::kChecked, en);
+            m_propEnabled.SetBool(PropertyNames::kTriState, enExpr ? 1 : 0);
+            if (enExpr) m_propEnabled.SetEnum(PropertyNames::kCheckState,
+                                              PropertyNames::kCheckIndeterminate);
+            m_propEnabled.SetBool(PropertyNames::kEnabled, enExpr ? 0 : 1);
+        }
+        m_propSync = false;
+        return;
+    }
     if (m_benchSelected) {
         // 画布（Bench）：X/Y 无意义（只读 0）；W/H = 设计画布尺寸（可编辑 → SetCanvasSize）；
         // caption/颜色/可见/启用 隐藏（画布行在动态区）
@@ -2096,6 +2187,7 @@ void CanvasPane::applyCaptionTo(const std::string& id, const std::string& v) {
 // （类型分派；caption 直控结果存 model.extended，CheckBox recreate 后拖动结束恢复用）。
 void CanvasPane::writeColorSlotTo(const std::string& id, const std::string& prop,
                                   const std::string& grpName, const UIColor& c) {
+    if (m_propSync) return;   // 面板回填/行创建中的程序化取色不写模型、不入撤销
     ControlModel* m = findModel(id);
     PlacedControl* pc = placedById(id);
     if (!m || !pc || !pc->ctl.IsValid()) return;
@@ -2182,6 +2274,9 @@ void CanvasPane::syncContextMenuItems(ControlModel& m, const nlohmann::json& old
     (void)oldItems;
     PlacedControl* pc = placedById(m.props.id);
     if (!pc || !m_viewport || m_ctxMenuSyncing) return;
+    // CR20261126001：ContextMenu 内部 MenuPanel 句柄不可达，条目槽画布直显待引擎
+    // 补 C ABI；这里先清空旧缓存（如有），预览/导出不受影响。
+    clearSlotGhosts(m.props.id);
     m_ctxMenuSyncing = true;
     // items 重建会销毁旧 ContextMenu；先以引擎当前外框回写模型，避免拖动后
     // 因模型尚未同步而把菜单重建回旧位置。
@@ -2221,6 +2316,29 @@ void CanvasPane::syncContextMenuItems(ControlModel& m, const nlohmann::json& old
                 Control mi = m_viewport->ContextMenuAddItemEx(
                     pc->ctl, caption, items[i].value("shortcut", ""));
                 if (!mi.IsValid()) continue;
+                // CR20261126001：画布直显条目槽（借用语义；MenuPanel 内部句柄不可达，
+                // 用 ContextMenuAddItemEx 返回的 MenuItem 句柄直接挂载）。
+                if (items[i].contains("leadingGap") && items[i]["leadingGap"].is_number())
+                    m_viewport->MenuItemSetLeadingGap(mi, items[i]["leadingGap"].get<float>());
+                if (items[i].contains("leadingControl") &&
+                    items[i]["leadingControl"].is_object()) {
+                    Control ghost = createSlotGhost(items[i]["leadingControl"],
+                                                    "ctx:" + std::to_string(i) + " leadingControl");
+                    if (ghost.IsValid()) {
+                        if (m_viewport->MenuItemSetLeadingControl(mi, &ghost)) {
+                            SlotGhost g;
+                            g.ctl = ghost;
+                            g.host = mi;
+                            g.matchKey = slotTargetMatchKey(
+                                { "items", std::to_string(i) },
+                                PropertyNames::kJsonLeadingControl, false, -1);
+                            g.kind = SlotGhostKind::ContextItem;
+                            m_slotGhosts[m.props.id].push_back(std::move(g));
+                        } else {
+                            ghost.Destroy();
+                        }
+                    }
+                }
                 if (items[i].contains("events") && items[i]["events"].is_object()) {
                     const std::string h = items[i]["events"].value("onClick", std::string());
                     if (!h.empty()) {
@@ -2235,6 +2353,10 @@ void CanvasPane::syncContextMenuItems(ControlModel& m, const nlohmann::json& old
         }
     }
     m_ctxMenuSyncing = false;
+    if (auto it = m_slotGhosts.find(m.props.id);
+        it != m_slotGhosts.end() && !it->second.empty())
+        std::printf("[Slots] canvas context ghosts: %s x%zu\n",
+                    m.props.id.c_str(), it->second.size());
     // CR20261112002：引擎负责 MenuPanel → ContextMenu 外框同步；设计器只把
     // 最终外框尺寸回写模型，保留 x/y（不再用临时 MenuPanel 测量）。
     if (pc->ctl.IsValid()) {
@@ -2289,8 +2411,16 @@ static std::vector<std::string> splitNonEmptyLines(const std::string& text) {
 // （ClearItems + AddItem；引擎无 GetItem 读回——模型为数据源）。
 void CanvasPane::applyComboItemsText(ControlModel& m, const std::string& text) {
     const std::vector<std::string> labels = splitNonEmptyLines(text);
+    const nlohmann::json oldItems = m.props.extended.value("items", nlohmann::json::array());
     nlohmann::json arr = nlohmann::json::array();
-    for (const auto& l : labels) arr.push_back({ {"label", l}, {"value", l} });
+    for (size_t i = 0; i < labels.size(); ++i) {
+        const bool reuse = oldItems.is_array() && i < oldItems.size() && oldItems[i].is_object();
+        nlohmann::json e = reuse ? oldItems[i] : nlohmann::json::object();
+        e["label"] = labels[i];
+        if (!e.contains("value") || !e["value"].is_string() || e["value"].get<std::string>().empty())
+            e["value"] = labels[i];
+        arr.push_back(std::move(e));
+    }
     m.props.extended["items"] = std::move(arr);
     syncComboItems(m);
     commitUndo("struct:" + m.props.id);   // F2.5：combo items 编辑（0.7s 合并）
@@ -2438,7 +2568,15 @@ void CanvasPane::applyStatusBarItemsText(ControlModel& m, const std::string& tex
     nlohmann::json arr = nlohmann::json::array();
     for (size_t i = 0; i < segs.size(); ++i) {
         const StructItemAttrs& a = segs[i].a;
-        nlohmann::json e = { {"id", "stb_" + std::to_string(i)}, {"text", segs[i].text} };
+        const bool reuse = oldItems.is_array() && i < oldItems.size() && oldItems[i].is_object();
+        nlohmann::json e = reuse ? oldItems[i] : nlohmann::json::object();
+        if (!e.contains("id") || !e["id"].is_string() || e["id"].get<std::string>().empty())
+            e["id"] = "stb_" + std::to_string(i);
+        e["text"] = segs[i].text;
+        for (const char* k : { "background-color", "hover-background-color", "text-color",
+                               "font-size", "font-name", "text-shadow",
+                               "text-shadow-offset-x", "text-shadow-offset-y" })
+            e.erase(k);
         if (!a.bg.empty()) e["background-color"] = a.bg;
         if (!a.hoverBg.empty()) e["hover-background-color"] = a.hoverBg;
         if (!a.tc.empty()) e["text-color"] = a.tc;
@@ -2469,6 +2607,7 @@ void CanvasPane::applyStatusBarItemsText(ControlModel& m, const std::string& tex
 void CanvasPane::syncStatusBarItems(ControlModel& m, const nlohmann::json& oldItems) {
     PlacedControl* pc = placedById(m.props.id);
     if (!pc || !pc->ctl.IsValid() || !m_ui) return;
+    clearSlotGhosts(m.props.id);   // 画布直显：旧段槽随段移除/替换
     if (oldItems.is_array())
         for (const auto& it : oldItems)
             if (it.is_object() && it.contains("id"))
@@ -2510,6 +2649,7 @@ void CanvasPane::syncStatusBarItems(ControlModel& m, const nlohmann::json& oldIt
             ? arr[(size_t)i]["events"].value("onClick", std::string()) : std::string();
         if (!h.empty()) std::printf("[Events] %s status:%d: %s\n", cid.c_str(), i, h.c_str());
     });
+    syncSlotGhosts(m);   // 画布直显：段 leadingControl
 }
 
 static UIColor hexToColor(const std::string& hex);   // 定义见后（拖动恢复段）
@@ -2535,8 +2675,16 @@ void CanvasPane::applyListColumnsText(ControlModel& m, const std::string& text) 
     const nlohmann::json oldCols = m.props.extended.value("columns", nlohmann::json::array());
     const int oldColCount = oldCols.is_array() ? (int)oldCols.size() : 0;
     nlohmann::json arr = nlohmann::json::array();
-    for (const auto& c : cols) {
-        nlohmann::json e = { {"title", c.title}, {"width", c.width} };
+    for (size_t i = 0; i < cols.size(); ++i) {
+        const Col& c = cols[i];
+        const bool reuse = oldCols.is_array() && i < oldCols.size() && oldCols[i].is_object();
+        nlohmann::json e = reuse ? oldCols[i] : nlohmann::json::object();
+        e["title"] = c.title;
+        e["width"] = c.width;
+        for (const char* k : { "header-background", "header-color", "header-size",
+                               "header-font-name", "header-shadow",
+                               "header-shadow-offset-x", "header-shadow-offset-y" })
+            e.erase(k);
         if (!c.a.bg.empty()) e["header-background"] = c.a.bg;
         if (!c.a.tc.empty()) e["header-color"] = c.a.tc;
         if (c.a.fontSize > 0) e["header-size"] = c.a.fontSize;
@@ -2595,7 +2743,14 @@ static std::string fieldUnescape(const std::string& s, const char* special);
 // 统一属性序；单元格字体名引擎暂不支持——模型保留）+ 引擎重放。
 void CanvasPane::applyListRowsText(ControlModel& m, const std::string& text) {
     const std::vector<std::string> lines = splitNonEmptyLines(text);
+    const nlohmann::json old = m.props.extended.value("rows", nlohmann::json::array());
     nlohmann::json arr = nlohmann::json::array();
+    std::set<std::string> usedRowIds;
+    if (old.is_array())
+        for (const auto& r : old)
+            if (r.is_object() && r.contains("id") && r["id"].is_string() &&
+                !r["id"].get<std::string>().empty())
+                usedRowIds.insert(r["id"].get<std::string>());
     for (size_t i = 0; i < lines.size(); ++i) {
         nlohmann::json cells = nlohmann::json::array();
         for (const auto& seg : splitUnescaped(lines[i], '|')) {
@@ -2619,9 +2774,20 @@ void CanvasPane::applyListRowsText(ControlModel& m, const std::string& text) {
                 cells.push_back(std::move(e));
             }
         }
-        arr.push_back({ {"id", "row_" + std::to_string(i)}, {"cells", cells} });
+        const bool reuse = old.is_array() && i < old.size() && old[i].is_object();
+        nlohmann::json row = reuse ? old[i] : nlohmann::json::object();
+        if (!row.contains("id") || !row["id"].is_string() || row["id"].get<std::string>().empty()) {
+            // 新行统一 r<0-based 下标>；旧 id 原样保留
+            const std::string base = "r" + std::to_string(i);
+            std::string id = base;
+            int suffix = 2;
+            while (usedRowIds.count(id)) id = base + "_" + std::to_string(suffix++);
+            row["id"] = id;
+        }
+        usedRowIds.insert(row["id"].get<std::string>());
+        row["cells"] = std::move(cells);   // leadingControl/cellControls 等槽字段保留
+        arr.push_back(std::move(row));
     }
-    const nlohmann::json old = m.props.extended.value("rows", nlohmann::json::array());
     const int oldCount = old.is_array() ? (int)old.size() : 0;
     m.props.extended["rows"] = std::move(arr);
     syncListRows(m, oldCount);
@@ -2633,6 +2799,7 @@ void CanvasPane::applyListRowsText(ControlModel& m, const std::string& text) {
 void CanvasPane::syncListRows(ControlModel& m, int engineRowCount) {
     PlacedControl* pc = placedById(m.props.id);
     if (!pc || !pc->ctl.IsValid() || !m_ui) return;
+    clearSlotGhosts(m.props.id);   // 画布直显：旧行/列/cell 槽随行重建
     const nlohmann::json rows = m.props.extended.value("rows", nlohmann::json::array());
     if (!rows.is_array()) return;
     for (int i = engineRowCount - 1; i >= 0; --i) m_viewport->ListViewRemoveRow(pc->ctl, i);
@@ -2673,6 +2840,7 @@ void CanvasPane::syncListRows(ControlModel& m, int engineRowCount) {
                     c.value("text-shadow-offset-x", 1.0f), c.value("text-shadow-offset-y", 1.0f));
         }
     }
+    syncSlotGhosts(m);   // 画布直显：列/行 leadingControl + cellControls
 }
 
 static std::string treeLabelEscape(const std::string& s);     // 定义见后（行式读取段）
@@ -2685,6 +2853,19 @@ static std::string fieldUnescape(const std::string& s, const char* special);
 // + 引擎同步（ClearItems + AddNode 重建；id 自动生成 tn_i；父索引恒小于子——父先建）。
 void CanvasPane::applyTreeItemsText(ControlModel& m, const std::string& text) {
     const std::vector<std::string> lines = splitNonEmptyLines(text);
+    // 旧节点先序副本：同节点数时按位置保留 leadingControl/editorControl/expanded/userData 等
+    std::vector<nlohmann::json> oldFlat;
+    {
+        std::function<void(const nlohmann::json&)> flatten = [&](const nlohmann::json& arr) {
+            if (!arr.is_array()) return;
+            for (const auto& it : arr) {
+                if (!it.is_object()) continue;
+                oldFlat.push_back(it);
+                if (it.contains("children")) flatten(it["children"]);
+            }
+        };
+        flatten(m.props.extended.value("items", nlohmann::json::array()));
+    }
     struct Node {
         std::string id; std::string label; int parent = -1;
         StructItemAttrs a;
@@ -2705,21 +2886,33 @@ void CanvasPane::applyTreeItemsText(ControlModel& m, const std::string& text) {
         nodes.push_back(std::move(n));
         stack.push_back({ depth, (int)nodes.size() - 1 });
     }
-    // 模型：嵌套 JSON（反向挂接——子先入父）
+    // 模型：嵌套 JSON（反向挂接——子先入父）；同节点数按先序保留未知/槽字段
     std::vector<nlohmann::json> jn(nodes.size());
     for (size_t i = 0; i < nodes.size(); ++i) {
         const StructItemAttrs& a = nodes[i].a;
-        jn[i] = { {"id", nodes[i].id}, {"label", nodes[i].label} };
-        if (!a.bg.empty()) jn[i]["background-color"] = a.bg;
-        if (!a.hoverBg.empty()) jn[i]["hover-background-color"] = a.hoverBg;   // P0-64③
-        if (!a.tc.empty()) jn[i]["text-color"] = a.tc;
-        if (a.fontSize > 0) jn[i]["font-size"] = a.fontSize;
-        if (!a.fontName.empty()) jn[i]["font-name"] = a.fontName;
+        const bool reuse = oldFlat.size() == nodes.size() && i < oldFlat.size();
+        nlohmann::json node = reuse ? oldFlat[i] : nlohmann::json::object();
+        if (reuse && node.contains("id") && node["id"].is_string() &&
+            !node["id"].get<std::string>().empty())
+            nodes[i].id = node["id"].get<std::string>();
+        node["id"] = nodes[i].id;
+        node["label"] = nodes[i].label;
+        node.erase("children");
+        for (const char* k : { "background-color", "hover-background-color", "text-color",
+                               "font-size", "font-name", "text-shadow",
+                               "text-shadow-offset-x", "text-shadow-offset-y" })
+            node.erase(k);
+        if (!a.bg.empty()) node["background-color"] = a.bg;
+        if (!a.hoverBg.empty()) node["hover-background-color"] = a.hoverBg;   // P0-64③
+        if (!a.tc.empty()) node["text-color"] = a.tc;
+        if (a.fontSize > 0) node["font-size"] = a.fontSize;
+        if (!a.fontName.empty()) node["font-name"] = a.fontName;
         if (!a.sc.empty()) {
-            jn[i]["text-shadow"] = a.sc;
-            jn[i]["text-shadow-offset-x"] = a.ox;
-            jn[i]["text-shadow-offset-y"] = a.oy;
+            node["text-shadow"] = a.sc;
+            node["text-shadow-offset-x"] = a.ox;
+            node["text-shadow-offset-y"] = a.oy;
         }
+        jn[i] = std::move(node);
     }
     for (int i = (int)nodes.size() - 1; i >= 0; --i) {
         if (nodes[i].parent < 0) continue;
@@ -2740,6 +2933,7 @@ void CanvasPane::applyTreeItemsText(ControlModel& m, const std::string& text) {
 void CanvasPane::syncTreeItems(ControlModel& m) {
     PlacedControl* pc = placedById(m.props.id);
     if (!pc || !pc->ctl.IsValid() || !m_ui) return;
+    clearSlotGhosts(m.props.id);   // 画布直显：旧节点槽随 ClearItems 销毁
     const nlohmann::json items = m.props.extended.value("items", nlohmann::json::array());
     if (!items.is_array()) return;
     m_viewport->TreeViewClearItems(pc->ctl);
@@ -2776,6 +2970,7 @@ void CanvasPane::syncTreeItems(ControlModel& m) {
         }
     };
     walk(items, "");
+    syncSlotGhosts(m);   // 画布直显：节点 leadingControl / editorControl
 }
 
 // 放置/记账用：解析目标容器在模型中的实际父 id（TabControl → 当前页 Panel id；
@@ -2884,6 +3079,8 @@ std::string CanvasPane::resolvedParentIdOf(const std::string& targetId) {
 // 销毁放置控件子树（含后代）：引擎控件销毁 + 模型条目移除 + 树节点移除（无选择语义；
 // 页 Panel 移除/清空等内部流程用）。选中项落在子树内 → 取消选中。
 void CanvasPane::removePlacedSubtree(const std::string& rootId) {
+    if (m_slotPropEditActive && !m_slotPropEditClosing)
+        endSlotPropEdit(false);
     std::vector<std::string> toRemove;
     std::function<void(const std::string&)> collect = [&](const std::string& pid) {
         if (std::find(toRemove.begin(), toRemove.end(), pid) != toRemove.end()) return;
@@ -2893,6 +3090,8 @@ void CanvasPane::removePlacedSubtree(const std::string& rootId) {
     };
     collect(rootId);
     const bool selHit = std::find(toRemove.begin(), toRemove.end(), m_selectedId) != toRemove.end();
+    // 画布直显槽：宿主销毁前先解绑（借用语义）
+    for (const auto& id : toRemove) clearSlotGhosts(id);
     for (auto rit = toRemove.rbegin(); rit != toRemove.rend(); ++rit) {
         if (PlacedControl* pc = placedById(*rit))
             if (pc->ctl.IsValid()) pc->ctl.Destroy();
@@ -2925,7 +3124,7 @@ nlohmann::json CanvasPane::pairTabsWithOld(const nlohmann::json& oldTabs,
     nlohmann::json arr = nlohmann::json::array();
     std::vector<bool> used((size_t)oldCount, false);
     for (size_t i = 0; i < lines.size(); ++i) {
-        nlohmann::json e = { { "title", lines[i] } };
+        int matchIdx = -1;
         std::string pid;
         if (oldCount > 0) {
             for (int j = 0; j < oldCount; ++j)   // ①标题匹配
@@ -2933,15 +3132,23 @@ nlohmann::json CanvasPane::pairTabsWithOld(const nlohmann::json& oldTabs,
                     oldTabs[(size_t)j].value("title", "") == lines[i]) {
                     pid = oldTabs[(size_t)j].value("page-id", "");
                     used[(size_t)j] = true;
+                    matchIdx = j;
                     break;
                 }
             if (pid.empty() && (int)lines.size() == oldCount && i < (size_t)oldCount &&
                 oldTabs[i].is_object() && !used[i]) {   // ②等行数按序兜底（就地改标题）
                 pid = oldTabs[i].value("page-id", "");
                 used[i] = true;
+                matchIdx = (int)i;
             }
         }
+        // 保留匹配 tab 的 icon/leadingControl/scale 等原生字段；仅更新标题
+        nlohmann::json e = (matchIdx >= 0 && oldTabs[(size_t)matchIdx].is_object())
+                               ? oldTabs[(size_t)matchIdx]
+                               : nlohmann::json::object();
+        e["title"] = lines[i];
         if (!pid.empty()) e["page-id"] = pid;
+        else e.erase("page-id");
         arr.push_back(std::move(e));
     }
     for (int j = 0; j < oldCount; ++j)
@@ -3027,6 +3234,7 @@ void CanvasPane::applyTabsText(ControlModel& m, const std::string& text) {
 void CanvasPane::syncTabs(ControlModel& m, const nlohmann::json& oldTabs) {
     PlacedControl* pc = placedById(m.props.id);
     if (!pc || !pc->ctl.IsValid() || !m_viewport) return;
+    clearSlotGhosts(m.props.id);   // 画布直显：旧页签槽先解绑
     // m_items 会在新增页时 push_back 扩容——PlacedControl* 会悬垂，句柄/rect 先取副本
     Control tabCtl = pc->ctl;   // 非 const（Binding Tab* 方法签名 Control&）
     const SRect tabRect = pc->model->props.rect;
@@ -3119,6 +3327,7 @@ void CanvasPane::syncTabs(ControlModel& m, const nlohmann::json& oldTabs) {
         const UIRect pr = pg->ctl.GetRect();
         pg->model->props.rect = SRect{ pr.x, pr.y, pr.w, pr.h };
     }
+    syncSlotGhosts(m);   // 画布直显：页签 leadingControl
 }
 
 // 菜单标签转义（'\'→'\\'、'@'→'\@'；行首 '>' → '\>'）。
@@ -3221,6 +3430,30 @@ void CanvasPane::applyMenusText(ControlModel& m, const std::string& text) {
                 collectEvents(mn["items"], "menu:" + std::to_string(i));
         }
     std::set<std::string> kept;
+    // G5：菜单项文本只改 caption/shortcut/结构；按路径保留 leadingControl/checked/userData 等
+    static const std::set<std::string> kMenuEdited = { "caption", "shortcut", "type", "items", "events" };
+    std::function<void(nlohmann::json&, const nlohmann::json&)> mergeOldMenuFields =
+        [&](nlohmann::json& newItems, const nlohmann::json& oldItems) {
+            if (!newItems.is_array() || !oldItems.is_array()) return;
+            const size_t n = std::min(newItems.size(), oldItems.size());
+            for (size_t i = 0; i < n; ++i) {
+                auto& ni = newItems[i];
+                const auto& oi = oldItems[i];
+                if (!ni.is_object() || !oi.is_object()) continue;
+                for (auto it = oi.begin(); it != oi.end(); ++it)
+                    if (!kMenuEdited.count(it.key()) && !ni.contains(it.key()))
+                        ni[it.key()] = it.value();
+                if (ni.contains("items") && oi.contains("items"))
+                    mergeOldMenuFields(ni["items"], oi["items"]);
+            }
+        };
+    if (oldMenus.is_array()) {
+        const size_t n = std::min(menus.size(), oldMenus.size());
+        for (size_t i = 0; i < n; ++i)
+            if (menus[i].is_object() && oldMenus[i].is_object() &&
+                menus[i].contains("items") && oldMenus[i].contains("items"))
+                mergeOldMenuFields(menus[i]["items"], oldMenus[i]["items"]);
+    }
     std::function<void(nlohmann::json&, const std::string&)> restoreEvents =
         [&](nlohmann::json& items, const std::string& base) {
             if (!items.is_array()) return;
@@ -3268,6 +3501,27 @@ void CanvasPane::bindMenuEvents(ControlModel& m, Control panel, const nlohmann::
         const std::string sc = it.value("shortcut", "");
         if (!sc.empty()) mi.SetString(PropertyNames::kShortcut, sc);
         m_viewport->MenuPanelAddItem(panel, mi);
+        // CR20261126001：MenuItem 运行期 gap（无槽也可先设，挂槽后生效）
+        if (it.contains("leadingGap") && it["leadingGap"].is_number())
+            m_viewport->MenuItemSetLeadingGap(mi, it["leadingGap"].get<float>());
+        // 画布直显：菜单条目 leadingControl。经 MenuPanel 的
+        // item-id + item-leading-control 通用属性挂载（借用语义，由设计器保活）。
+        if (it.contains("leadingControl") && it["leadingControl"].is_object()) {
+            const std::string itemId = "__menu_slot_" + std::to_string(++m_slotGhostSeq);
+            mi.SetString(PropertyNames::kTreeItemId, itemId);
+            Control ghost = createSlotGhost(it["leadingControl"], itemPath + " leadingControl");
+            if (ghost.IsValid()) {
+                panel.SetString(PropertyNames::kTreeItemId, itemId);
+                panel.SetPtr(PropertyNames::kTreeItemLeadingControl, ghost.Handle());
+                SlotGhost g;
+                g.ctl = ghost;
+                g.host = panel;
+                g.targetId = itemId;
+                g.matchKey = menuItemMatchKey(itemPath);
+                g.kind = SlotGhostKind::MenuLeading;
+                m_slotGhosts[m.props.id].push_back(std::move(g));
+            }
+        }
         // 设计期只 SetCallback 打点，不碰 MenuItem::setOnClick/m_onClick（避免双重触发）。
         if (it.contains("events") && it["events"].is_object()) {
             const std::string handler = it["events"].value("onClick", std::string());
@@ -3292,12 +3546,16 @@ void CanvasPane::bindMenuEvents(ControlModel& m, Control panel, const nlohmann::
 void CanvasPane::syncMenus(ControlModel& m, const nlohmann::json& oldMenus) {
     PlacedControl* pc = placedById(m.props.id);
     if (!pc || !pc->ctl.IsValid() || !m_viewport) return;
+    // 画布直显：旧菜单面板/条目槽借用语义，先解绑再销毁。bindMenuEvents 创建槽时
+    // 可能临时扩容 m_items → PlacedControl* 会悬垂，bar 句柄先取副本。
+    clearSlotGhosts(m.props.id);
+    Control bar = pc->ctl;
     // 菜单面板/项必须创建在**画布视口实例**（与 MenuBar 同实例）——弹出定位基于
     // 面板自身 BENCH（attachMenuPanel：bench = 面板实例 bench + MenuBar drawRect 坐标域），
     // 创建在主实例会落到主 bench → 弹层位置错乱。
     if (oldMenus.is_array())
         for (const auto& om : oldMenus)
-            if (om.is_object()) m_viewport->MenuBarRemoveMenu(pc->ctl, om.value("caption", ""));
+            if (om.is_object()) m_viewport->MenuBarRemoveMenu(bar, om.value("caption", ""));
     const nlohmann::json menus = m.props.extended.value("menus", nlohmann::json::array());
     if (!menus.is_array()) return;
     for (size_t i = 0; i < menus.size(); ++i) {
@@ -3308,7 +3566,7 @@ void CanvasPane::syncMenus(ControlModel& m, const nlohmann::json& oldMenus) {
         bindMenuEvents(m, panel, mn.value("items", nlohmann::json::array()),
                        "menu:" + std::to_string(i));
         // P0-72③ 已交付（引擎 addMenu 自动回放 bar 状态）——原设计器手动回放过渡已删
-        m_viewport->MenuBarAddMenu(pc->ctl, mn.value("caption", ""), panel);
+        m_viewport->MenuBarAddMenu(bar, mn.value("caption", ""), panel);
         // 每菜单属性在回放之后应用（P0-72①：menus[i].font/shadow-radius——与引擎
         // JSON 解析同序，避免被 bar 值覆盖）
         if (mn.contains("font") && mn["font"].is_object()) {
@@ -3320,6 +3578,10 @@ void CanvasPane::syncMenus(ControlModel& m, const nlohmann::json& oldMenus) {
         if (mn.contains("shadow-radius") && mn["shadow-radius"].is_number())
             panel.SetFloat(PropertyNames::kShadowRadius, mn["shadow-radius"].get<float>());
     }
+    if (auto it = m_slotGhosts.find(m.props.id);
+        it != m_slotGhosts.end() && !it->second.empty())
+        std::printf("[Slots] canvas menu ghosts: %s x%zu\n",
+                    m.props.id.c_str(), it->second.size());
 }
 
 // 结构化：shape points 文本 → 模型（一行一点"x,y"；空行忽略）+ 引擎同步
@@ -3588,14 +3850,46 @@ struct PropTreeSpecNode {
 };
 }  // namespace
 
-// P2-2：标签列宽随面板宽度自适应，窄面板给编辑列留最小可用宽；18 号字基础列更宽。
-static float propTreeLabelWidth(float boxW) {
-    float lw = boxW * 0.45f;
-    if (lw > 190.0f) lw = 190.0f;
+// P2-2：标签列宽随面板宽度/最长标签自适应，窄面板给编辑列留最小可用宽；18 号字基础列更宽。
+static float propLabelTextWidth(const std::string& s) {
+    float w = 0.0f;
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = (unsigned char)s[i];
+        if (c < 0x80) { w += 10.5f; i += 1; }
+        else if ((c & 0xE0) == 0xC0) { w += 18.0f; i += 2; }
+        else if ((c & 0xF0) == 0xE0) { w += 18.0f; i += 3; }
+        else { w += 18.0f; i += 4; }
+    }
+    return w;
+}
+
+static float propTreeLabelWidth(float boxW, float need = 0.0f) {
+    float lw = std::max(190.0f, need);
+    if (lw > 300.0f) lw = 300.0f;                 // 长字段优先展示，编辑列仍保留至少 150
     if (lw < 90.0f) lw = 90.0f;
-    if (boxW > 0.0f && lw > boxW - 88.0f)
-        lw = std::max(48.0f, boxW - 88.0f);
+    if (boxW > 0.0f && lw > boxW - 150.0f)
+        lw = std::max(90.0f, boxW - 150.0f);      // 编辑列最小 150（极窄面板保留标签最小宽）
     return lw;
+}
+
+static float propTreeNeededLabelWidth(const std::vector<PropTreeSpecNode>& specs) {
+    std::unordered_map<std::string, std::string> parentOf;
+    for (const auto& s : specs) parentOf[s.id] = s.parent;
+    auto depthOf = [&](const std::string& id) {
+        int d = 0;
+        std::string p = parentOf.count(id) ? parentOf[id] : std::string();
+        while (!p.empty() && d < 16) {
+            ++d;
+            auto it = parentOf.find(p);
+            if (it == parentOf.end()) break;
+            p = it->second;
+        }
+        return d;
+    };
+    float need = 0.0f;
+    for (const auto& s : specs)
+        need = std::max(need, propLabelTextWidth(s.label) + depthOf(s.id) * 12.0f + 12.0f);
+    return need;
 }
 
 // 行池 CheckBox 的原始 caption（离开树模式/复用后兜底恢复，避免空标题）。
@@ -3943,6 +4237,9 @@ void CanvasPane::buildPropertyTree() {
                              const Control& editor) {
         specs.push_back(PropTreeSpecNode{id, parent, label, expanded, editor});
     });
+    m_propTreeLabelNeed = propTreeNeededLabelWidth(specs);
+    m_propTree.SetFloat(PropertyNames::kLabelWidth,
+                        propTreeLabelWidth(box.w, m_propTreeLabelNeed));
 
     // 全部先按展开创建（addChild 对收起父节点会自动展开）；最后按状态收起
     std::unordered_set<UIControlHandle> attachedNow;
@@ -3989,6 +4286,12 @@ void CanvasPane::applyPropertyTreeDelta(const std::string& nodeId) {
     if (!target) {
         buildPropertyTree();
         return;
+    }
+    m_propTreeLabelNeed = propTreeNeededLabelWidth(specs);
+    if (m_propDynamic.IsValid()) {
+        const UIRect box = m_propDynamic.GetRect();
+        m_propTree.SetFloat(PropertyNames::kLabelWidth,
+                            propTreeLabelWidth(box.w, m_propTreeLabelNeed));
     }
     const bool targetExpanded = target->expanded;
 
@@ -4739,7 +5042,7 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
     // 组件实例 id（与普通控件同口径：代码引用；回车/移开/500ms 提交 ✗）
     if (m_selIds.size() == 1) {
         if (ControlModel* mm = findModel(m_selectedId)) {
-            label("comp:idlabel", u8"控件 id（代码引用；回车或移开生效）");
+            label("comp:idlabel", u8"控件 id（代码引用）");
             Control ta = takePoolRow("comp:id", [&] {
                 return m_ui->CreateEditBox(kPropInsetX, y, rowW, kPropCtlH);
             });
@@ -5236,8 +5539,275 @@ void CanvasPane::rebuildDynamicRows() {
         ++rows;
         genKeys += " [类型:" + typeName + "]";
     }
+    // 槽控件通用对齐（schema alignment 在普通面板 kSkip 中，这里为槽属性补齐）
+    if (m_slotPropEditActive && m_slotPropPlaced.model &&
+        (m_schemaType == "label" || m_schemaType == "button" ||
+         m_schemaType == "edit-box" || m_schemaType == "combo-box" ||
+         m_schemaType == "text-area")) {
+        makeGroupHeader(u8"文本对齐");
+        if (!groupCollapsed(u8"文本对齐")) {
+            makeLabel(u8"对齐方式");
+            Control align = takePoolRow("slotalign", [&] {
+                return m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
+            });
+            align.SetRect(kPropInsetX, y, rowW, ctlH);
+            m_ui->ComboBoxClearItems(align);
+            static const char* kAlignNames[] = {
+                "top-left", "top-center", "top-right",
+                "mid-left", "center", "mid-right",
+                "bottom-left", "bottom-center", "bottom-right"
+            };
+            for (const char* a : kAlignNames) m_ui->ComboBoxAddItem(align, a, a);
+            auto readAlign = [this]() -> std::string {
+                if (!m_slotPropPlaced.model) return "mid-left";
+                const auto& ex = m_slotPropPlaced.model->props.extended;
+                if (ex.contains("alignment") && ex["alignment"].is_string())
+                    return ex["alignment"].get<std::string>();
+                return "mid-left";
+            };
+            auto setAlignIndex = [align](const std::string& a) mutable {
+                static const char* names[] = { "top-left", "top-center", "top-right",
+                    "mid-left", "center", "mid-right",
+                    "bottom-left", "bottom-center", "bottom-right" };
+                for (int i = 0; i < 9; ++i)
+                    if (a == names[i]) { align.SetInt(PropertyNames::kSelectedIndex, i); return; }
+                align.SetInt(PropertyNames::kSelectedIndex, 3);
+            };
+            setAlignIndex(readAlign());
+            m_rowRefreshers.push_back([this, align, readAlign, setAlignIndex]() mutable {
+                setAlignIndex(readAlign());
+            });
+            align.SetCallback(PropertyNames::kEventSelectionChanged,
+                              [this, align](const Event&) {
+                if (!m_slotPropPlaced.model || !m_slotPropPlaced.ctl.IsValid()) return;
+                static const char* names[] = { "top-left", "top-center", "top-right",
+                    "mid-left", "center", "mid-right",
+                    "bottom-left", "bottom-center", "bottom-right" };
+                const int idx = align.GetInt(PropertyNames::kSelectedIndex);
+                if (idx < 0 || idx >= 9) return;
+                m_slotPropPlaced.model->props.extended["alignment"] = names[idx];
+                m_slotPropPlaced.ctl.SetEnum(PropertyNames::kAlign, names[idx]);
+                commitUndo("slotalign");
+            });
+            m_dynamicRows.push_back(align);
+            m_dynamicRowY.push_back(y);
+            y += ctlH + rowGap;
+            ++rows;
+            genKeys += " slotalign";
+        }
+    }
+    // 槽位参数（宿主条目字段，不属于槽控件 JSON）：tree editor 布局 / menu-context gap
+    if (m_slotPropEditActive) {
+        const bool treeEditor = (m_slotPropTarget.kind == "tree" &&
+                                 m_slotPropTarget.slotKey == "editorControl");
+        const bool treeLeading = (m_slotPropTarget.kind == "tree" &&
+                                  m_slotPropTarget.slotKey == "leadingControl");
+        const bool gapField = (m_slotPropTarget.kind == "menu" ||
+                               m_slotPropTarget.kind == "context-menu");
+        const bool cellLayout = (m_slotPropTarget.kind == "list-cell");
+        makeGroupHeader(u8"槽位参数");
+        if (!groupCollapsed(u8"槽位参数")) {
+            const bool anyField = treeEditor || treeLeading || gapField || cellLayout;
+                auto addTargetNud = [&](const std::string& label, const std::string& key,
+                                        float defaultValue,
+                                        const std::function<void(float)>& apply) {
+                    makeLabel(label);
+                    Control n = takePoolRow("slottgt:" + key, [&] {
+                        return m_ui->CreateNumericUpDown(0, 0, rowW, ctlH);
+                    });
+                    n.SetRect(kPropInsetX, y, rowW, ctlH);
+                    n.SetInt(PropertyNames::kDecimals, 0);
+                    n.SetFloat(PropertyNames::kStep, 1.0f);
+                    auto readVal = [this, key, defaultValue]() -> float {
+                        ControlModel* hm = findModel(m_slotPropHostId);
+                        nlohmann::json* tj = hm ? resolveSlotTarget(*hm, m_slotPropTarget) : nullptr;
+                        return tj ? tj->value(key, defaultValue) : defaultValue;
+                    };
+                    n.SetFloat(PropertyNames::kValue, readVal());
+                    m_rowRefreshers.push_back([this, n, readVal]() mutable {
+                        n.SetFloat(PropertyNames::kValue, readVal());
+                    });
+                    n.SetCallback(PropertyNames::kEventValueChanged,
+                                  [this, key, apply](const Event& e) {
+                                      if (m_propSync) return;
+                                      ControlModel* hm = findModel(m_slotPropHostId);
+                                      nlohmann::json* tj = hm ? resolveSlotTarget(*hm, m_slotPropTarget) : nullptr;
+                                      if (!tj) return;
+                                      (*tj)[key] = e.GetValueChanged();
+                                      apply(e.GetValueChanged());
+                                      commitUndo("slottgt:" + key);
+                                  });
+                    m_dynamicRows.push_back(n);
+                    m_dynamicRowY.push_back(y);
+                    y += ctlH + rowGap;
+                    ++rows;
+                    genKeys += " slottgt:" + key;
+                };
+                auto applyTreeEditor = [this](const char* key) {
+                    ControlModel* hm = findModel(m_slotPropHostId);
+                    nlohmann::json* tj = hm ? resolveSlotTarget(*hm, m_slotPropTarget) : nullptr;
+                    PlacedControl* hp = placedById(m_slotPropHostId);
+                    if (!tj || !hp || !hp->ctl.IsValid() || !m_viewport) return;
+                    const std::string node = tj->value("id", std::string());
+                    if (node.empty()) return;
+                    if (std::strcmp(key, "editorWidth") == 0 || std::strcmp(key, "editorGap") == 0)
+                        m_viewport->TreeViewSetNodeEditorLayout(hp->ctl, node,
+                            tj->value("editorWidth", 0.0f), tj->value("editorGap", 0.0f));
+                    else if (std::strcmp(key, "rowHeight") == 0)
+                        m_viewport->TreeViewSetNodeRowHeight(hp->ctl, node,
+                            tj->value("rowHeight", 0.0f));
+                };
+                auto applyGap = [this](float v) {
+                    if (!m_viewport) return;
+                    const std::string key = slotTargetMatchKey(
+                        m_slotPropTarget.path, m_slotPropTarget.slotKey,
+                        m_slotPropTarget.cellEntry, m_slotPropTarget.cellCol);
+                    auto it = m_slotGhosts.find(m_slotPropHostId);
+                    if (it == m_slotGhosts.end()) return;
+                    for (auto& g : it->second) {
+                        if (g.matchKey != key) continue;
+                        if (g.kind == SlotGhostKind::ContextItem) {
+                            m_viewport->MenuItemSetLeadingGap(g.host, v);
+                        } else if (g.kind == SlotGhostKind::MenuLeading) {
+                            g.host.SetString(PropertyNames::kTreeItemId, g.targetId);
+                            g.host.SetFloat(PropertyNames::kTreeItemLeadingGap, v);
+                        }
+                        break;
+                    }
+                };
+                auto applyTreeLeading = [this](float v) {
+                    ControlModel* hm = findModel(m_slotPropHostId);
+                    nlohmann::json* tj = hm ? resolveSlotTarget(*hm, m_slotPropTarget) : nullptr;
+                    PlacedControl* hp = placedById(m_slotPropHostId);
+                    if (!tj || !hp || !hp->ctl.IsValid()) return;
+                    const std::string node = tj->value("id", std::string());
+                    if (node.empty()) return;
+                    hp->ctl.SetString(PropertyNames::kTreeItemId, node);
+                    hp->ctl.SetFloat(PropertyNames::kTreeItemLeadingGap, v);
+                };
+                if (treeEditor) {
+                    addTargetNud(u8"编辑器宽度", "editorWidth", 0.0f,
+                                 [applyTreeEditor](float) { applyTreeEditor("editorWidth"); });
+                    addTargetNud(u8"编辑器间距", "editorGap", 0.0f,
+                                 [applyTreeEditor](float) { applyTreeEditor("editorGap"); });
+                    addTargetNud(u8"行高", "rowHeight", 0.0f,
+                                 [applyTreeEditor](float) { applyTreeEditor("rowHeight"); });
+                    makeLabel(u8"编辑器对齐");
+                    Control align = takePoolRow("slottgt:editorAlign", [&] {
+                        return m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
+                    });
+                    align.SetRect(kPropInsetX, y, rowW, ctlH);
+                    m_ui->ComboBoxClearItems(align);
+                    static const char* kAligns[] = {
+                        "top-left", "top-center", "top-right",
+                        "mid-left", "center", "mid-right",
+                        "bottom-left", "bottom-center", "bottom-right"
+                    };
+                    for (const char* a : kAligns) m_ui->ComboBoxAddItem(align, a, a);
+                    auto readAlign = [this]() -> std::string {
+                        ControlModel* hm = findModel(m_slotPropHostId);
+                        nlohmann::json* tj = hm ? resolveSlotTarget(*hm, m_slotPropTarget) : nullptr;
+                        return tj ? tj->value("editorAlign", std::string("mid-left")) : "mid-left";
+                    };
+                    const std::string curAlign = readAlign();
+                    int curIdx = 3;
+                    for (int i = 0; i < 9; ++i) if (curAlign == kAligns[i]) curIdx = i;
+                    align.SetInt(PropertyNames::kSelectedIndex, curIdx);
+                    m_rowRefreshers.push_back([this, align, readAlign]() mutable {
+                        const std::string a = readAlign();
+                        for (int i = 0; i < 9; ++i) {
+                            const char* names[] = { "top-left", "top-center", "top-right",
+                                "mid-left", "center", "mid-right",
+                                "bottom-left", "bottom-center", "bottom-right" };
+                            if (a == names[i]) { align.SetInt(PropertyNames::kSelectedIndex, i); break; }
+                        }
+                    });
+                    align.SetCallback(PropertyNames::kEventSelectionChanged,
+                                      [this, align](const Event&) {
+                        ControlModel* hm = findModel(m_slotPropHostId);
+                        nlohmann::json* tj = hm ? resolveSlotTarget(*hm, m_slotPropTarget) : nullptr;
+                        PlacedControl* hp = placedById(m_slotPropHostId);
+                        if (!tj || !hp || !hp->ctl.IsValid() || !m_viewport) return;
+                        static const char* names[] = { "top-left", "top-center", "top-right",
+                            "mid-left", "center", "mid-right",
+                            "bottom-left", "bottom-center", "bottom-right" };
+                        const int idx = align.GetInt(PropertyNames::kSelectedIndex);
+                        if (idx < 0 || idx >= 9) return;
+                        (*tj)["editorAlign"] = names[idx];
+                        const std::string node = tj->value("id", std::string());
+                        if (!node.empty())
+                            m_viewport->TreeViewSetNodeEditorAlign(hp->ctl, node, names[idx]);
+                        commitUndo("slottgt:editorAlign");
+                    });
+                    m_dynamicRows.push_back(align);
+                    m_dynamicRowY.push_back(y);
+                    y += ctlH + rowGap;
+                    ++rows;
+                    genKeys += " slottgt:editorAlign";
+                } else if (treeLeading) {
+                    addTargetNud(u8"槽与文字间距", "leadingGap", 6.0f,
+                                 [applyTreeLeading](float v) { applyTreeLeading(v); });
+                } else if (gapField) {
+                    addTargetNud(u8"槽与文字间距", "leadingGap", 6.0f,
+                                 [applyGap](float v) { applyGap(v); });
+                } else if (cellLayout) {
+                    makeLabel(u8"单元格槽布局");
+                    Control lay = takePoolRow("slottgt:cellLayout", [&] {
+                        return m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
+                    });
+                    lay.SetRect(kPropInsetX, y, rowW, ctlH);
+                    m_ui->ComboBoxClearItems(lay);
+                    m_ui->ComboBoxAddItem(lay, "leading", "leading");
+                    m_ui->ComboBoxAddItem(lay, "fill", "fill");
+                    auto readLayout = [this]() -> std::string {
+                        ControlModel* hm = findModel(m_slotPropHostId);
+                        nlohmann::json* tj = hm ? resolveSlotTarget(*hm, m_slotPropTarget) : nullptr;
+                        return tj ? tj->value("layout", std::string("leading")) : "leading";
+                    };
+                    lay.SetInt(PropertyNames::kSelectedIndex, readLayout() == "fill" ? 1 : 0);
+                    m_rowRefreshers.push_back([this, lay, readLayout]() mutable {
+                        lay.SetInt(PropertyNames::kSelectedIndex, readLayout() == "fill" ? 1 : 0);
+                    });
+                    // 行池复用：选区回调需读当前控件，不能缓存旧 lay
+                    lay.SetCallback(PropertyNames::kEventSelectionChanged,
+                                    [this, lay](const Event&) {
+                        ControlModel* hm = findModel(m_slotPropHostId);
+                        nlohmann::json* tj = hm ? resolveSlotTarget(*hm, m_slotPropTarget) : nullptr;
+                        PlacedControl* hp = placedById(m_slotPropHostId);
+                        if (!tj || !hp || !hp->ctl.IsValid() || !m_viewport) return;
+                        const int idx = lay.GetInt(PropertyNames::kSelectedIndex);
+                        const std::string newLayout = idx == 1 ? "fill" : "leading";
+                        (*tj)["layout"] = newLayout;
+                        int row = -1;
+                        if (m_slotPropTarget.path.size() > 1) {
+                            try { row = std::stoi(m_slotPropTarget.path[1]); } catch (...) {}
+                        }
+                        const int col = tj->value("col", m_slotPropTarget.cellCol);
+                        if (row >= 0 && col >= 0) {
+                            Control ghost = m_slotPropPlaced.ctl;
+                            m_viewport->ListViewClearCellControl(hp->ctl, row, col);
+                            m_viewport->RemoveChild(hp->ctl, ghost);   // 清 parent（未挂则失败无碍）
+                            if (newLayout == "fill")
+                                m_viewport->ListViewSetCellControl(hp->ctl, row, col, ghost,
+                                    UI_LIST_CELL_LAYOUT_FILL);
+                            else
+                                m_viewport->ListViewSetCellLeadingControl(hp->ctl, row, col, ghost);
+                        }
+                        commitUndo("slottgt:cellLayout");
+                    });
+                    m_dynamicRows.push_back(lay);
+                    m_dynamicRowY.push_back(y);
+                    y += ctlH + rowGap;
+                    ++rows;
+                    genKeys += " slottgt:cellLayout";
+                } else if (!anyField) {
+                    makeLabel(u8"当前槽位无额外布局参数");
+                }
+            }
+    }
     for (const auto& kv : kvs) {
         std::string key = kv.first;
+        if (m_slotPropEditActive && key == "id") continue;   // 临时属性对象不可重命名
         bool skip = false;
         for (const char* s : kSkip)
             if (key == s) { skip = true; break; }
@@ -5966,15 +6536,39 @@ void CanvasPane::rebuildDynamicRows() {
         if (structItems || structCols || structRows || structPts ||
             structMenus || structTabs) {
             if (m_selIds.size() != 1) continue;
-            makeLabel(structTabs ? u8"tabs（一行一页签标题）"
-                                 : structMenus ? u8"menus（菜单行；项 > 层级，项@快捷键，-- 分隔）"
-                                 : structPts ? u8"points（一行一点 x,y）"
-                                 : structCols ? u8"columns（标题@宽度@背景色@字体色@字号@字体名@阴影色@偏移）"
-                                 : structRows ? u8"rows（| 单元格；@ 背景色@字体色@字号@字体名@阴影色@偏移）"
-                                 : (m_schemaType == "status-bar" ? u8"items（文本@背景色@字体色@字号@字体名@阴影色@偏移）"
-                                     : (m_schemaType == "context-menu" ? u8"items（caption@shortcut；-- 分隔）"
-                                     : (m_schemaType == "tree-view" ? u8"items（> 层级；@ 背景色@字体色@字号@字体名@阴影色@偏移）"
-                                                                     : u8"items（一行一项）"))));
+            // 结构化行的格式说明拆成多行，避免单行过长被属性列裁切。
+            // 提示行放在字段标签之前，保证最后一条普通标签与 TextArea 配对。
+            std::vector<std::string> structHints;
+            std::string structPrimary;
+            if (structTabs) {
+                structPrimary = u8"tabs（每行一页签）";
+            } else if (structMenus) {
+                structPrimary = u8"menus（菜单/项）";
+                structHints = { u8"菜单行；项 > 层级；项@快捷键", u8"-- 表示分隔符" };
+            } else if (structPts) {
+                structPrimary = u8"points（一行一点 x,y）";
+            } else if (structCols) {
+                structPrimary = u8"columns（每行一列）";
+                structHints = { u8"标题@宽度@背景色@字体色", u8"字号@字体名@阴影色@偏移" };
+            } else if (structRows) {
+                structPrimary = u8"rows（每行一记录）";
+                structHints = { u8"单元格用 | 分隔；单元内容",
+                                u8"背景色@字体色@字号@字体名", u8"阴影色@偏移" };
+            } else if (m_schemaType == "status-bar") {
+                structPrimary = u8"items（每行一段文本）";
+                structHints = { u8"文本@背景色@字体色@字号", u8"字体名@阴影色@偏移" };
+            } else if (m_schemaType == "context-menu") {
+                structPrimary = u8"items（每行一项）";
+                structHints = { u8"caption@shortcut；-- 分隔" };
+            } else if (m_schemaType == "tree-view") {
+                structPrimary = u8"items（每行一节点）";
+                structHints = { u8"> 表示层级；标签@背景色@字体色",
+                                u8"字号@字体名@阴影色@偏移" };
+            } else {
+                structPrimary = u8"items（每行一项）";
+            }
+            for (const auto& h : structHints) makeLabel(h);
+            makeLabel(structPrimary);
             Control ta = takePoolRow("struct:" + key + ":" + m_schemaType, [&] {
                 return m_ui->CreateTextArea(0, 0, rowW, kPropItemsH);
             });
@@ -6079,7 +6673,7 @@ void CanvasPane::rebuildDynamicRows() {
             if (m_selIds.size() != 1) continue;
             ControlModel* mm = findModel(m_selectedId);
             if (!mm) continue;
-            makeLabel(u8"控件 id（代码引用；回车或移开生效）");
+            makeLabel(u8"控件 id（代码引用）");
             Control ta = takePoolRow("edit:id", [&] {
                 return m_ui->CreateEditBox(kPropInsetX, y, rowW, kPropCtlH);
             });
@@ -6184,7 +6778,7 @@ void CanvasPane::rebuildDynamicRows() {
             Control par = anchorParentOf(*selfPc);
             if (!par.IsValid()) continue;
             if (key == "anchor") {
-                makeLabel(u8"锚定（父容器/根 anchor 布局下生效）");
+                makeLabel(u8"锚定（anchor）");
                 Control acb = takePoolRow("enum:anchor", [&] {
                     Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
                     for (int i = 0; i < 14; ++i) m_ui->ComboBoxAddItem(c, kAnchorLabels[i], kAnchorValues[i]);
@@ -7028,8 +7622,15 @@ void CanvasPane::rebuildDynamicRows() {
             if (m_collapsedGroups.count(groupName)) continue;
             Control inner = innerNow(handle);
             if (!inner.IsValid()) {
-                makeLabel(u8"内嵌控件不可用：" + handle);
+                makeLabel(u8"内嵌控件不可用：" + (handle.empty() ? u8"未知句柄" : handle));
                 continue;
+            }
+            if (ec.contains("hostForwarded")) {
+                const bool hostFont = pathMatch("font", ec["hostForwarded"]) ||
+                                      pathMatch("font-size", ec["hostForwarded"]);
+                const bool hostColor = pathMatch("colors", ec["hostForwarded"]);
+                if (hostFont || hostColor)
+                    makeLabel(u8"字体/颜色：用上方分组");
             }
             auto fwd = [&](const std::string& p) {
                 return ec.contains("hostForwarded") && pathMatch(p, ec["hostForwarded"]);
@@ -7254,7 +7855,7 @@ void CanvasPane::rebuildDynamicRows() {
             m_propSync = old;
         };
         for (const std::string fk : { std::string("visible"), std::string("enabled") }) {
-            makeLabel(fk + u8"（表达式：true/false/{{prop}}）");
+            makeLabel(fk + u8"（表达式）");
             std::string txt;
             if (auto it = m->props.extended.find(fk);
                 it != m->props.extended.end() && it->is_string()) {
@@ -7389,7 +7990,7 @@ void CanvasPane::rebuildDynamicRows() {
     // 行池：本趟未用行隐藏（保留常驻）；复用行统一刷值（读当前选中回填——
     // 新建行的创建期赋值冗余但无害，复用行由此拿到新控件值）
     if (m_schemaType == "context-menu" && m_selIds.size() == 1) {
-        makeLabel(u8"目标控件 id（右键触发；可下拉或手填）");
+        makeLabel(u8"目标控件 id");
         Control cb = takePoolRow("ctx:target", [&] {
             return m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
         });
@@ -7501,12 +8102,22 @@ static UIColor hexToColor(const std::string& hex) {
 void CanvasPane::syncDynamicWidth() {
     if (!m_propDynamic.IsValid() || !m_dynScroll.IsValid()) return;
     const UIRect box = m_propDynamic.GetRect();
-    if (box.w <= kPropRowInset || box.w == m_seenDynW) return;
-    m_seenDynW = box.w;
+    const bool wChanged = box.w > kPropRowInset && box.w != m_seenDynW;
+    const bool hChanged = box.h > 0.0f && box.h != m_seenDynH;
+    if (!wChanged && !hChanged) return;
+    if (wChanged) m_seenDynW = box.w;
+    if (hChanged) m_seenDynH = box.h;
     if (m_treePropsActive && m_propTree.IsValid()) {
         m_propTree.SetRect(0, 0, box.w, box.h);
-        m_propTree.SetFloat(PropertyNames::kLabelWidth, propTreeLabelWidth(box.w));
+        if (wChanged)
+            m_propTree.SetFloat(PropertyNames::kLabelWidth,
+                                propTreeLabelWidth(box.w, m_propTreeLabelNeed));
         return;   // 树行自管宽度/滚动条
+    }
+    if (hChanged) {
+        // 平铺模式：重建以更新行裁剪/滚动条 page-size（窗口高度变化时）
+        rebuildDynamicRows();
+        return;
     }
     const float rowW = box.w - kPropRowInset;   // 右侧留滚动条通道
     m_dynScroll.SetRect(box.w - kPropBarW, 0.0f, kPropBarW, box.h);
@@ -7546,7 +8157,7 @@ void CanvasPane::applyDynScroll(float value) {
 // 首次创建并接线几何 filter（网格吸附）；改选经 SetHandleTarget 复用切换；
 // detach 经 SetHandleTarget 空 target（移出容器+恢复光标）。
 void CanvasPane::ensureSelHandle(Control target) {
-    if (!m_viewport || !m_ui) return;
+    if (!m_viewport || !m_ui || m_slotPropEditActive) return;
     if (!m_selHandle.IsValid()) {
         m_selHandle = m_viewport->CreateHandleControl(target, 0, 0, 1, 1);
         if (!m_selHandle.IsValid()) return;
@@ -7648,6 +8259,13 @@ void CanvasPane::tickInput() {
         ExitComponentEdit(apply == 1);
     }
     tickComponentGhosts();   // C4：模板/属性/尺寸变化 → 实例可视化自动刷新 ✗
+    if (m_externalOverlay) {   // App 自有模态 Dialog：阻断画布拖动/点击/Delete
+        if (m_mouseSource) {
+            float ex = 0.0f, ey = 0.0f;
+            m_mouseWasDown = m_mouseSource(ex, ey);
+        }
+        return;
+    }
     // 画布平移（中键拖拽 / 空格+左键拖拽）：视图操作——预览态也可用
     if (m_viewport && m_mouseSource) {
         float pwx = 0, pwy = 0;
@@ -7666,6 +8284,11 @@ void CanvasPane::tickInput() {
         const bool midDown = m_middleSource && m_middleSource(mx2, my2);
         const bool midEdge = midDown && !m_middleWasDown;
         m_middleWasDown = midDown;
+        if (pointInAnyVisiblePopup(pwx, pwy)) {   // 可见 Popup 命中：不启动/继续画布平移
+            m_suppressCanvasClick = false;        // 菜单/浮层回调的点击抑制在本帧消费
+            m_mouseWasDown = pdown;
+            return;
+        }
         if (!m_panning && pInVp && (midEdge || (space && pDownEdge))) {
             m_panning = true;
             m_panStartSX = pwx;
@@ -7720,13 +8343,34 @@ void CanvasPane::tickInput() {
         m_mouseWasDown = down;
         return;
     }
+    // 引擎可见 Popup（ColorPicker Dialog/ComboBox 下拉/ContextMenu 等）命中：
+    // SDL 原始轮询跳过画布选择/拖动；外部点击仍按引擎 outside-click 语义处理。
+    if (pointInAnyVisiblePopup(wx, wy)) {
+        m_mouseWasDown = down;
+        return;
+    }
+
+    if (m_slotPropEditActive) {   // 槽属性编辑：仅画布内点击结束；属性面板点击不干扰
+        if (inVp && downEdge) {
+            m_mouseWasDown = down;
+            endSlotPropEdit(true);
+            return;
+        }
+        m_mouseWasDown = down;
+        return;
+    }
     // 编辑对话框/浮层覆盖画布：画布不响应鼠标（点击对话框不应被当作空白点击清选择 ✗）
-    if (m_jsonEditor.IsOpen() || m_codeEditor.IsOpen() || m_themeEditor.IsOpen() || m_themeMgr.IsOpen() ||
+    if (m_externalOverlay ||
+        m_slotJsonEditor.IsOpen() || m_compPropsEditor.IsOpen() ||
+        m_jsonEditor.IsOpen() || m_codeEditor.IsOpen() || m_themeEditor.IsOpen() || m_themeMgr.IsOpen() ||
         (m_compDlg.IsValid() && m_compDlg.GetBool(PropertyNames::kPopupVisible)) ||
         (m_confirmDlg.IsValid() && m_confirmDlg.GetBool(PropertyNames::kPopupVisible)) ||
         (m_msgDlg.IsValid() && m_msgDlg.GetBool(PropertyNames::kPopupVisible)) ||
         (m_aboutPopup.IsValid() && m_aboutPopup.GetBool(PropertyNames::kPopupVisible)) ||
         (m_tabDeleteDlg.IsValid() && m_tabDeleteDlg.GetBool(PropertyNames::kPopupVisible)) ||
+        (m_idDlg.IsValid() && m_idDlg.GetBool(PropertyNames::kPopupVisible)) ||
+        (m_exprDlg.IsValid() && m_exprDlg.GetBool(PropertyNames::kPopupVisible)) ||
+        (m_slotDlg.IsValid() && m_slotDlg.GetBool(PropertyNames::kVisible)) ||
         (m_benchDlg.IsValid() && m_benchDlg.GetBool(PropertyNames::kPopupVisible))) {
         m_mouseWasDown = down;
         return;
@@ -8260,6 +8904,9 @@ void CanvasPane::tickInput() {
 }
 
 CanvasPane::PlacedControl* CanvasPane::placedById(const std::string& id) {
+    if (m_slotPropEditActive && m_slotPropPlaced.model &&
+        id == m_slotPropPlaced.model->props.id)
+        return &m_slotPropPlaced;
     for (auto& it : m_items)
         if (it.model && it.model->props.id == id) return &it;   // moved-from 项 model 为空 ✗
     return nullptr;
@@ -8924,6 +9571,13 @@ nlohmann::json CanvasPane::serializeLayoutJson(bool stripThemeDefaults) const {
             if (m.props.extended.contains("events") && m.props.extended["events"].is_object())
                 jj["events"] = m.props.extended["events"];
         }
+        // ListView 旧列/行 icon（解析 deferred）→ 导出原生 leadingControl 图片
+        if (m.props.type == "list-view") {
+            if (jj.contains("columns") && jj["columns"].is_array())
+                for (auto& c : jj["columns"]) Designer::migrateIconToLeading(c);
+            if (jj.contains("rows") && jj["rows"].is_array())
+                for (auto& r : jj["rows"]) Designer::migrateIconToLeading(r);
+        }
         // 动画：playing 缺省按放置语义（放置即播放）——旧项目模型未记录时导出补 true
         if (m.props.type == "animation" && !jj.contains("playing")) jj["playing"] = true;
         if (m.props.type == "tab-control") {
@@ -8933,7 +9587,9 @@ nlohmann::json CanvasPane::serializeLayoutJson(bool stripThemeDefaults) const {
             if (tabs.is_array())
                 for (const auto& t : tabs) {
                     if (!t.is_object()) continue;
-                    nlohmann::json entry = { { "title", t.value("title", "") } };
+                    nlohmann::json entry = t;   // 保留 icon/leadingControl/scale 等原生 tab 字段
+                    entry["title"] = t.value("title", "");
+                    entry.erase("page-id");
                     for (const auto& it : m_items)
                         if (it.model->props.id == t.value("page-id", "")) {
                             entry["page"] = node(*it.model);
@@ -9143,59 +9799,11 @@ void CanvasPane::applyModelToEngine(PlacedControl& pc) {
         ctl.SetString(PropertyNames::kFont, ex["font"].get<std::string>());
     if (ex.contains("font-size") && ex["font-size"].is_number())
         ctl.SetInt(PropertyNames::kFontSize, ex["font-size"].get<int>());
-    // CR20261116001：内嵌 Label 配置回放（Button/CheckBox caption-label）。
-    // 打开/撤销重建走设计器创建路径（不经引擎 LayoutParser），需经 GetPtr 应用到内嵌 Label。
-    if ((m.props.type == "button" || m.props.type == "check-box") &&
-        ex.contains("caption-label") && ex["caption-label"].is_object()) {
-        void* h = ctl.GetPtr(PropertyNames::kCaptionLabel);
-        Control inner = h ? m_viewport->FromHandle(h) : Control();
-        if (inner.IsValid()) {
-            const auto& cl = ex["caption-label"];
-            if (cl.contains("caption") && cl["caption"].is_string())
-                inner.SetString(PropertyNames::kCaption, cl["caption"].get<std::string>());
-            if (cl.contains("font") && cl["font"].is_object()) {
-                const auto& f = cl["font"];
-                if (f.contains("name") && f["name"].is_string())
-                    inner.SetString(PropertyNames::kFont, f["name"].get<std::string>());
-                if (f.contains("size") && f["size"].is_number())
-                    inner.SetInt(PropertyNames::kFontSize, f["size"].get<int>());
-                if (f.contains("style") && f["style"].is_string())
-                    inner.SetEnum(PropertyNames::kFontStyle, f["style"].get<std::string>());
-            }
-            if (cl.contains("alignment") && cl["alignment"].is_string())
-                inner.SetEnum(PropertyNames::kAlign, cl["alignment"].get<std::string>());
-            if (cl.contains("line-height") && cl["line-height"].is_number())
-                inner.SetInt(PropertyNames::kLineHeight, cl["line-height"].get<int>());
-            if (cl.contains("line-spacing-ratio") && cl["line-spacing-ratio"].is_number())
-                inner.SetFloat(PropertyNames::kLineSpacingRatio,
-                               cl["line-spacing-ratio"].get<float>());
-            if (cl.contains("shadow") && cl["shadow"].is_object()) {
-                const auto& sh = cl["shadow"];
-                if (sh.contains("enabled") && sh["enabled"].is_boolean())
-                    inner.SetBool(PropertyNames::kShadow, sh["enabled"].get<bool>());
-                if (sh.contains("blur") && sh["blur"].is_number())
-                    inner.SetFloat(PropertyNames::kTextShadowBlur, sh["blur"].get<float>());
-                if (sh.contains("offset") && sh["offset"].is_object()) {
-                    inner.SetFloat(PropertyNames::kShadowOffsetX,
-                                   sh["offset"].value("x", 1.0f));
-                    inner.SetFloat(PropertyNames::kShadowOffsetY,
-                                   sh["offset"].value("y", 1.0f));
-                }
-            }
-            if (cl.contains("colors") && cl["colors"].is_object()) {
-                const auto& cs = cl["colors"];
-                auto applyInnerColor = [&](const char* key, const nlohmann::json& cv) {
-                    if (cv.is_string())
-                        inner.SetColor(key, hexToColor(cv.get<std::string>()));
-                    else if (cv.is_object() && cv.contains("normal") && cv["normal"].is_string())
-                        inner.SetColor(key, hexToColor(cv["normal"].get<std::string>()));
-                };
-                if (cs.contains("text")) applyInnerColor(PropertyNames::kText, cs["text"]);
-                if (cs.contains("text-shadow"))
-                    applyInnerColor(PropertyNames::kTextShadow, cs["text-shadow"]);
-            }
-        }
-    }
+    // CR20261116001/CR20261127003：内嵌 Label 配置回放（Button/CheckBox caption-label）。
+    // 打开/撤销重建走设计器创建路径（不经引擎 LayoutParser），需经 GetPtr 应用到内嵌 Label；
+    // 空 caption 由引擎 GetPtr 懒创建 label。
+    if (ex.contains("caption-label") && ex["caption-label"].is_object())
+        applyCaptionLabelProps(ctl, m.props.type, ex["caption-label"]);
     // 结构化数据（模型 → 引擎同步；复用文本编辑路径的同步函数）
     if (m.props.type == "combo-box" && ex.contains("items")) syncComboItems(m);
     if (m.props.type == "status-bar" && ex.contains("items"))
@@ -9366,6 +9974,8 @@ static nlohmann::json makeUndoSnapshot(const nlohmann::json& layout,
 
 void CanvasPane::commitUndo(const std::string& coalesceKey) {
     if (m_undoSuspended) return;
+    if (m_slotPropEditActive && !m_slotPropEditClosing)
+        syncSlotPropToHost();   // 属性面板改动先回写宿主槽 JSON，再生成撤销快照
     if (m_dirtyFn) m_dirtyFn();   // 窗口标题"未保存 *"（编辑提交；撤销/重做内部不再经此）
     const std::string snap = makeUndoSnapshot(serializeLayoutJson(), m_handlerBodies, m_handlerIncludes).dump();
     const double now = undoNowSeconds();
@@ -9418,6 +10028,8 @@ void CanvasPane::restoreSnapshot(const std::string& json) {
 }
 
 bool CanvasPane::Undo() {
+    if (m_slotPropEditActive && !m_slotPropEditClosing)
+        endSlotPropEdit(false);
     if (m_undoPos == 0) return false;
     m_undoPos--;
     restoreSnapshot(m_undoStack[m_undoPos]);
@@ -9429,6 +10041,8 @@ bool CanvasPane::Undo() {
 }
 
 bool CanvasPane::Redo() {
+    if (m_slotPropEditActive && !m_slotPropEditClosing)
+        endSlotPropEdit(false);
     if (m_undoPos + 1 >= m_undoStack.size()) return false;
     m_undoPos++;
     restoreSnapshot(m_undoStack[m_undoPos]);
@@ -9440,6 +10054,10 @@ bool CanvasPane::Redo() {
 }
 
 void CanvasPane::clearCanvas() {
+    if (m_slotPropEditActive && !m_slotPropEditClosing)
+        endSlotPropEdit(false);
+    // 画布直显槽先解绑/销毁（借用语义；宿主持有项随后随宿主销毁）
+    clearAllSlotGhosts();
     // P0-113：按条目对象收集（不再按 id 去重 ✗）——重复 id 曾致第二项被跳过：
     // 父控件销毁时引擎连带释放其子控件，跳过项变悬垂句柄 → 下次撤销 Destroy 挂死 ✗。
     const size_t n = m_items.size();
@@ -9606,7 +10224,11 @@ bool CanvasPane::buildFromLayoutJson(const nlohmann::json& layout, bool useViewp
                         pageModel->props.id = "tabpage_" + std::to_string(++m_seq);
                     const std::string pageId = pageModel->props.id;
                     const std::string pageTitle = t.value("title", "");
-                    tabsModel.push_back({ { "title", pageTitle }, { "page-id", pageId } });
+                    nlohmann::json tabEntry = t;   // 保留 icon/leadingControl/scale 等原生字段
+                    tabEntry.erase("page");
+                    tabEntry["title"] = pageTitle;
+                    tabEntry["page-id"] = pageId;
+                    tabsModel.push_back(std::move(tabEntry));
                     const int pageNo = (int)tabsModel.size();
                     walk(std::move(pageModel), id);   // 创建页 Panel + 后代
                     // 页节点标签统一为"页 N·标题"（walk 通用标签对页不友好——与 syncTabs 一致）
@@ -10590,6 +11212,8 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
     std::fflush(stdout);
     NewProject();
     SetCanvasSize(1440.0f, 900.0f);
+    m_collapsedGroups.insert(u8"字体及阴影");   // 本测试校验“收起组不建行”的惰性路径
+    m_collapsedGroups.insert(u8"内嵌文本");
     placeControl("tBtn", 120, 80, false);
     // CR20261117002 P1-2：树模式折叠组不创建字段行（真正惰性，而非建完再收起）
     check(m_rowPool.count("emb:enum:caption-label:alignment") == 0,
@@ -11380,6 +12004,10 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                       "designer: property tree label width adapts");
                 check(propTreeLabelWidth(600.0f) == 190.0f,
                       "designer: property tree label width caps");
+                check(propTreeLabelWidth(600.0f, 220.0f) == 220.0f &&
+                          propTreeLabelWidth(600.0f, 500.0f) == 300.0f &&
+                          propTreeLabelWidth(180.0f, 300.0f) == 90.0f,
+                      "designer: property tree label width fits long names");
                 // 折叠/展开 → 惰性行集：收起不建组内行，展开延迟重建
                 check(rowGen("nud:radius"), "designer: tree expanded group rows built");
                 const int treeSeqBefore = m_propTreeIdSeq;
@@ -11910,12 +12538,274 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
     }
     selectItem("");
     check(!m_benchSelected, "bench: cleared by control-selection path");
+
+    // CR20261121001：声明式槽模型（原生 JSON 字段；导出/保存/打开往返）
+    check(Designer::isSlotHost("tree-view") && Designer::isSlotHost("list-view") &&
+              Designer::isSlotHost("menu-bar") && Designer::isSlotHost("tab-control") &&
+              Designer::isSlotHost("status-bar"),
+          "slot: capability registry hosts");
+    check(Designer::findSlotCapability("list-view", Designer::SlotTargetKind::Column,
+                                       "leadingControl") != nullptr,
+          "slot: capability registry column leading");
+    {
+        nlohmann::json legacy = { { "icon", "gen/icons/list-view.svg" } };
+        check(Designer::migrateIconToLeading(legacy) && legacy.contains("leadingControl") &&
+                  !legacy.contains("icon"),
+              "slot: legacy icon migration helper");
+    }
+    ControlModel* slotTree = nullptr;
+    ControlModel* slotList = nullptr;
+    ControlModel* slotMenu = nullptr;
+    ControlModel* slotTabs = nullptr;
+    ControlModel* slotStatus = nullptr;
+    for (auto& it : m_items) {
+        if (it.model->props.type == "tree-view") slotTree = it.model.get();
+        else if (it.model->props.type == "list-view") slotList = it.model.get();
+        else if (it.model->props.type == "menu-bar") slotMenu = it.model.get();
+        else if (it.model->props.type == "tab-control") slotTabs = it.model.get();
+        else if (it.model->props.type == "status-bar") slotStatus = it.model.get();
+    }
+    if (slotTree) {
+        auto& items = slotTree->props.extended["items"];
+        if (items.is_array() && !items.empty() && items[0].is_object()) {
+            items[0]["leadingControl"] = { { "type", "check-box" }, { "checked", true } };
+            items[0]["editorControl"] = { { "type", "edit-box" }, { "caption", "slot" } };
+            items[0]["editorWidth"] = 160.0f;
+            items[0]["editorGap"] = 6.0f;
+            items[0]["editorAlign"] = "mid-left";
+            items[0]["rowHeight"] = 30.0f;
+        }
+        // G5：文本编辑（同节点数）不得丢树节点槽字段
+        applyTreeItemsText(*slotTree, u8">A@hb#00112233\n>>A1\n>>A2\n>B");
+        const auto& items2 = slotTree->props.extended.value("items", nlohmann::json::array());
+        check(items2.is_array() && !items2.empty() && items2[0].contains("leadingControl") &&
+                  items2[0].contains("editorControl"),
+              "g5: tree slot fields survive item text edit");
+    }
+    if (slotList) {
+        auto& ex = slotList->props.extended;
+        if (ex.contains("columns") && ex["columns"].is_array() && !ex["columns"].empty() &&
+            ex["columns"][0].is_object()) {
+            ex["columns"][0]["leadingControl"] =
+                { { "type", "image" }, { "image", "gen/icons/tree-view.svg" } };
+        }
+        if (ex.contains("rows") && ex["rows"].is_array() && !ex["rows"].empty() &&
+            ex["rows"][0].is_object()) {
+            ex["rows"][0]["leadingControl"] = { { "type", "check-box" }, { "checked", true } };
+            ex["rows"][0]["cellControls"] = nlohmann::json::array({
+                { { "col", 1 }, { "control", { { "type", "button" }, { "caption", "cell" } } } } });
+        }
+        // 旧 icon 迁移夹具：无 leadingControl 的行，导出应转为 leadingControl 图片
+        if (!ex.contains("rows") || !ex["rows"].is_array()) ex["rows"] = nlohmann::json::array();
+        ex["rows"].push_back({ { "id", "legacy_row" }, { "cells", { "legacy" } },
+                               { "icon", "gen/icons/list-view.svg" } });
+    }
+    if (slotMenu) {
+        auto& menus = slotMenu->props.extended["menus"];
+        if (menus.is_array() && !menus.empty() && menus[0].is_object() &&
+            menus[0].contains("items") && menus[0]["items"].is_array() &&
+            !menus[0]["items"].empty() && menus[0]["items"][0].is_object())
+            menus[0]["items"][0]["leadingControl"] =
+                { { "type", "image" }, { "image", "gen/icons/tree-view.svg" } };
+        // G5：菜单文本编辑不得丢菜单项槽字段
+        applyMenusText(*slotMenu,
+                       u8"文件@@@12@harmonyos-sans-sc-regular@r#12\n>新建@Ctrl+N\n>--\n>退出\n帮助\n>关于");
+        const auto& menus2 = slotMenu->props.extended.value("menus", nlohmann::json::array());
+        check(menus2.is_array() && !menus2.empty() && menus2[0].contains("items") &&
+                  menus2[0]["items"].is_array() && !menus2[0]["items"].empty() &&
+                  menus2[0]["items"][0].contains("leadingControl"),
+              "g5: menu leading slot survives menu text edit");
+    }
+    if (slotTabs) {
+        auto& tabs = slotTabs->props.extended["tabs"];
+        if (tabs.is_array() && !tabs.empty() && tabs[0].is_object())
+            tabs[0]["leadingControl"] = { { "type", "check-box" }, { "checked", true } };
+        // G5：文本编辑（标题不变）不得丢 tab 槽字段
+        applyTabsText(*slotTabs, u8"首页\n设置");
+        const auto& tabs2 = slotTabs->props.extended.value("tabs", nlohmann::json::array());
+        check(tabs2.is_array() && !tabs2.empty() && tabs2[0].contains("leadingControl"),
+              "g5: tab slot survives tab text edit");
+    }
+    if (slotStatus) {
+        auto& items = slotStatus->props.extended["items"];
+        if (items.is_array() && !items.empty() && items[0].is_object())
+            items[0]["leadingControl"] = { { "type", "image" }, { "image", "gen/icons/list-view.svg" } };
+        // G5：文本编辑（同段数）不得丢 status 槽字段
+        applyStatusBarItemsText(*slotStatus, u8"左段@b#11223344@hb#AABBCCDD\n右段");
+        const auto& items2 = slotStatus->props.extended.value("items", nlohmann::json::array());
+        check(items2.is_array() && !items2.empty() && items2[0].contains("leadingControl"),
+              "g5: status slot survives item text edit");
+    }
+    // CR20261121001：槽管理对话框（能力目标枚举）
+    {
+        ControlModel* tv = nullptr;
+        for (auto& it : m_items)
+            if (it.model->props.type == "tree-view") { tv = it.model.get(); break; }
+        if (tv) {
+            selectItem(tv->props.id);
+            {
+                Control qb = m_ui->FindControl("propSlots");
+                check(qb.IsValid() && qb.GetBool(PropertyNames::kEnabled),
+                      "slot ui: property quick button enabled");
+                Control rb = m_ui->FindControl("propReset");
+                Control tp = m_ui->FindControl("tabProperty");
+                Control dyn = m_ui->FindControl("propDynamic");
+                if (qb.IsValid() && rb.IsValid() && tp.IsValid()) {
+                    const UIRect sr = qb.GetRect(), rr = rb.GetRect(), tr = tp.GetRect();
+                    check(sr.y + sr.h <= tr.y + tr.h && rr.y + rr.h <= tr.y + tr.h &&
+                              sr.y < rr.y,
+                          "slot ui: quick button above reset and visible");
+                    check(dyn.IsValid() && dyn.GetRect().h > 404.0f,
+                          "property dynamic expands with window");
+                    check(rr.y + rr.h >= tr.h - 12.0f,
+                          "property dynamic fills tab height");
+                }
+            }
+            ShowSlotManagerDialog();
+            check(m_slotDlg.IsValid() && m_slotTargetCombo.IsValid() &&
+                      m_slotTargets.size() >= 2,
+                  "slot ui: dialog targets built");
+            check(m_slotDlg.GetPtr(PropertyNames::kConfirmButton) == nullptr &&
+                      m_slotDlg.GetPtr(PropertyNames::kCancelButton) == nullptr,
+                  "slot ui: popup has no builtin buttons");
+            {
+                const UIRect pr = m_slotDlg.GetRect();
+                check(m_ui->IsPointInVisiblePopup(pr.x + 20.0f, pr.y + 20.0f),
+                      "slot ui: visible popup query hit");
+                check(!m_ui->IsPointInVisiblePopup(pr.x - 20.0f, pr.y - 20.0f),
+                      "slot ui: visible popup query outside");
+            }
+            {
+                // ComboBox 下拉滚动条区域：拖动不得带动槽配置窗
+                const UIRect dlgR = m_slotDlg.GetRect();
+                const UIRect tc = m_slotTypeCombo.GetRect();
+                check(m_ui->ComboBoxGetItemCount(m_slotTypeCombo) > 6,
+                      "slot ui: type combo needs scrolling");
+                DragSlotDialog(dlgR.x + tc.x + tc.w - 6.0f,
+                               dlgR.y + tc.y + tc.h + 24.0f, true);
+                DragSlotDialog(dlgR.x + tc.x + tc.w - 2.0f,
+                               dlgR.y + tc.y + tc.h + 60.0f, true);
+                DragSlotDialog(0.0f, 0.0f, false);
+                check(m_slotDlg.GetRect().x == dlgR.x && m_slotDlg.GetRect().y == dlgR.y,
+                      "slot ui: combo scrollbar does not drag dialog");
+            }
+            {
+                const Control fontCtrls[] = {
+                    m_slotTargetCombo, m_slotKindCombo, m_slotTypeCombo,
+                    m_slotHint, m_slotEditBtn, m_slotPropBtn,
+                    m_slotClearBtn, m_slotCloseBtn, m_slotAddBtn,
+                    m_slotCellHint, m_slotCellRow, m_slotCellCol};
+                bool fontsOk = true;
+                for (const Control& c : fontCtrls)
+                    if (c.IsValid() && c.GetInt(PropertyNames::kFontSize) != 18)
+                        fontsOk = false;
+                check(fontsOk, "slot ui: dialog fonts are 18 (incl combos)");
+                const UIRect dr = m_slotDlg.GetRect();
+                const UIRect cr = m_slotCloseBtn.GetRect();   // 弹窗内局部坐标
+                check(cr.x > dr.w * 0.5f && cr.y > dr.h * 0.5f &&
+                          cr.x + cr.w <= dr.w - 8.0f &&
+                          cr.y + cr.h <= dr.h - 8.0f,
+                      "slot ui: close button bottom-right");
+                const UIRect er = m_slotEditBtn.GetRect(), pr = m_slotPropBtn.GetRect();
+                const UIRect clr = m_slotClearBtn.GetRect(), kindR = m_slotKindCombo.GetRect();
+                const UIRect tr = m_slotTypeCombo.GetRect();
+                const UIRect rr = m_slotCellRow.GetRect(), cr2 = m_slotCellCol.GetRect();
+                const UIRect ar = m_slotAddBtn.GetRect();
+                check(kindR.y == tr.y && kindR.h == tr.h && tr.w == 200.0f &&
+                          rr.y == cr2.y && rr.h == cr2.h && rr.w == tr.w && cr2.w == tr.w &&
+                          ar.x == rr.x && ar.w == tr.w && ar.h == tr.h,
+                      "slot ui: kind/type/NUD widths aligned");
+                check(er.y == pr.y && pr.y == clr.y && clr.y == cr.y &&
+                          er.h == pr.h && pr.h == clr.h && clr.h == cr.h &&
+                          er.y > ar.y,
+                      "slot ui: action buttons on bottom row");
+                // 交互控件上的按下不触发拖动
+                DragSlotDialog(dr.x + cr.x + cr.w * 0.5f, dr.y + cr.y + cr.h * 0.5f, true);
+                DragSlotDialog(dr.x + cr.x + 30.0f, dr.y + cr.y + 20.0f, true);
+                DragSlotDialog(0.0f, 0.0f, false);
+                check(m_slotDlg.GetRect().x == dr.x && m_slotDlg.GetRect().y == dr.y,
+                      "slot ui: drag ignores interactive controls");
+                // 空白区域可拖动
+                DragSlotDialog(dr.x + 20.0f, dr.y + 70.0f, true);
+                DragSlotDialog(dr.x + 60.0f, dr.y + 100.0f, true);
+                DragSlotDialog(0.0f, 0.0f, false);
+                const UIRect dr2 = m_slotDlg.GetRect();
+                check(dr2.x > dr.x && dr2.y > dr.y, "slot ui: blank area drag");
+                m_slotDlg.SetRect(dr.x, dr.y, dr.w, dr.h);
+            }
+            SlotTargetInfo t;
+            for (const auto& st : m_slotTargets)
+                if (st.kind == "tree") { t = st; break; }
+            if (!t.path.empty()) {
+                check(beginSlotPropEdit(tv->props.id, t),
+                      "slot ui: begin property edit from dialog");
+                check(m_slotPropEditActive && !m_dynamicRows.empty(),
+                      "slot ui: dialog hide keeps property edit");
+                endSlotPropEdit(false);
+            }
+            if (m_slotDlg.IsValid() && m_slotDlg.GetBool(PropertyNames::kVisible))
+                m_slotDlg.SetBool(PropertyNames::kVisible, 0);
+            selectItem("");
+        } else {
+            check(false, "slot ui: tree host missing");
+        }
+    }
     check(SaveProject(csd), "SaveProject");
     NewProject();
     std::fflush(stdout);
     check(m_items.empty(), "NewProject clears canvas");
     check(OpenProject(csd), "OpenProject");
     std::fflush(stdout);
+    // CR20261121001：槽字段 save/open 往返（模型层；引擎 v2 尚未解析的新字段）
+    {
+        bool treeSlotOk = false, listSlotOk = false, menuSlotOk = false;
+        bool tabSlotOk = false, statusSlotOk = false;
+        for (auto& it : m_items) {
+            const auto& ex = it.model->props.extended;
+            if (it.model->props.type == "tree-view" && ex.contains("items") &&
+                ex["items"].is_array() && !ex["items"].empty()) {
+                const auto& n0 = ex["items"][0];
+                treeSlotOk = n0.contains("leadingControl") &&
+                             n0["leadingControl"].value("type", "") == "check-box" &&
+                             n0.contains("editorControl") &&
+                             n0["editorControl"].value("type", "") == "edit-box" &&
+                             n0.value("editorWidth", 0.0f) == 160.0f &&
+                             n0.value("editorAlign", "") == "mid-left" &&
+                             n0.value("rowHeight", 0.0f) == 30.0f;
+            } else if (it.model->props.type == "list-view") {
+                bool colOk = ex.contains("columns") && ex["columns"].is_array() &&
+                             !ex["columns"].empty() &&
+                             ex["columns"][0].contains("leadingControl");
+                bool rowOk = ex.contains("rows") && ex["rows"].is_array() &&
+                             !ex["rows"].empty() && ex["rows"][0].contains("leadingControl") &&
+                             ex["rows"][0].contains("cellControls") &&
+                             ex["rows"][0]["cellControls"].is_array();
+                bool legacyOk = false;
+                if (ex.contains("rows") && ex["rows"].is_array())
+                    for (const auto& r : ex["rows"])
+                        if (r.is_object() && r.value("id", "") == "legacy_row")
+                            legacyOk = r.contains("leadingControl") && !r.contains("icon") &&
+                                       r["leadingControl"].value("type", "") == "image";
+                listSlotOk = colOk && rowOk && legacyOk;
+            } else if (it.model->props.type == "menu-bar" && ex.contains("menus") &&
+                       ex["menus"].is_array() && !ex["menus"].empty()) {
+                const auto& m0 = ex["menus"][0];
+                menuSlotOk = m0.contains("items") && m0["items"].is_array() &&
+                             !m0["items"].empty() && m0["items"][0].contains("leadingControl");
+            } else if (it.model->props.type == "tab-control" && ex.contains("tabs") &&
+                       ex["tabs"].is_array() && !ex["tabs"].empty()) {
+                tabSlotOk = ex["tabs"][0].contains("leadingControl");
+            } else if (it.model->props.type == "status-bar" && ex.contains("items") &&
+                       ex["items"].is_array() && !ex["items"].empty()) {
+                statusSlotOk = ex["items"][0].contains("leadingControl");
+            }
+        }
+        check(treeSlotOk, "open: tree editor/leading slot fields preserved");
+        check(listSlotOk, "open: list column/row/cell slots + icon migration preserved");
+        check(menuSlotOk, "open: menu item leading slot preserved");
+        check(tabSlotOk, "open: tab leading slot preserved");
+        check(statusSlotOk, "open: status item leading slot preserved");
+    }
     // P0-92：tab 配色 save/open 往返（schema 白名单透传 + 解析/回放全链）
     {
         bool tcOk = false;
@@ -12129,6 +13019,48 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
     NewProject();
     check(ImportLayout(js), "ImportLayout");
     check((int)m_items.size() == n0, "import: control count preserved");
+    // CR20261121001：导出 JSON → 导入模型，槽字段保持
+    {
+        bool treeSlotOk = false, listSlotOk = false, menuSlotOk = false;
+        bool tabSlotOk = false, statusSlotOk = false;
+        for (auto& it : m_items) {
+            const auto& ex = it.model->props.extended;
+            if (it.model->props.type == "tree-view" && ex.contains("items") &&
+                ex["items"].is_array() && !ex["items"].empty()) {
+                const auto& n0 = ex["items"][0];
+                treeSlotOk = n0.contains("editorControl") && n0.contains("leadingControl") &&
+                             n0.value("editorWidth", 0.0f) == 160.0f;
+            } else if (it.model->props.type == "list-view") {
+                bool colOk = ex.contains("columns") && ex["columns"].is_array() &&
+                             !ex["columns"].empty() &&
+                             ex["columns"][0].contains("leadingControl");
+                bool rowOk = ex.contains("rows") && ex["rows"].is_array() &&
+                             !ex["rows"].empty() && ex["rows"][0].contains("leadingControl");
+                bool legacyOk = false;
+                if (ex.contains("rows") && ex["rows"].is_array())
+                    for (const auto& r : ex["rows"])
+                        if (r.is_object() && r.value("id", "") == "legacy_row")
+                            legacyOk = r.contains("leadingControl") && !r.contains("icon");
+                listSlotOk = colOk && rowOk && legacyOk;
+            } else if (it.model->props.type == "menu-bar" && ex.contains("menus") &&
+                       ex["menus"].is_array() && !ex["menus"].empty() &&
+                       ex["menus"][0].contains("items") &&
+                       ex["menus"][0]["items"].is_array() && !ex["menus"][0]["items"].empty()) {
+                menuSlotOk = ex["menus"][0]["items"][0].contains("leadingControl");
+            } else if (it.model->props.type == "tab-control" && ex.contains("tabs") &&
+                       ex["tabs"].is_array() && !ex["tabs"].empty()) {
+                tabSlotOk = ex["tabs"][0].contains("leadingControl");
+            } else if (it.model->props.type == "status-bar" && ex.contains("items") &&
+                       ex["items"].is_array() && !ex["items"].empty()) {
+                statusSlotOk = ex["items"][0].contains("leadingControl");
+            }
+        }
+        check(treeSlotOk, "import: tree slots preserved");
+        check(listSlotOk, "import: list slots preserved");
+        check(menuSlotOk, "import: menu leading preserved");
+        check(tabSlotOk, "import: tab leading preserved");
+        check(statusSlotOk, "import: status leading preserved");
+    }
     // P0-94 设计态约束（续）：模型保留 reorderable、引擎侧强制关闭
     {
         bool modelKept = false, engineOff = false, foundTab = false;
@@ -12198,6 +13130,56 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
         check(colorsOk, "export: status-bar colors carried");
         check(renameOk, "export: renamed id carried");
         check(benchOk, "export: bench viewport carried (bg alpha/scale/id)");
+        // CR20261121001：原生槽字段导出 + ListView icon 迁移 + Tab 字段保留
+        {
+            bool expTree = false, expList = false, expMenu = false;
+            bool expTab = false, expStatus = false;
+            std::function<void(const nlohmann::json&)> walkSlots =
+                [&](const nlohmann::json& n) {
+                if (!n.is_object()) return;
+                const std::string type = n.value("type", "");
+                if (type == "tree-view" && n.contains("items") && n["items"].is_array() &&
+                    !n["items"].empty()) {
+                    const auto& it0 = n["items"][0];
+                    expTree = it0.contains("editorControl") && it0.contains("leadingControl") &&
+                              it0.value("editorWidth", 0.0f) == 160.0f &&
+                              it0.value("rowHeight", 0.0f) == 30.0f;
+                } else if (type == "list-view") {
+                    bool colOk = n.contains("columns") && n["columns"].is_array() &&
+                                 !n["columns"].empty() &&
+                                 n["columns"][0].contains("leadingControl");
+                    bool rowOk = n.contains("rows") && n["rows"].is_array() &&
+                                 !n["rows"].empty() && n["rows"][0].contains("leadingControl");
+                    bool legacyOk = false;
+                    if (n.contains("rows") && n["rows"].is_array())
+                        for (const auto& r : n["rows"])
+                            if (r.is_object() && r.value("id", "") == "legacy_row")
+                                legacyOk = r.contains("leadingControl") && !r.contains("icon");
+                    expList = colOk && rowOk && legacyOk;
+                } else if (type == "menu-bar" && n.contains("menus") && n["menus"].is_array() &&
+                           !n["menus"].empty() && n["menus"][0].contains("items") &&
+                           n["menus"][0]["items"].is_array() && !n["menus"][0]["items"].empty()) {
+                    expMenu = n["menus"][0]["items"][0].contains("leadingControl");
+                } else if (type == "tab-control" && n.contains("tabs") && n["tabs"].is_array() &&
+                           !n["tabs"].empty()) {
+                    expTab = n["tabs"][0].contains("leadingControl") &&
+                             !n["tabs"][0].contains("page-id");
+                } else if (type == "status-bar" && n.contains("items") && n["items"].is_array() &&
+                           !n["items"].empty()) {
+                    expStatus = n["items"][0].contains("leadingControl");
+                }
+                for (const char* k : { "controls", "children" }) {
+                    if (n.contains(k) && n[k].is_array())
+                        for (const auto& x : n[k]) walkSlots(x);
+                }
+            };
+            walkSlots(jj);
+            check(expTree, "export: tree editor/leading slots native");
+            check(expList, "export: list slots native + icon migrated");
+            check(expMenu, "export: menu leading native");
+            check(expTab, "export: tab leading preserved + page-id stripped");
+            check(expStatus, "export: status leading native");
+        }
         // 树/状态栏项 hb# → 独立 hover-background-color 键（引擎 P0-75 已支持；模型 1:1）
         bool hbOk = false, hbTreeOk = false;
         std::function<void(const nlohmann::json&)> walkHb = [&](const nlohmann::json& n) {
@@ -13570,6 +14552,342 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
         m_collapsedGroups = savedGroups;
         selectItem("");
     }
+    // CR20261126001：槽控件完整属性面板（临时属性对象 + 宿主 JSON 回写）
+    {
+        selectItem("");
+        if (!SelfTestIdOfType("tree-view").empty()) {
+            // 复用已有树；否则补一个（自测顺序可能已清理）
+        } else {
+            placeControl("tTree", 80, 80, false);
+        }
+        const std::string treeId = SelfTestIdOfType("tree-view");
+        ControlModel* host = treeId.empty() ? nullptr : findModel(treeId);
+        if (host) {
+            host->props.extended["items"] = nlohmann::json::array({
+                { { "id", "n1" }, { "label", "node" },
+                  { "leadingControl", { { "type", "check-box" },
+                                         { "caption", "slot" } } } }
+            });
+            syncTreeItems(*host);
+            selectItem(treeId);
+            buildSlotTargets(*host);
+            SlotTargetInfo target;
+            for (const auto& t : m_slotTargets)
+                if (t.kind == "tree" && t.slotKey == "leadingControl") { target = t; break; }
+            check(!target.path.empty(), "slot-prop: tree target found");
+            check(beginSlotPropEdit(treeId, target), "slot-prop: begin edit");
+            check(m_slotPropEditActive && m_selectedId == m_slotPropTempId,
+                  "slot-prop: temp selected");
+            check(m_slotPropPlaced.ctl.IsValid() && !m_dynamicRows.empty(),
+                  "slot-prop: property rows built");
+            refreshEventPanel();
+            check(m_evType.GetBool(PropertyNames::kEnabled) &&
+                      std::find(m_evTypeItems.begin(), m_evTypeItems.end(), "onClick") !=
+                          m_evTypeItems.end(),
+                  "slot-prop: event panel lists temp slot events");
+            check(addEventBinding(m_slotPropTempId, "onClick", "slot_evt"),
+                  "slot-prop: temp event binding");
+            refreshEventPanel();
+            check(std::find(m_evTypeItems.begin(), m_evTypeItems.end(), "onClick") ==
+                      m_evTypeItems.end(),
+                  "slot-prop: event panel removes bound event");
+            host = findModel(treeId);
+            bool slotEvOk = false;
+            if (host) {
+                const auto& items = host->props.extended.value("items", nlohmann::json::array());
+                slotEvOk = !items.empty() && items[0].contains("leadingControl") &&
+                           items[0]["leadingControl"].contains("events") &&
+                           items[0]["leadingControl"]["events"].value("onClick", "") == "slot_evt";
+            }
+            check(slotEvOk, "slot-prop: slot event synced to host JSON");
+            check(buildEventsSourceText().find("void slot_evt") != std::string::npos,
+                  "slot-prop: slot event exported");
+            check(removeEventBinding(m_slotPropTempId, "onClick"),
+                  "slot-prop: temp event unbind");
+            refreshEventPanel();
+            check(std::find(m_evTypeItems.begin(), m_evTypeItems.end(), "onClick") !=
+                      m_evTypeItems.end(),
+                  "slot-prop: event panel restores unbound event");
+            if (m_slotPropPlaced.model) {
+                m_slotPropPlaced.model->props.extended["caption"] = "UI";
+                commitUndo("test:slot-prop");
+            }
+            host = findModel(treeId);
+            bool hostJsonOk = false;
+            if (host) {
+                const auto& items = host->props.extended.value("items", nlohmann::json::array());
+                hostJsonOk = !items.empty() && items[0].contains("leadingControl") &&
+                             items[0]["leadingControl"].value("caption", "") == "UI";
+            }
+            check(hostJsonOk, "slot-prop: host slot JSON synced");
+            endSlotPropEdit(true);
+            check(!m_slotPropEditActive && findModel(treeId) != nullptr,
+                  "slot-prop: end edit restores host");
+
+            host = findModel(treeId);
+            if (host) {
+                auto& items = host->props.extended["items"];
+                if (items.is_array() && !items.empty()) {
+                    items[0]["leadingControl"] = { { "type", "button" },
+                                                    { "caption", "slotBtn" } };
+                    syncTreeItems(*host);
+                    selectItem(treeId);
+                    buildSlotTargets(*host);
+                    SlotTargetInfo bt;
+                    for (const auto& t : m_slotTargets)
+                        if (t.kind == "tree" && t.slotKey == "leadingControl") { bt = t; break; }
+                    m_collapsedGroups.insert(u8"背景色");
+                    m_collapsedGroups.insert(u8"边框色");
+                    m_collapsedGroups.insert(u8"字体及阴影");
+                    m_collapsedGroups.insert(u8"内嵌文本");
+                    check(beginSlotPropEdit(treeId, bt), "slot-prop: begin button edit");
+                    check(m_rowPoolUsed.count("grp:内嵌文本:收") != 0,
+                          "slot-prop: embedded group header present");
+                    m_collapsedGroups.erase(u8"内嵌文本");
+                    rebuildDynamicRows();
+                    check(m_rowPoolUsed.count("emb:enum:caption-label:alignment") != 0,
+                          "slot-prop: embedded caption-label rows present");
+                    m_collapsedGroups.insert(u8"内嵌文本");
+                    rebuildDynamicRows();
+                    {
+                        void* capH = m_slotPropPlaced.ctl.GetPtr(PropertyNames::kCaptionLabel);
+                        Control inner = capH ? m_viewport->FromHandle(capH) : Control();
+                        check(inner.IsValid(), "slot-prop: button caption-label reachable");
+                        if (inner.IsValid()) {
+                            const int oldFs = inner.GetInt(PropertyNames::kFontSize);
+                            m_slotPropPlaced.ctl.SetInt(PropertyNames::kFontSize, oldFs + 2);
+                            check(inner.GetInt(PropertyNames::kFontSize) == oldFs + 2,
+                                  "slot-prop: host font-size reaches caption-label");
+                            m_slotPropPlaced.ctl.SetInt(PropertyNames::kFontSize, oldFs);
+                        }
+                        m_collapsedGroups.erase(u8"字体及阴影");
+                        rebuildDynamicRows();
+                        auto fsIt = m_rowPool.find("nud:font-size");
+                        check(fsIt != m_rowPool.end() && fsIt->second.IsValid(),
+                              "slot-prop: font-size row available");
+                        if (fsIt != m_rowPool.end() && fsIt->second.IsValid() && inner.IsValid()) {
+                            const int oldFs = inner.GetInt(PropertyNames::kFontSize);
+                            fsIt->second.SetFloat(PropertyNames::kValue, (float)(oldFs + 2));
+                            check(inner.GetInt(PropertyNames::kFontSize) == oldFs + 2,
+                                  "slot-prop: font-size row reaches caption-label");
+                            fsIt->second.SetFloat(PropertyNames::kValue, (float)oldFs);
+                        }
+                        m_collapsedGroups.insert(u8"字体及阴影");
+                        rebuildDynamicRows();
+                    }
+                    bool colorRowBefore = false;
+                    for (auto& r : m_dynamicRows)
+                        if (r.IsValid() && r.GetType() == PropertyNames::kControlTypeColorPicker)
+                            colorRowBefore = true;
+                    check(!colorRowBefore, "slot-prop: color rows lazy until group expanded");
+                    m_collapsedGroups.erase(u8"背景色");
+                    m_pendingTreeDeltas.insert("pg:背景色");
+                    m_pendingPropRowsRebuild = true;
+                    processPendingPropRowsRebuild();
+                    m_collapsedGroups.erase(u8"边框色");
+                    m_pendingTreeDeltas.insert("pg:边框色");
+                    m_pendingPropRowsRebuild = true;
+                    processPendingPropRowsRebuild();
+                    int colorRows = 0, colorAttached = 0, colorVisible = 0;
+                    for (auto& r : m_dynamicRows) {
+                        if (!r.IsValid() || r.GetType() != PropertyNames::kControlTypeColorPicker)
+                            continue;
+                        ++colorRows;
+                        if (m_treeAttachedHandles.count(r.Handle())) ++colorAttached;
+                        if (r.GetBool(PropertyNames::kVisible)) ++colorVisible;
+                    }
+                    check(colorRows >= 8 && colorAttached == colorRows && colorVisible == colorRows,
+                          "slot-prop: button color swatches refresh on group expand");
+                    endSlotPropEdit(true);
+                    refreshEventPanel();
+                    check(m_evHandler.GetString(PropertyNames::kTextContent) != "slot_evt" &&
+                              !m_evHandler.GetString(PropertyNames::kTextContent).empty(),
+                          "slot-prop: event handler resets after selection change");
+                    host = findModel(treeId);
+                    if (host) {
+                        auto& items2 = host->props.extended["items"];
+                        items2[0]["leadingControl"] = {
+                            { "type", "button" }, { "caption", "" },
+                            { "caption-label", {
+                                { "alignment", "top-left" },
+                                { "font", { { "size", 22 } } },
+                                { "line-height", 30 },
+                                { "colors", { { "text", "#FF0000FF" } } }
+                            } }
+                        };
+                        syncTreeItems(*host);
+                        selectItem(treeId);
+                        buildSlotTargets(*host);
+                        SlotTargetInfo et0;
+                        for (const auto& t : m_slotTargets)
+                            if (t.kind == "tree" && t.slotKey == "leadingControl") { et0 = t; break; }
+                        check(beginSlotPropEdit(treeId, et0), "slot-prop: begin empty caption button");
+                        void* capH0 = m_slotPropPlaced.ctl.GetPtr(PropertyNames::kCaptionLabel);
+                        Control inner0 = capH0 ? m_viewport->FromHandle(capH0) : Control();
+                        check(inner0.IsValid() && inner0.GetInt(PropertyNames::kFontSize) == 22 &&
+                                  inner0.GetInt(PropertyNames::kLineHeight) == 30 &&
+                                  ieqNoCase(inner0.GetEnum(PropertyNames::kAlign), "top-left"),
+                              "slot-prop: empty caption nested label replay");
+                        if (m_slotPropPlaced.model)
+                            m_slotPropPlaced.model->props.extended["caption-label"]["font"]["size"] = 24;
+                        commitUndo("test:slot-emb");
+                        endSlotPropEdit(true);
+                        host = findModel(treeId);
+                        bool embHostOk = false;
+                        if (host) {
+                            const auto& its = host->props.extended.value("items", nlohmann::json::array());
+                            embHostOk = !its.empty() && its[0].contains("leadingControl") &&
+                                        its[0]["leadingControl"].contains("caption-label") &&
+                                        its[0]["leadingControl"]["caption-label"]["font"].value("size", 0) == 24;
+                        }
+                        check(embHostOk, "slot-prop: empty caption nested label synced");
+                        refreshSlotGhosts(treeId);   // 强制按宿主 JSON 重建 ghost，验证回放
+                        selectItem(treeId);
+                        buildSlotTargets(*host);
+                        SlotTargetInfo et1;
+                        for (const auto& t : m_slotTargets)
+                            if (t.kind == "tree" && t.slotKey == "leadingControl") { et1 = t; break; }
+                        check(beginSlotPropEdit(treeId, et1), "slot-prop: reopen empty caption button");
+                        void* capH1 = m_slotPropPlaced.ctl.GetPtr(PropertyNames::kCaptionLabel);
+                        Control inner1 = capH1 ? m_viewport->FromHandle(capH1) : Control();
+                        check(inner1.IsValid() && inner1.GetInt(PropertyNames::kFontSize) == 24,
+                              "slot-prop: empty caption nested label rebuild");
+                        endSlotPropEdit(true);
+                    }
+                    host = findModel(treeId);
+                    auto& items2 = host->props.extended["items"];
+                    items2[0]["editorControl"] = { { "type", "edit-box" },
+                                                   { "caption", "edit" } };
+                    syncTreeItems(*host);
+                    selectItem(treeId);
+                    buildSlotTargets(*host);
+                    SlotTargetInfo et;
+                    for (const auto& t : m_slotTargets)
+                        if (t.kind == "tree" && t.slotKey == "editorControl") { et = t; break; }
+                    check(!et.path.empty(), "slot-prop: editor target found");
+                    check(beginSlotPropEdit(treeId, et), "slot-prop: begin editor edit");
+                    check(m_rowPool.count("slottgt:editorWidth") != 0,
+                          "slot-prop: target layout rows built");
+                    endSlotPropEdit(true);
+                }
+            }
+
+            if (SelfTestIdOfType("context-menu").empty())
+                placeControl("tCtx", 600, 200, false);
+            const std::string ctxId = SelfTestIdOfType("context-menu");
+            ControlModel* ctx = ctxId.empty() ? nullptr : findModel(ctxId);
+            if (ctx) {
+                ctx->props.extended["items"] = nlohmann::json::array({
+                    { { "caption", "open" },
+                      { "leadingControl", { { "type", "label" }, { "caption", "X" } } } }
+                });
+                syncContextMenuItems(*ctx, nlohmann::json::array());
+                selectItem(ctxId);
+                buildSlotTargets(*ctx);
+                SlotTargetInfo ct;
+                for (const auto& t : m_slotTargets)
+                    if (t.kind == "context-menu") { ct = t; break; }
+                check(!ct.path.empty(), "slot-prop: context target found");
+                check(beginSlotPropEdit(ctxId, ct), "slot-prop: begin context edit");
+                check(m_slotPropEditActive && !m_dynamicRows.empty(),
+                      "slot-prop: context property rows built");
+                endSlotPropEdit(true);
+            }
+
+            if (SelfTestIdOfType("list-view").empty())
+                placeControl("tList", 300, 220, false);
+            const std::string listId = SelfTestIdOfType("list-view");
+            ControlModel* lv = listId.empty() ? nullptr : findModel(listId);
+            if (lv) {
+                lv->props.extended["columns"] = nlohmann::json::array({
+                    { { "title", "名称" }, { "width", 120.0f } },
+                    { { "title", "值" }, { "width", 100.0f } }
+                });
+                lv->props.extended["rows"] = nlohmann::json::array({
+                    { { "id", "r1" }, { "cells", { "Alpha" } },
+                      { "cellControls", nlohmann::json::array({
+                          { { "col", 0 }, { "layout", "leading" },
+                            { "control", { { "type", "button" }, { "caption", "编辑" } } } }
+                      }) } }
+                });
+                syncListColumns(*lv, 0);
+                selectItem(listId);
+                buildSlotTargets(*lv);
+                bool rowLabelOk = false, colLabelOk = false, cellLabelOk = false;
+                SlotTargetInfo cl;
+                for (const auto& t : m_slotTargets) {
+                    if (t.kind == "list-row" && t.label == u8"[行] r0 · leadingControl")
+                        rowLabelOk = true;
+                    if (t.kind == "list-column" && t.label == u8"[列] c0 · leadingControl")
+                        colLabelOk = true;
+                    if (t.kind == "list-cell" && t.label == u8"[单元格] r0/c0 · cellControls") {
+                        cellLabelOk = true;
+                        cl = t;
+                    }
+                }
+                check(rowLabelOk && colLabelOk && cellLabelOk,
+                      "slot-prop: list target labels 0-based");
+                check(!cl.path.empty(), "slot-prop: list cell target found");
+                m_slotHostId = listId;
+                refreshSlotKindCombo();
+                check(m_slotKindValues.size() == 2 && m_slotKindValues[0] == "leadingControl" &&
+                          m_slotKindValues[1] == "cellControls",
+                      "slot ui: list kind selector has leading/cell");
+                setSlotKindValue("cellControls");
+                check(m_slotCellRow.GetBool(PropertyNames::kVisible) &&
+                          m_slotCellCol.GetBool(PropertyNames::kVisible) &&
+                          m_slotAddBtn.GetRect().y == 194.0f,
+                      "slot ui: cell mode shows row/col and moves add button");
+                m_slotCellRow.SetFloat(PropertyNames::kValue, 0.0f);
+                m_slotCellCol.SetFloat(PropertyNames::kValue, 0.0f);
+                SlotTargetInfo actionCell;
+                check(currentSlotActionTarget(actionCell) && actionCell.cellCol == 0,
+                      "slot ui: cell action target resolves existing cell");
+                m_slotCellCol.SetFloat(PropertyNames::kValue, 1.0f);
+                check(!currentSlotActionTarget(actionCell),
+                      "slot ui: cell action target rejects empty cell");
+                setSlotKindValue("leadingControl");
+                check(!m_slotCellRow.GetBool(PropertyNames::kVisible) &&
+                          m_slotAddBtn.GetRect().y == 146.0f,
+                      "slot ui: leading mode hides row/col");
+                check(upsertSlotCell(listId, 0, 1, "label"), "slot ui: unified cell add");
+                lv = findModel(listId);
+                bool cellAdded = false;
+                if (lv) {
+                    const auto& rows = lv->props.extended.value("rows", nlohmann::json::array());
+                    if (rows.is_array() && !rows.empty() && rows[0].contains("cellControls")) {
+                        const auto& ccs = rows[0]["cellControls"];
+                        cellAdded = ccs.is_array() && ccs.size() == 2 &&
+                                    ccs[1].value("col", -1) == 1 &&
+                                    ccs[1]["control"].value("type", "") == "label";
+                    }
+                }
+                check(cellAdded, "slot ui: unified cell add writes cellControls");
+                setSlotKindValue("cellControls");
+                m_slotCellRow.SetFloat(PropertyNames::kValue, 0.0f);
+                m_slotCellCol.SetFloat(PropertyNames::kValue, 1.0f);
+                SlotTargetInfo addedCell;
+                check(currentSlotActionTarget(addedCell) && addedCell.cellCol == 1,
+                      "slot ui: cell action target follows row/col after add");
+                check(beginSlotPropEdit(listId, addedCell) && m_slotPropEditActive,
+                      "slot ui: modify-property path opens added cell");
+                endSlotPropEdit(true);
+                m_collapsedGroups.insert(u8"内嵌文本");
+                check(beginSlotPropEdit(listId, cl), "slot-prop: begin list cell edit");
+                check(m_slotPropEditActive && !m_dynamicRows.empty(),
+                      "slot-prop: list cell property rows built");
+                check(m_rowPoolUsed.count("grp:内嵌文本:收") != 0,
+                      "slot-prop: list cell embedded group header");
+                m_collapsedGroups.erase(u8"内嵌文本");
+                rebuildDynamicRows();
+                check(m_rowPoolUsed.count("emb:enum:caption-label:alignment") != 0,
+                      "slot-prop: list cell embedded caption-label rows");
+                endSlotPropEdit(true);
+            }
+        } else {
+            check(false, "slot-prop: tree host available");
+        }
+    }
     std::printf("[SELFTEST-IO] pass=%d fail=%d\n", pass, fail);
     return fail == 0;
 }
@@ -13775,6 +15093,8 @@ void CanvasPane::refreshStatusRight() {
 // 常开）；进入清选择/去网格线/清放置与拖动状态；退出恢复网格并重写放置目标提示。
 void CanvasPane::SetPreviewMode(bool on) {
     if (m_previewMode == on) return;
+    if (on && m_slotPropEditActive && !m_slotPropEditClosing)
+        endSlotPropEdit(false);
     m_previewMode = on;
     if (on) {
         clearAllStatePreviews();              // P0-114：预览态用控件真实状态 ✗
@@ -14190,6 +15510,31 @@ bool CanvasPane::isHandlerNameUnique(const std::string& name,
                 has(mn["items"], "menu:" + std::to_string(mi))) return false;
         }
     }
+    // 声明式槽控件 events 也占用 handler 名（导出 events.c 会生成同名函数）
+    std::function<bool(const nlohmann::json&)> slotHasName =
+        [&](const nlohmann::json& j) -> bool {
+        if (j.is_object()) {
+            if (j.contains("type") && j["type"].is_string() &&
+                j.contains("events") && j["events"].is_object()) {
+                for (auto e = j["events"].begin(); e != j["events"].end(); ++e)
+                    if (e.value().is_string() && e.value().get<std::string>() == name)
+                        return true;
+            }
+            for (auto e = j.begin(); e != j.end(); ++e) {
+                if (e.key() == "events" || e.key() == "page" || e.key() == "children")
+                    continue;
+                if (slotHasName(e.value())) return true;
+            }
+        } else if (j.is_array()) {
+            for (const auto& v : j)
+                if (slotHasName(v)) return true;
+        }
+        return false;
+    };
+    for (const auto& it : m_items)
+        if (slotHasName(it.model->props.extended)) return false;
+    if (m_slotPropEditActive && m_slotPropPlaced.model &&
+        slotHasName(m_slotPropPlaced.model->props.extended)) return false;
     return true;
 }
 
@@ -14329,6 +15674,30 @@ std::vector<CanvasPane::EventBinding> CanvasPane::collectEventBindings() const {
                 }
             }
         }
+        // 声明式槽控件的 events（leading/editor/cell/menu/tab/status 等嵌套控件）
+        std::function<void(const nlohmann::json&)> walkSlots =
+            [&](const nlohmann::json& j) {
+            if (j.is_object()) {
+                if (j.contains("type") && j["type"].is_string() &&
+                    j.contains("events") && j["events"].is_object()) {
+                    const std::string cid = j.value("id", it.model->props.id + u8":slot");
+                    for (auto e = j["events"].begin(); e != j["events"].end(); ++e) {
+                        if (!e.value().is_string()) continue;
+                        const std::string h = e.value().get<std::string>();
+                        if (h.empty() || h.rfind("_comp_", 0) == 0) continue;
+                        out.push_back({ cid, e.key(), h, u8"槽控件" });
+                    }
+                }
+                for (auto e = j.begin(); e != j.end(); ++e) {
+                    if (e.key() == "events" || e.key() == "page" || e.key() == "children")
+                        continue;
+                    walkSlots(e.value());
+                }
+            } else if (j.is_array()) {
+                for (const auto& v : j) walkSlots(v);
+            }
+        };
+        walkSlots(it.model->props.extended);
         const auto& menus = it.model->props.extended.value("menus", nlohmann::json::object());
         if (!menus.is_array()) continue;
         std::function<void(const nlohmann::json&, const std::string&)> walk =
@@ -14956,6 +16325,15 @@ void CanvasPane::SetEventPanel(Control typeCombo, Control handlerEdit, Control s
 void CanvasPane::refreshEventPanel() {
     if (!m_ui || !m_evType.IsValid()) return;
     const ControlModel* selModel = findModel(m_selectedId);
+    // 选中上下文变化（槽临时对象 ↔ 普通控件 ↔ 菜单项）时清空旧 handler，
+    // 避免把上一个对象的事件名带入新对象；同对象内绑定/解绑刷新保持用户输入。
+    std::string evCtx = m_selectedId;
+    if (selModel && (selModel->props.type == "menu-bar" || isFlatItemType(selModel->props.type)))
+        evCtx += "|" + m_selectedMenuPath;
+    if (evCtx != m_evHandlerCtx) {
+        m_evHandlerCtx = evCtx;
+        if (m_evHandler.IsValid()) m_evHandler.SetString(PropertyNames::kTextContent, "");
+    }
     if (m_evTabActive && selModel && selModel->props.type == "menu-bar") {
         refreshMenuEventPanel();
         return;
@@ -15101,6 +16479,7 @@ void CanvasPane::refreshEventPanel() {
 
 void CanvasPane::syncTreeSelection() {
     if (!m_canvasTree.IsValid() || !m_ui) return;
+    if (m_slotPropEditActive) return;   // 槽属性编辑：临时对象不在控件树中
     m_treeSync = true;
     if (m_selectedId.empty()) m_ui->TreeViewClearSelection(m_canvasTree);
     else {
@@ -15116,6 +16495,8 @@ void CanvasPane::syncTreeSelection() {
 
 // 删除选中控件：销毁视口控件 + 移除模型 + 取消选中（清空属性面板/隐藏选中框）。
 void CanvasPane::deleteSelected() {
+    if (m_slotPropEditActive && !m_slotPropEditClosing)
+        endSlotPropEdit(false);
     if (m_selIds.empty()) return;
     // 收集后代 id（含自身）——容器删除连带子树（P1-a 层级）；P2 多选：全部选中项
     std::vector<std::string> toRemove;
@@ -15126,6 +16507,8 @@ void CanvasPane::deleteSelected() {
             if (it.parentId == pid) collect(it.model->props.id);
     };
     for (const auto& id : m_selIds) collect(id);
+    // 画布直显槽：宿主销毁前先解绑（借用语义）
+    for (const auto& id : toRemove) clearSlotGhosts(id);
     // 反向（后代先删）：控件销毁（视口内）+ 模型条目移除 + 树节点移除
     for (auto rit = toRemove.rbegin(); rit != toRemove.rend(); ++rit) {
         if (PlacedControl* pc = placedById(*rit)) {
@@ -16512,6 +17895,81 @@ void TextEditorDialog::Drag(float x, float y, bool down) {
     m_dlg.SetRect(x - m_dragOffX, y - m_dragOffY, r.w, r.h);
 }
 
+bool CanvasPane::pointInAnyVisiblePopup(float x, float y) {
+    if (m_ui && m_ui->IsPointInVisiblePopup(x, y)) return true;
+    if (m_viewport && m_viewport->IsPointInVisiblePopup(x, y)) return true;
+    return false;
+}
+
+void CanvasPane::DragSlotDialog(float x, float y, bool down) {
+    if (!m_slotDlg.IsValid() || !m_slotDlg.GetBool(PropertyNames::kVisible)) {
+        m_slotDlgDragging = false;
+        return;
+    }
+    const UIRect r = m_slotDlg.GetRect();
+    if (!down) {
+        m_slotDlgDragging = false;
+        return;
+    }
+    if (!m_slotDlgDragging) {
+        if (x < r.x || x > r.x + r.w || y < r.y || y > r.y + r.h) return;
+        // ComboBox 下拉列表的滚动条是独立浮层：其拖动不得带动槽配置窗。
+        // 注：引擎 IsPointInVisiblePopup 对槽配置窗自身也返回 1，无法区分“内部下拉”
+        // 与“槽窗自身”；此处按滚动条几何做窄排除，画布侧已改用引擎查询。
+        // 下拉宽度=ComboBox 宽、滚动条贴右缘，出现在控件上方/下方（按空间翻转）。
+        auto onComboScrollbar = [&](Control& combo) {
+            if (!combo.IsValid()) return false;
+            const int count = m_ui->ComboBoxGetItemCount(combo);
+            int maxVis = combo.GetInt(PropertyNames::kMaxVisibleItems);
+            if (maxVis <= 0) maxVis = 6;
+            if (count <= maxVis) return false;
+            float itemH = combo.GetFloat(PropertyNames::kItemHeight);
+            if (itemH <= 0.0f) itemH = 24.0f;
+            const float popH = maxVis * itemH + 8.0f;
+            const UIRect cr = combo.GetRect();   // 弹窗内局部坐标
+            const float sx1 = r.x + cr.x + cr.w - 18.0f;
+            const float sx2 = r.x + cr.x + cr.w + 2.0f;
+            const float below1 = r.y + cr.y + cr.h;
+            const float below2 = below1 + popH;
+            const float above1 = r.y + cr.y - popH;
+            const float above2 = r.y + cr.y;
+            return x >= sx1 && x <= sx2 &&
+                   ((y >= below1 && y <= below2) || (y >= above1 && y <= above2));
+        };
+        if (onComboScrollbar(m_slotTargetCombo) || onComboScrollbar(m_slotKindCombo) ||
+            onComboScrollbar(m_slotTypeCombo))
+            return;
+        // 空白区域均可拖动；仅排除可交互控件，避免抢走点击
+        auto over = [&r](const Control& c, float px, float py) {
+            if (!c.IsValid()) return false;
+            const UIRect cr = c.GetRect();   // Popup 子控件为弹窗内局部坐标
+            return px >= r.x + cr.x && px < r.x + cr.x + cr.w &&
+                   py >= r.y + cr.y && py < r.y + cr.y + cr.h;
+        };
+        const Control kInteractive[] = {
+            m_slotTargetCombo, m_slotEditBtn, m_slotPropBtn, m_slotClearBtn,
+            m_slotTypeCombo, m_slotAddBtn, m_slotCellRow, m_slotCellCol,
+            m_slotCloseBtn};
+        for (const Control& c : kInteractive)
+            if (over(c, x, y)) return;
+        m_slotDlgDragging = true;
+        m_slotDlgDragOffX = x - r.x;
+        m_slotDlgDragOffY = y - r.y;
+        return;
+    }
+    float nx = x - m_slotDlgDragOffX;
+    float ny = y - m_slotDlgDragOffY;
+    // 限制在窗口客户区内，避免拖出后无法找回
+    float winW = 0.0f, winH = 0.0f;
+    if (m_ui->GetWindowSize(winW, winH) && winW > 0.0f && winH > 0.0f) {
+        const float maxX = (std::max)(8.0f, winW - r.w - 8.0f);
+        const float maxY = (std::max)(8.0f, winH - r.h - 8.0f);
+        nx = std::clamp(nx, 8.0f, maxX);
+        ny = std::clamp(ny, 8.0f, maxY);
+    }
+    m_slotDlg.SetRect(nx, ny, r.w, r.h);
+}
+
 // F3.5：原始 JSON 视图——展示所选控件节点（无选中=整布局），应用时替换并重建 ✓
 static nlohmann::json* findLayoutNodeById(nlohmann::json& node, const std::string& id) {
     if (node.is_object() && node.value("id", std::string()) == id) return &node;
@@ -16639,8 +18097,1417 @@ std::string CanvasPane::assignStyleClassToSelection(const std::string& cls) {
     return u8"选中控件已包含类 ." + cls;
 }
 
+// CR20261121001：声明式槽控件管理（目标/槽位枚举 + JSON 编辑）
+static nlohmann::json* resolveExtendedPath(nlohmann::json& root,
+                                           const std::vector<std::string>& path) {
+    nlohmann::json* cur = &root;
+    for (const auto& tok : path) {
+        if (cur->is_array()) {
+            int idx = -1;
+            try { idx = std::stoi(tok); } catch (...) { return nullptr; }
+            if (idx < 0 || idx >= (int)cur->size()) return nullptr;
+            cur = &(*cur)[(size_t)idx];
+        } else if (cur->is_object()) {
+            if (!cur->contains(tok)) return nullptr;
+            cur = &(*cur)[tok];
+        } else {
+            return nullptr;
+        }
+    }
+    return cur;
+}
+
+// 新建槽控件可选类型（槽 JSON type；不含嵌套宿主/组件实例）
+static const char* const kSlotNewTypes[] = {
+    "check-box", "label", "button", "edit-box", "image",
+    "progress-bar", "combo-box", "text-area", "slider",
+    "color-picker", "numeric-up-down", "scroll-bar", "shape"
+};
+
+// CR20261126001：槽目标稳定键——属性面板临时编辑需要从缓存定位对应 ghost。
+static std::string slotTargetMatchKey(const std::vector<std::string>& path,
+                                      const std::string& slotKey,
+                                      bool cellEntry, int cellCol) {
+    std::string k;
+    for (const auto& p : path) { k += "/"; k += p; }
+    k += "|";
+    k += cellEntry ? ("cell:" + std::to_string(cellCol)) : slotKey;
+    return k;
+}
+static std::string menuItemMatchKey(const std::string& itemPath) {
+    // itemPath 形如 "menu:0/1/2"（菜单索引/条目索引/子条目索引）
+    if (itemPath.rfind("menu:", 0) != 0) return itemPath;
+    std::vector<std::string> toks;
+    std::string rest = itemPath.substr(5);
+    size_t start = 0;
+    while (true) {
+        const size_t slash = rest.find('/', start);
+        toks.push_back(rest.substr(start, slash == std::string::npos
+                                              ? std::string::npos : slash - start));
+        if (slash == std::string::npos) break;
+        start = slash + 1;
+    }
+    if (toks.empty()) return itemPath;
+    std::vector<std::string> path{ "menus", toks[0] };
+    for (size_t i = 1; i < toks.size(); ++i) {
+        path.push_back("items");
+        path.push_back(toks[i]);
+    }
+    return slotTargetMatchKey(path, PropertyNames::kJsonLeadingControl, false, -1);
+}
+
+// CR20261121001 第三批：槽控件 JSON → 设计画布 ghost 属性。
+// 槽 JSON 语义与引擎 LayoutParser 对齐（caption/colors/checked/alignment 等），
+// 但不写模型、不记录撤销——模型仍是唯一数据源，ghost 只做视觉回放。
+void CanvasPane::applyCaptionLabelProps(Control ctl, const std::string& type,
+                                        const nlohmann::json& cl) {
+    if (!ctl.IsValid() || !m_viewport || cl.is_object() == false ||
+        (type != "button" && type != "check-box"))
+        return;
+    // Engine CR20261127003：空 caption 时 GetPtr 懒创建 caption-label。
+    void* h = ctl.GetPtr(PropertyNames::kCaptionLabel);
+    Control inner = h ? m_viewport->FromHandle(h) : Control();
+    if (!inner.IsValid()) return;
+    if (cl.contains("caption") && cl["caption"].is_string())
+        inner.SetString(PropertyNames::kCaption, cl["caption"].get<std::string>());
+    if (cl.contains("font") && cl["font"].is_object()) {
+        const auto& f = cl["font"];
+        if (f.contains("name") && f["name"].is_string())
+            inner.SetString(PropertyNames::kFont, f["name"].get<std::string>());
+        if (f.contains("size") && f["size"].is_number())
+            inner.SetInt(PropertyNames::kFontSize, f["size"].get<int>());
+        if (f.contains("style") && f["style"].is_string())
+            inner.SetEnum(PropertyNames::kFontStyle, f["style"].get<std::string>());
+    }
+    if (cl.contains("alignment") && cl["alignment"].is_string())
+        inner.SetEnum(PropertyNames::kAlign, cl["alignment"].get<std::string>());
+    if (cl.contains("line-height") && cl["line-height"].is_number())
+        inner.SetInt(PropertyNames::kLineHeight, cl["line-height"].get<int>());
+    if (cl.contains("line-spacing-ratio") && cl["line-spacing-ratio"].is_number())
+        inner.SetFloat(PropertyNames::kLineSpacingRatio,
+                       cl["line-spacing-ratio"].get<float>());
+    if (cl.contains("shadow") && cl["shadow"].is_object()) {
+        const auto& sh = cl["shadow"];
+        if (sh.contains("enabled") && sh["enabled"].is_boolean())
+            inner.SetBool(PropertyNames::kShadow, sh["enabled"].get<bool>());
+        if (sh.contains("blur") && sh["blur"].is_number())
+            inner.SetFloat(PropertyNames::kTextShadowBlur, sh["blur"].get<float>());
+        if (sh.contains("offset") && sh["offset"].is_object()) {
+            inner.SetFloat(PropertyNames::kShadowOffsetX, sh["offset"].value("x", 1.0f));
+            inner.SetFloat(PropertyNames::kShadowOffsetY, sh["offset"].value("y", 1.0f));
+        }
+    }
+    if (cl.contains("colors") && cl["colors"].is_object()) {
+        const auto& cs = cl["colors"];
+        auto applyInnerColor = [&](const char* key, const nlohmann::json& cv) {
+            if (cv.is_string())
+                inner.SetColor(key, hexToColor(cv.get<std::string>()));
+            else if (cv.is_object() && cv.contains("normal") && cv["normal"].is_string())
+                inner.SetColor(key, hexToColor(cv["normal"].get<std::string>()));
+        };
+        if (cs.contains("text")) applyInnerColor(PropertyNames::kText, cs["text"]);
+        if (cs.contains("text-shadow"))
+            applyInnerColor(PropertyNames::kTextShadow, cs["text-shadow"]);
+    }
+}
+
+void CanvasPane::applySlotGhostProps(Control ctl, const std::string& type,
+                                     const nlohmann::json& props) {
+    if (!ctl.IsValid() || !props.is_object()) return;
+    auto applyColorValue = [&](const std::string& key, const nlohmann::json& v) {
+        if (v.is_string()) {
+            const std::string s = v.get<std::string>();
+            if (s.find("{{") == std::string::npos)
+                ctl.SetColor(key.c_str(), hexToColor(s));
+        } else if (v.is_object()) {
+            for (auto it = v.begin(); it != v.end(); ++it) {
+                if (!it.value().is_string()) continue;
+                const std::string s = it.value().get<std::string>();
+                if (s.find("{{") != std::string::npos) continue;
+                const std::string p = key + (it.key() == "normal" ? "" : "." + it.key());
+                ctl.SetColor(p.c_str(), hexToColor(s));
+            }
+        }
+    };
+
+    if (props.contains("visible") && props["visible"].is_boolean())
+        ctl.SetBool(PropertyNames::kVisible, props["visible"].get<bool>());
+    if (props.contains("enabled") && props["enabled"].is_boolean())
+        ctl.SetBool(PropertyNames::kEnabled, props["enabled"].get<bool>());
+    if (props.contains("caption") && props["caption"].is_string())
+        ctl.SetString(PropertyNames::kCaption, props["caption"].get<std::string>());
+    if (props.contains("font") && props["font"].is_string())
+        ctl.SetString(PropertyNames::kFont, props["font"].get<std::string>());
+    if (props.contains("font-size") && props["font-size"].is_number())
+        ctl.SetInt(PropertyNames::kFontSize, props["font-size"].get<int>());
+    if (props.contains("colors") && props["colors"].is_object()) {
+        for (auto g = props["colors"].begin(); g != props["colors"].end(); ++g) {
+            if (!g.value().is_object()) continue;
+            for (auto s = g.value().begin(); s != g.value().end(); ++s) {
+                if (!s.value().is_string()) continue;
+                const std::string hex = s.value().get<std::string>();
+                if (hex.find("{{") != std::string::npos) continue;
+                const std::string p = g.key() + (s.key() == "normal" ? "" : "." + s.key());
+                ctl.SetColor(p.c_str(), hexToColor(hex));
+            }
+        }
+    }
+    // 内嵌阴影对象（Label 文本阴影；槽控件常用子集）
+    if (props.contains("shadow") && props["shadow"].is_object()) {
+        const auto& sh = props["shadow"];
+        if (sh.contains("enabled") && sh["enabled"].is_boolean())
+            ctl.SetBool(PropertyNames::kShadow, sh["enabled"].get<bool>());
+        if (sh.contains("blur") && sh["blur"].is_number())
+            ctl.SetFloat(PropertyNames::kTextShadowBlur, sh["blur"].get<float>());
+        if (sh.contains("offset") && sh["offset"].is_object()) {
+            ctl.SetFloat(PropertyNames::kShadowOffsetX, sh["offset"].value("x", 1.0f));
+            ctl.SetFloat(PropertyNames::kShadowOffsetY, sh["offset"].value("y", 1.0f));
+        }
+    }
+
+    // CR20261127003：槽 ghost 的内嵌 caption-label 嵌套字段回放（空 caption 由 GetPtr 懒创建）
+    if (props.contains("caption-label") && props["caption-label"].is_object())
+        applyCaptionLabelProps(ctl, type, props["caption-label"]);
+
+    static const std::set<std::string> kStructural = {
+        "type", "id", "rect", "events", "children", "items", "menus", "tabs",
+        "columns", "rows", "cellControls", "leadingControl", "editorControl",
+        "page", "layout", "anchor", "anchor-offset-x", "anchor-offset-y",
+        "editorWidth", "editorGap", "editorAlign", "rowHeight",
+        "visible", "enabled", "caption", "font", "font-size", "colors", "shadow",
+        "caption-label",
+    };
+    static const nlohmann::json kEmptyDefs = nlohmann::json::object();
+    const auto& defs = m_schema ? (*m_schema)["$defs"] : kEmptyDefs;
+    for (auto it = props.begin(); it != props.end(); ++it) {
+        const std::string& k = it.key();
+        const nlohmann::json& v = it.value();
+        if (kStructural.count(k)) continue;
+        // 引擎 JSON 属性名 → 运行时属性名（schema propertyMap 常用项）
+        if ((k == "alignment" || k == "align") && v.is_string()) {
+            ctl.SetEnum("align", v.get<std::string>());
+            continue;
+        }
+        const nlohmann::json* spec = nullptr;
+        if (defs.contains(type) && defs[type].contains("properties") &&
+            defs[type]["properties"].contains(k))
+            spec = &defs[type]["properties"][k];
+        else if (defs.contains("common") && defs["common"].contains("properties") &&
+                 defs["common"]["properties"].contains(k))
+            spec = &defs["common"]["properties"][k];
+        bool isColor = (k == "color" || k == "background" || k == "border" ||
+                        k == "text-shadow");
+        if (!isColor && k.size() > 6 && k.compare(k.size() - 6, 6, "-color") == 0)
+            isColor = true;
+        if (spec) {
+            if (spec->value("x-color", false)) isColor = true;
+            else if (spec->contains("$ref") && (*spec)["$ref"].is_string()) {
+                const std::string ref = (*spec)["$ref"].get<std::string>();
+                const std::string dn = ref.substr(ref.find_last_of('/') + 1);
+                if (defs.contains(dn) && defs[dn].value("x-color", false)) isColor = true;
+            }
+        }
+        if (isColor) {
+            applyColorValue(k, v);
+        } else if (spec && spec->contains("enum") && v.is_string()) {
+            ctl.SetEnum(k.c_str(), v.get<std::string>());
+        } else if (spec && spec->value("type", "") == "boolean") {
+            if (v.is_boolean()) ctl.SetBool(k.c_str(), v.get<bool>());
+        } else if (spec && spec->value("type", "") == "integer") {
+            if (v.is_number()) ctl.SetInt(k.c_str(), v.get<int>());
+        } else if (spec && spec->value("type", "") == "number") {
+            if (v.is_number()) ctl.SetFloat(k.c_str(), v.get<float>());
+        } else if (v.is_boolean()) {
+            ctl.SetBool(k.c_str(), v.get<bool>());
+        } else if (v.is_number_integer()) {
+            ctl.SetInt(k.c_str(), v.get<int>());
+        } else if (v.is_number()) {
+            ctl.SetFloat(k.c_str(), v.get<float>());
+        } else if (v.is_string()) {
+            ctl.SetString(k.c_str(), v.get<std::string>());
+        }
+    }
+}
+
+// 创建画布 ghost 槽控件：复用设计器普通创建路径 → 从 bench 根摘除（避免双挂载）
+// → 应用槽 JSON 属性；随后由宿主槽 API 挂到宿主。控件不入 m_items / 不导出。
+Control CanvasPane::createSlotGhost(const nlohmann::json& slot, const std::string& ownerDesc) {
+    if (!m_viewport || !slot.is_object()) return Control();
+    const std::string type = slot.value("type", "");
+    const char* tb = toolboxIdOfControlType(type);
+    if (!tb) {
+        std::printf("[Slots] %s: unsupported ghost type \"%s\"\n",
+                    ownerDesc.c_str(), type.c_str());
+        return Control();
+    }
+    float x = 0, y = 0, w = 0, h = 0;
+    if (slot.contains("rect") && slot["rect"].is_object()) {
+        const auto& r = slot["rect"];
+        x = r.value("x", 0.0f); y = r.value("y", 0.0f);
+        w = r.value("w", 0.0f); h = r.value("h", 0.0f);
+    }
+    ControlModel model;
+    model.props.type = type;
+    model.props.id = "__slot_ghost_" + std::to_string(++m_slotGhostSeq);
+    model.props.rect = SRect{ x, y, w, h };
+    model.props.extended = slot;   // 创建期 caption/image 等读取
+    Control ctl = createViewportControl(tb, x, y, w, h, model);
+    if (!ctl.IsValid()) return ctl;
+    // C ABI 创建会把控件挂到 bench 根；先摘除，保证只由宿主绘制/布局。
+    Control root = m_viewport->Root();
+    if (root.IsValid()) m_viewport->RemoveChild(root, ctl);
+    applySlotGhostProps(ctl, type, slot);
+    return ctl;
+}
+
+void CanvasPane::clearSlotGhosts(const std::string& hostId) {
+    if (m_slotPropEditActive && !m_slotPropEditClosing && hostId == m_slotPropHostId)
+        endSlotPropEdit(false);   // 正在属性面板编辑的 ghost 即将销毁
+    auto it = m_slotGhosts.find(hostId);
+    if (it == m_slotGhosts.end()) return;
+    for (auto& g : it->second) {
+        if (!g.ctl.IsValid()) continue;
+        // 借用语义：先解绑宿主，再销毁（否则宿主仍持有无删除器 shared_ptr）。
+        switch (g.kind) {
+            case SlotGhostKind::TreeLeading:
+            case SlotGhostKind::MenuLeading:
+                if (g.host.IsValid() && !g.targetId.empty()) {
+                    g.host.SetString(PropertyNames::kTreeItemId, g.targetId);
+                    g.host.SetPtr(PropertyNames::kTreeItemLeadingControl, nullptr);
+                }
+                break;
+            case SlotGhostKind::TreeEditor:
+                if (g.host.IsValid() && !g.targetId.empty() && m_viewport)
+                    m_viewport->TreeViewSetNodeEditorControl(g.host, g.targetId, nullptr);
+                break;
+            case SlotGhostKind::ContextItem:
+                // CR20261126001：MenuItem 借用槽，ContextMenu 销毁前先解除
+                if (g.host.IsValid() && m_viewport)
+                    m_viewport->MenuItemSetLeadingControl(g.host, nullptr);
+                break;
+            case SlotGhostKind::HostOwned:
+                break;   // 宿主持有 shared_ptr；随后宿主 sync 替换/删除，这里只清保活池引用
+        }
+        g.ctl.Destroy();
+    }
+    m_slotGhosts.erase(it);
+}
+
+void CanvasPane::clearAllSlotGhosts() {
+    std::vector<std::string> ids;
+    ids.reserve(m_slotGhosts.size());
+    for (const auto& kv : m_slotGhosts) ids.push_back(kv.first);
+    for (const auto& id : ids) clearSlotGhosts(id);
+}
+
+Control CanvasPane::slotGhostForTarget(const std::string& hostId,
+                                       const SlotTargetInfo& t) {
+    const std::string key =
+        slotTargetMatchKey(t.path, t.slotKey, t.cellEntry, t.cellCol);
+    auto it = m_slotGhosts.find(hostId);
+    if (it == m_slotGhosts.end()) return Control();
+    for (auto& g : it->second)
+        if (g.matchKey == key && g.ctl.IsValid()) return g.ctl;
+    return Control();
+}
+
+// 按宿主模型 JSON 重建画布 ghost 槽：tree/list/tab/status。menu-bar 由
+// bindMenuEvents 在创建面板时挂载（面板句柄只在 syncMenus 内可见）。
+void CanvasPane::syncSlotGhosts(ControlModel& m) {
+    clearSlotGhosts(m.props.id);
+    PlacedControl* hostPc = placedById(m.props.id);
+    if (!hostPc || !hostPc->ctl.IsValid() || !m_viewport) return;
+    const std::string hostId = m.props.id;
+    Control host = hostPc->ctl;
+    buildSlotTargets(m);
+    auto remember = [&](SlotGhostKind kind, Control ghost, Control ghostHost,
+                        std::string targetId, const SlotTargetInfo& t) {
+        SlotGhost g;
+        g.ctl = std::move(ghost);
+        g.host = std::move(ghostHost);
+        g.targetId = std::move(targetId);
+        g.matchKey = slotTargetMatchKey(t.path, t.slotKey, t.cellEntry, t.cellCol);
+        g.kind = kind;
+        m_slotGhosts[hostId].push_back(std::move(g));
+    };
+    auto pathIndex = [](const std::vector<std::string>& path, size_t i, int& out) {
+        if (i >= path.size()) return false;
+        try { out = std::stoi(path[i]); } catch (...) { return false; }
+        return true;
+    };
+    // 先清空宿主上所有已知槽挂载：模型删除槽后引擎侧也必须摘除（否则旧 ghost 仍被
+    // 宿主持有）。nullCtl 句柄为空，Tab/Status/List 的 C ABI 会按 NULL 解除。
+    Control nullCtl;
+    for (const auto& t : m_slotTargets) {
+        nlohmann::json* target = resolveSlotTarget(m, t);
+        if (!target || !target->is_object()) continue;
+        if (t.kind == "tree") {
+            const std::string nodeId = target->value("id", "");
+            if (nodeId.empty()) continue;
+            host.SetString(PropertyNames::kTreeItemId, nodeId);
+            if (t.slotKey == "leadingControl") {
+                host.SetPtr(PropertyNames::kTreeItemLeadingControl, nullptr);
+            } else if (t.slotKey == "editorControl") {
+                m_viewport->TreeViewSetNodeEditorControl(host, nodeId, nullptr);
+            }
+        } else if (t.kind == "list-column") {
+            int ci = -1;
+            if (pathIndex(t.path, 1, ci))
+                m_viewport->ListViewSetColumnIcon(host, ci, nullCtl);
+        } else if (t.kind == "list-row") {
+            int ri = -1;
+            if (pathIndex(t.path, 1, ri))
+                m_viewport->ListViewSetRowLeadingControl(host, ri, nullCtl);
+        } else if (t.kind == "list-cell") {
+            int ri = -1;
+            if (pathIndex(t.path, 1, ri) && t.cellCol >= 0)
+                m_viewport->ListViewClearCellControl(host, ri, t.cellCol);
+        } else if (t.kind == "tab") {
+            int ti = -1;
+            if (pathIndex(t.path, 1, ti))
+                m_viewport->TabSetTabLeadingControl(host, ti, nullCtl);
+        } else if (t.kind == "status") {
+            const std::string itemId = target->value("id", "");
+            if (!itemId.empty())
+                m_viewport->StatusBarSetItemIcon(host, itemId, nullCtl);
+        }
+    }
+    for (const auto& t : m_slotTargets) {
+        nlohmann::json* target = resolveSlotTarget(m, t);
+        if (!target || !target->is_object()) continue;
+        const nlohmann::json* slot = nullptr;
+        if (t.cellEntry) {
+            if (target->contains("control") && (*target)["control"].is_object())
+                slot = &(*target)["control"];
+        } else {
+            slot = getSlotControl(*target, t.slotKey.c_str());
+        }
+        if (!slot || !slot->is_object()) continue;
+        Control ghost = createSlotGhost(*slot, t.label);
+        if (!ghost.IsValid()) continue;
+
+        if (t.kind == "tree") {
+            const std::string nodeId = target->value("id", "");
+            if (nodeId.empty()) { ghost.Destroy(); continue; }
+            if (t.slotKey == "leadingControl") {
+                host.SetString(PropertyNames::kTreeItemId, nodeId);
+                host.SetPtr(PropertyNames::kTreeItemLeadingControl, ghost.Handle());
+                remember(SlotGhostKind::TreeLeading, ghost, host, nodeId, t);
+            } else if (t.slotKey == "editorControl") {
+                if (!m_viewport->TreeViewSetNodeEditorControl(host, nodeId, &ghost)) {
+                    ghost.Destroy();
+                    continue;
+                }
+                const float ew = target->value("editorWidth", 0.0f);
+                const float eg = target->value("editorGap", 0.0f);
+                if (ew > 0.0f || eg > 0.0f)
+                    m_viewport->TreeViewSetNodeEditorLayout(host, nodeId, ew, eg);
+                const std::string ea = target->value("editorAlign", "");
+                if (!ea.empty()) m_viewport->TreeViewSetNodeEditorAlign(host, nodeId, ea);
+                const float rh = target->value("rowHeight", 0.0f);
+                if (rh > 0.0f) m_viewport->TreeViewSetNodeRowHeight(host, nodeId, rh);
+                remember(SlotGhostKind::TreeEditor, ghost, host, nodeId, t);
+            } else {
+                ghost.Destroy();
+            }
+        } else if (t.kind == "list-column") {
+            int ci = -1;
+            if (!pathIndex(t.path, 1, ci) ||
+                !m_viewport->ListViewSetColumnIcon(host, ci, ghost)) {
+                ghost.Destroy();
+                continue;
+            }
+            remember(SlotGhostKind::HostOwned, ghost, Control(), std::string(), t);
+        } else if (t.kind == "list-row") {
+            int ri = -1;
+            if (!pathIndex(t.path, 1, ri) ||
+                !m_viewport->ListViewSetRowLeadingControl(host, ri, ghost)) {
+                ghost.Destroy();
+                continue;
+            }
+            remember(SlotGhostKind::HostOwned, ghost, Control(), std::string(), t);
+        } else if (t.kind == "list-cell") {
+            int ri = -1, ci = t.cellCol;
+            if (!pathIndex(t.path, 1, ri) || ci < 0) { ghost.Destroy(); continue; }
+            const std::string layout = target->value("layout", "leading");
+            const bool fill = (layout == "fill");
+            const bool ok = fill
+                ? m_viewport->ListViewSetCellControl(host, ri, ci, ghost, UI_LIST_CELL_LAYOUT_FILL)
+                : m_viewport->ListViewSetCellLeadingControl(host, ri, ci, ghost);
+            if (!ok) { ghost.Destroy(); continue; }
+            remember(SlotGhostKind::HostOwned, ghost, Control(), std::string(), t);
+        } else if (t.kind == "tab") {
+            int ti = -1;
+            if (!pathIndex(t.path, 1, ti) ||
+                !m_viewport->TabSetTabLeadingControl(host, ti, ghost)) {
+                ghost.Destroy();
+                continue;
+            }
+            remember(SlotGhostKind::HostOwned, ghost, Control(), std::string(), t);
+        } else if (t.kind == "status") {
+            const std::string itemId = target->value("id", "");
+            if (itemId.empty() ||
+                !m_viewport->StatusBarSetItemIcon(host, itemId, ghost)) {
+                ghost.Destroy();
+                continue;
+            }
+            remember(SlotGhostKind::HostOwned, ghost, Control(), std::string(), t);
+        } else {
+            // menu-bar 由 syncMenus 挂载；context-menu 等引擎 C ABI 缺失 → 预览查看
+            ghost.Destroy();
+        }
+    }
+    if (auto it = m_slotGhosts.find(hostId);
+        it != m_slotGhosts.end() && !it->second.empty())
+        std::printf("[Slots] canvas ghosts: %s x%zu\n", hostId.c_str(), it->second.size());
+}
+
+// 槽 JSON 编辑/清空后即时刷新画布直显（菜单需重建面板才能挂载条目槽）。
+void CanvasPane::refreshSlotGhosts(const std::string& hostId) {
+    if (m_slotPropEditActive && hostId == m_slotPropHostId)
+        endSlotPropEdit(false);   // 宿主 ghost 将重建，临时属性对象失效
+    ControlModel* m = findModel(hostId);
+    if (!m) return;
+    if (m->props.type == "menu-bar") {
+        const nlohmann::json oldMenus = m->props.extended.value("menus", nlohmann::json::array());
+        syncMenus(*m, oldMenus);
+    } else if (m->props.type == "context-menu") {
+        // CR20261126001：条目结构/槽 JSON 变化时重建 ContextMenu（item 句柄随面板重建）
+        const nlohmann::json oldItems =
+            m->props.extended.value("items", nlohmann::json::array());
+        syncContextMenuItems(*m, oldItems);
+    } else {
+        syncSlotGhosts(*m);
+    }
+}
+
+// 槽控件属性面板：临时对象只存在于属性面板/引擎 ghost，不进入 m_items/导出。
+void CanvasPane::syncSlotPropToHost() {
+    if (!m_slotPropEditActive || !m_slotPropPlaced.model) return;
+    ControlModel* host = findModel(m_slotPropHostId);
+    if (!host) return;
+    nlohmann::json* target = resolveSlotTarget(*host, m_slotPropTarget);
+    if (!target || !target->is_object()) return;
+    nlohmann::json j = m_slotPropPlaced.model->props.extended;
+    if (!j.is_object()) j = nlohmann::json::object();
+    j["type"] = m_slotPropPlaced.model->props.type;
+    // fixed 可见/启用行写 model.visible / extended.enabled；默认 true 时省略
+    if (!m_slotPropPlaced.model->props.visible) j["visible"] = false;
+    else if (j.contains("visible") && j["visible"].is_boolean()) j.erase("visible");
+    if (j.contains("enabled") && j["enabled"].is_boolean() &&
+        j["enabled"].get<bool>())
+        j.erase("enabled");
+    if (m_slotPropTarget.cellEntry) {
+        (*target)["control"] = std::move(j);
+    } else if (!m_slotPropTarget.slotKey.empty()) {
+        (*target)[m_slotPropTarget.slotKey] = std::move(j);
+    }
+}
+
+Control CanvasPane::rebindSlotPropGhost() {
+    if (!m_slotPropEditActive) return Control();
+    Control ghost = slotGhostForTarget(m_slotPropHostId, m_slotPropTarget);
+    if (ghost.IsValid()) {
+        m_slotPropPlaced.ctl = ghost;
+        m_schemaTarget = ghost;
+    }
+    return ghost;
+}
+
+void CanvasPane::refreshSlotPropUi() {
+    if (!m_slotPropEditActive) {
+        if (m_slotPropBtn.IsValid()) m_slotPropBtn.SetString(PropertyNames::kCaption, u8"修改属性…");
+        if (m_slotTargetCombo.IsValid()) m_slotTargetCombo.SetBool(PropertyNames::kEnabled, true);
+        if (m_slotKindCombo.IsValid()) m_slotKindCombo.SetBool(PropertyNames::kEnabled, true);
+        if (m_slotTypeCombo.IsValid()) m_slotTypeCombo.SetBool(PropertyNames::kEnabled, true);
+        if (m_slotEditBtn.IsValid()) m_slotEditBtn.SetBool(PropertyNames::kEnabled, true);
+        if (m_slotAddBtn.IsValid()) m_slotAddBtn.SetBool(PropertyNames::kEnabled, true);
+        if (m_slotCellRow.IsValid()) m_slotCellRow.SetBool(PropertyNames::kEnabled, true);
+        if (m_slotCellCol.IsValid()) m_slotCellCol.SetBool(PropertyNames::kEnabled, true);
+        if (m_slotClearBtn.IsValid()) m_slotClearBtn.SetBool(PropertyNames::kEnabled, true);
+        return;
+    }
+    if (m_slotPropBtn.IsValid()) m_slotPropBtn.SetString(PropertyNames::kCaption, u8"结束属性编辑");
+    if (m_slotTargetCombo.IsValid()) m_slotTargetCombo.SetBool(PropertyNames::kEnabled, false);
+    if (m_slotKindCombo.IsValid()) m_slotKindCombo.SetBool(PropertyNames::kEnabled, false);
+    if (m_slotTypeCombo.IsValid()) m_slotTypeCombo.SetBool(PropertyNames::kEnabled, false);
+    if (m_slotEditBtn.IsValid()) m_slotEditBtn.SetBool(PropertyNames::kEnabled, false);
+    if (m_slotAddBtn.IsValid()) m_slotAddBtn.SetBool(PropertyNames::kEnabled, false);
+    if (m_slotCellRow.IsValid()) m_slotCellRow.SetBool(PropertyNames::kEnabled, false);
+    if (m_slotCellCol.IsValid()) m_slotCellCol.SetBool(PropertyNames::kEnabled, false);
+    if (m_slotClearBtn.IsValid()) m_slotClearBtn.SetBool(PropertyNames::kEnabled, false);
+    if (m_slotHint.IsValid())
+        m_slotHint.SetString(PropertyNames::kCaption,
+            u8"正在右侧属性面板编辑槽控件；点“结束属性编辑”或关闭对话框完成");
+}
+
+bool CanvasPane::beginSlotPropEdit(const std::string& hostId, const SlotTargetInfo& t) {
+    if (!m_ui || !m_viewport) return false;
+    if (m_slotPropEditActive) endSlotPropEdit(false);
+    ControlModel* host = findModel(hostId);
+    if (!host) { setStatusHint(u8"槽控件：宿主不存在"); return false; }
+    nlohmann::json* target = resolveSlotTarget(*host, t);
+    if (!target || !target->is_object()) {
+        setStatusHint(u8"槽控件：目标已被删除，请重新打开");
+        return false;
+    }
+    nlohmann::json slot = nlohmann::json::object();
+    if (t.cellEntry) {
+        if (target->contains("control") && (*target)["control"].is_object())
+            slot = (*target)["control"];
+    } else if (!t.slotKey.empty()) {
+        if (const nlohmann::json* s = getSlotControl(*target, t.slotKey.c_str());
+            s && s->is_object())
+            slot = *s;
+    }
+    if (slot.empty()) {   // 空槽：先落模板（进入撤销链），再定位新 ghost
+        slot = slotTargetTemplate(t);
+        if (!applySlotTargetJson(hostId, t, slot.dump())) return false;
+        host = findModel(hostId);
+        target = host ? resolveSlotTarget(*host, t) : nullptr;
+        if (t.cellEntry) {
+            if (target && target->contains("control") && (*target)["control"].is_object())
+                slot = (*target)["control"];
+        } else if (target && !t.slotKey.empty()) {
+            if (const nlohmann::json* s = getSlotControl(*target, t.slotKey.c_str());
+                s && s->is_object())
+                slot = *s;
+        }
+    }
+    Control ghost = slotGhostForTarget(hostId, t);
+    if (!ghost.IsValid()) {
+        refreshSlotGhosts(hostId);
+        ghost = slotGhostForTarget(hostId, t);
+    }
+    if (!ghost.IsValid()) {
+        setStatusHint(u8"槽控件：未找到画布 ghost，请用“预览”检查");
+        return false;
+    }
+    m_slotPropEditActive = true;
+    m_suppressCanvasClick = true;    // 吞掉起始点击；tickInput 的 suppress 分支会清掉
+    if (m_ui) {   // 确保右侧切到“属性”页，否则动态行/槽位参数不可见
+        Control tabs = m_ui->FindControl("propertyTabs");
+        if (tabs.IsValid()) tabs.SetInt(PropertyNames::kTabCurrentIndex, 0);
+    }
+    if (m_mouseSource) {
+        float mx = 0, my = 0;
+        m_mouseWasDown = m_mouseSource(mx, my);
+    }
+    m_slotPropHostId = hostId;
+    m_slotPropTarget = t;
+    m_slotPropTempId = "__slot_prop_" + std::to_string(++m_slotPropSeq);
+    m_slotPropPlaced.model = std::make_unique<ControlModel>();
+    m_slotPropPlaced.model->props.type = slot.value("type", std::string("check-box"));
+    m_slotPropPlaced.model->props.id = m_slotPropTempId;
+    m_slotPropPlaced.model->props.extended = slot;
+    m_slotPropPlaced.model->props.visible =
+        slot.contains("visible") && slot["visible"].is_boolean()
+            ? slot["visible"].get<bool>() : true;
+    const UIRect gr = ghost.GetRect();
+    m_slotPropPlaced.model->props.rect = SRect{ gr.x, gr.y, gr.w, gr.h };
+    m_slotPropPlaced.ctl = ghost;
+    m_slotPropPlaced.parentId.clear();
+    m_selectedId = m_slotPropTempId;
+    m_selIds = { m_slotPropTempId };
+    m_benchSelected = false;
+    if (m_alignCombo.IsValid()) m_alignCombo.SetBool(PropertyNames::kEnabled, false);
+    detachSelHandle();
+    for (auto& o : m_selOutlines)
+        if (o.IsValid()) o.SetBool(PropertyNames::kVisible, 0);
+    m_rowsBuiltSig.clear();   // 槽位参数/自定义行随目标变化必须重建
+    fillPropertyPanel();
+    rebuildDynamicRows();
+    refreshEventPanel();
+    refreshSlotPropUi();
+    if (m_slotDlg.IsValid()) {
+        m_slotDlgPropHide = true;
+        m_slotDlg.SetBool(PropertyNames::kVisible, 0);   // Popup::close 会发 close 回调
+        m_slotDlgPropHide = false;
+    }
+    setStatusHint(u8"正在属性面板编辑槽控件：" + t.label + u8"；点击画布/控件树结束");
+    return true;
+}
+
+void CanvasPane::endSlotPropEdit(bool restoreHostSelection) {
+    if (!m_slotPropEditActive || m_slotPropEditClosing) return;
+    m_slotPropEditClosing = true;
+    syncSlotPropToHost();
+    m_suppressCanvasClick = false;   // 结束编辑不残留抑制，避免吞下一次画布点击
+    const std::string hostId = m_slotPropHostId;
+    const std::string tempId = m_slotPropTempId;
+    m_slotPropEditActive = false;
+    m_slotPropHostId.clear();
+    m_slotPropTarget = SlotTargetInfo{};
+    m_slotPropTempId.clear();
+    m_slotPropPlaced.model.reset();
+    m_slotPropPlaced.ctl = Control();
+    m_slotPropPlaced.parentId.clear();
+    if (m_selectedId == tempId) {
+        m_selectedId.clear();
+        m_selIds.clear();
+    }
+    m_slotPropEditClosing = false;
+    if (restoreHostSelection) {
+        if (findModel(hostId)) setSelection({ hostId });
+        else setSelection({});
+    } else {
+        detachSelHandle();
+        fillPropertyPanel();
+        rebuildDynamicRows();
+        refreshEventPanel();
+    }
+    if (m_slotTargetCombo.IsValid()) refreshSlotTargetCombo();
+    else refreshSlotPropUi();
+}
+
+void CanvasPane::buildSlotTargets(ControlModel& m) {
+    m_slotTargets.clear();
+    auto& ex = m.props.extended;
+    auto add = [&](std::string label, std::string kind, std::vector<std::string> path,
+                   std::string slotKey, bool cellEntry = false, int cellCol = -1) {
+        SlotTargetInfo t;
+        t.label = std::move(label);
+        t.kind = std::move(kind);
+        t.path = std::move(path);
+        t.slotKey = std::move(slotKey);
+        t.cellEntry = cellEntry;
+        t.cellCol = cellCol;
+        m_slotTargets.push_back(std::move(t));
+    };
+
+    if (m.props.type == "tree-view" && ex.contains("items") && ex["items"].is_array()) {
+        std::function<void(nlohmann::json&, std::vector<std::string>)> walk =
+            [&](nlohmann::json& arr, std::vector<std::string> base) {
+            for (size_t i = 0; i < arr.size(); ++i) {
+                if (!arr[i].is_object()) continue;
+                auto path = base;
+                path.push_back(std::to_string(i));
+                const std::string id = arr[i].value("id", std::to_string(i));
+                const std::string label = arr[i].value("label", id);
+                add(u8"[树] " + label + u8" · leadingControl", "tree", path, "leadingControl");
+                add(u8"[树] " + label + u8" · editorControl", "tree", path, "editorControl");
+                if (arr[i].contains("children") && arr[i]["children"].is_array()) {
+                    auto childPath = path;
+                    childPath.push_back("children");
+                    walk(arr[i]["children"], std::move(childPath));
+                }
+            }
+        };
+        walk(ex["items"], { "items" });   // 路径根：extended.items（与 list/tab/status 一致）
+    } else if (m.props.type == "list-view") {
+        if (ex.contains("columns") && ex["columns"].is_array()) {
+            for (size_t i = 0; i < ex["columns"].size(); ++i) {
+                if (!ex["columns"][i].is_object()) continue;
+                add(u8"[列] c" + std::to_string(i) + u8" · leadingControl",
+                    "list-column", { "columns", std::to_string(i) }, "leadingControl");
+            }
+        }
+        if (ex.contains("rows") && ex["rows"].is_array()) {
+            for (size_t i = 0; i < ex["rows"].size(); ++i) {
+                if (!ex["rows"][i].is_object()) continue;
+                // 标签统一按 0 起行/列下标显示（宿主行 id 不参与定位标签）
+                add(u8"[行] r" + std::to_string(i) + u8" · leadingControl", "list-row",
+                    { "rows", std::to_string(i) }, "leadingControl");
+                if (ex["rows"][i].contains("cellControls") &&
+                    ex["rows"][i]["cellControls"].is_array()) {
+                    for (size_t j = 0; j < ex["rows"][i]["cellControls"].size(); ++j) {
+                        const auto& cc = ex["rows"][i]["cellControls"][j];
+                        if (!cc.is_object()) continue;
+                        const int col = cc.value("col", -1);
+                        add(u8"[单元格] r" + std::to_string(i) + u8"/c" + std::to_string(col) +
+                                u8" · cellControls", "list-cell",
+                            { "rows", std::to_string(i), "cellControls", std::to_string(j) },
+                            std::string(), true, col);
+                    }
+                }
+            }
+        }
+    } else if (m.props.type == "menu-bar" && ex.contains("menus") && ex["menus"].is_array()) {
+        std::function<void(nlohmann::json&, std::vector<std::string>, const std::string&)> walk =
+            [&](nlohmann::json& items, std::vector<std::string> base, const std::string& prefix) {
+            for (size_t i = 0; i < items.size(); ++i) {
+                if (!items[i].is_object()) continue;
+                if (items[i].value("type", std::string()) == "separator") continue;
+                auto path = base;
+                path.push_back(std::to_string(i));
+                const std::string cap = items[i].value("caption", std::to_string(i));
+                add(u8"[菜单] " + prefix + cap + u8" · leadingControl", "menu",
+                    path, "leadingControl");
+                if (items[i].contains("items") && items[i]["items"].is_array()) {
+                    auto childPath = path;
+                    childPath.push_back("items");
+                    walk(items[i]["items"], std::move(childPath), prefix + cap + u8" / ");
+                }
+            }
+        };
+        for (size_t i = 0; i < ex["menus"].size(); ++i) {
+            if (!ex["menus"][i].is_object() || !ex["menus"][i].contains("items") ||
+                !ex["menus"][i]["items"].is_array()) continue;
+            const std::string cap = ex["menus"][i].value("caption", std::to_string(i));
+            walk(ex["menus"][i]["items"], { "menus", std::to_string(i), "items" }, cap + u8" / ");
+        }
+    } else if (m.props.type == "context-menu" && ex.contains("items") && ex["items"].is_array()) {
+        for (size_t i = 0; i < ex["items"].size(); ++i) {
+            if (!ex["items"][i].is_object()) continue;
+            if (ex["items"][i].value("type", std::string()) == "separator") continue;
+            const std::string cap = ex["items"][i].value("caption", std::to_string(i));
+            add(u8"[右键菜单] " + cap + u8" · leadingControl", "context-menu",
+                { "items", std::to_string(i) }, "leadingControl");
+        }
+    } else if (m.props.type == "tab-control" && ex.contains("tabs") && ex["tabs"].is_array()) {
+        for (size_t i = 0; i < ex["tabs"].size(); ++i) {
+            if (!ex["tabs"][i].is_object()) continue;
+            const std::string title = ex["tabs"][i].value("title", std::to_string(i));
+            add(u8"[页签] " + title + u8" · leadingControl", "tab",
+                { "tabs", std::to_string(i) }, "leadingControl");
+        }
+    } else if (m.props.type == "status-bar" && ex.contains("items") && ex["items"].is_array()) {
+        for (size_t i = 0; i < ex["items"].size(); ++i) {
+            if (!ex["items"][i].is_object()) continue;
+            const std::string text = ex["items"][i].value("text", std::to_string(i));
+            add(u8"[段] " + text + u8" · leadingControl", "status",
+                { "items", std::to_string(i) }, "leadingControl");
+        }
+    }
+}
+
+nlohmann::json* CanvasPane::resolveSlotTarget(ControlModel& m, const SlotTargetInfo& t) {
+    return resolveExtendedPath(m.props.extended, t.path);
+}
+
+nlohmann::json CanvasPane::slotTargetTemplate(const SlotTargetInfo& t) {
+    if (t.cellEntry) {
+        nlohmann::json control = { { "type", "button" }, { "caption", u8"单元格" } };
+        nlohmann::json entry = {
+            { "col", t.cellCol >= 0 ? t.cellCol : 0 },
+            { "layout", "leading" },
+            { "control", std::move(control) }
+        };
+        return entry;
+    }
+    if (t.slotKey == "editorControl")
+        return { { "type", "edit-box" }, { "caption", u8"编辑" } };
+    if (t.kind == "list-column" || t.kind == "menu" || t.kind == "context-menu")
+        return { { "type", "label" }, { "caption", u8"C" } };
+    return { { "type", "check-box" }, { "checked", true } };
+}
+
+bool CanvasPane::applySlotTargetJson(const std::string& hostId, const SlotTargetInfo& t,
+                                     const std::string& body) {
+    ControlModel* m = findModel(hostId);
+    if (!m) { setStatusHint(u8"槽控件：宿主不存在"); return false; }
+    nlohmann::json obj = nlohmann::json::parse(body, nullptr, false);
+    if (obj.is_discarded() || !obj.is_object()) {
+        setStatusHint(u8"槽控件：JSON 必须是对象");
+        return false;
+    }
+    nlohmann::json* target = resolveSlotTarget(*m, t);
+    if (!target) { setStatusHint(u8"槽控件：目标已被删除，请重新打开"); return false; }
+    if (t.cellEntry) {
+        if (!obj.contains("col")) obj["col"] = t.cellCol;
+        if (!obj.contains("layout") || !obj["layout"].is_string()) obj["layout"] = "leading";
+        if (!obj.contains("control") || !obj["control"].is_object()) {
+            setStatusHint(u8"槽控件：cellControls 需要 control 对象");
+            return false;
+        }
+        *target = std::move(obj);
+    } else {
+        if (t.slotKey.empty()) { setStatusHint(u8"槽控件：未知槽位"); return false; }
+        (*target)[t.slotKey] = std::move(obj);
+    }
+    commitUndo("slot:" + hostId);
+    if (m->props.type == "list-view" && t.cellEntry) {
+        // cellControls 增删/改列需要重建行，确保引擎侧旧单元格控件被摘除
+        const auto rows = m->props.extended.value("rows", nlohmann::json::array());
+        syncListRows(*m, rows.is_array() ? (int)rows.size() : 0);
+    } else {
+        refreshSlotGhosts(hostId);   // 第三批：画布直显即时刷新（含 ContextMenu 重建）
+    }
+    setStatusHint(u8"槽控件已更新：" + t.label + u8"（画布已刷新）");
+    return true;
+}
+
+bool CanvasPane::upsertSlotCell(const std::string& hostId, int row, int col,
+                                const std::string& type) {
+    ControlModel* host = findModel(hostId);
+    if (!host || host->props.type != "list-view") return false;
+    auto& ex = host->props.extended;
+    if (!ex.contains("rows") || !ex["rows"].is_array() || ex["rows"].empty()) {
+        setStatusHint(u8"槽控件：ListView 还没有行");
+        return false;
+    }
+    auto& rows = ex["rows"];
+    const int rowCount = (int)rows.size();
+    int colCount = 1;
+    if (ex.contains("columns") && ex["columns"].is_array())
+        colCount = (std::max)(1, (int)ex["columns"].size());
+    row = std::clamp(row, 0, rowCount - 1);
+    col = std::clamp(col, 0, colCount - 1);
+    if (!rows[(size_t)row].is_object()) rows[(size_t)row] = nlohmann::json::object();
+    auto& ccs = rows[(size_t)row]["cellControls"];
+    if (!ccs.is_array()) ccs = nlohmann::json::array();
+    nlohmann::json ctl = { { "type", type } };
+    if (type == "check-box") ctl["checked"] = true;
+    else if (type == "image") ctl["image"] = "assets/images/bitmap1.bmp";
+    else if (type == "label" || type == "button" || type == "edit-box")
+        ctl["caption"] = u8"槽";
+    int existing = -1;
+    for (size_t k = 0; k < ccs.size(); ++k)
+        if (ccs[k].is_object() && ccs[k].value("col", -1) == col) {
+            existing = (int)k;
+            break;
+        }
+    if (existing >= 0) {
+        ccs[(size_t)existing]["control"] = std::move(ctl);
+    } else {
+        ccs.push_back({ { "col", col }, { "layout", "leading" },
+                        { "control", std::move(ctl) } });
+    }
+    commitUndo("slot:cell-add");
+    syncListRows(*host, rowCount);
+    return true;
+}
+
+bool CanvasPane::clearSlotTarget(const std::string& hostId, const SlotTargetInfo& t) {
+    ControlModel* m = findModel(hostId);
+    if (!m) return false;
+    nlohmann::json* target = resolveSlotTarget(*m, t);
+    if (!target) return false;
+    if (t.cellEntry) {
+        if (t.path.empty()) return false;
+        auto parentPath = t.path;
+        const std::string last = parentPath.back();
+        parentPath.pop_back();
+        nlohmann::json* parent = resolveExtendedPath(m->props.extended, parentPath);
+        if (!parent || !parent->is_array()) return false;
+        int idx = -1;
+        try { idx = std::stoi(last); } catch (...) { return false; }
+        if (idx < 0 || idx >= (int)parent->size()) return false;
+        parent->erase((size_t)idx);
+    } else {
+        if (t.slotKey.empty()) return false;
+        target->erase(t.slotKey);
+    }
+    commitUndo("slot:" + hostId);
+    if (m->props.type == "list-view" && t.cellEntry) {
+        const auto rows = m->props.extended.value("rows", nlohmann::json::array());
+        syncListRows(*m, rows.is_array() ? (int)rows.size() : 0);
+    } else {
+        refreshSlotGhosts(hostId);   // 第三批：画布直显即时刷新
+    }
+    setStatusHint(u8"槽控件已清空：" + t.label);
+    return true;
+}
+
+std::string CanvasPane::selectedSlotKind() const {
+    if (!m_slotKindCombo.IsValid()) return "leadingControl";
+    const int idx = m_slotKindCombo.GetInt(PropertyNames::kSelectedIndex);
+    if (idx >= 0 && idx < (int)m_slotKindValues.size())
+        return m_slotKindValues[(size_t)idx];
+    return "leadingControl";
+}
+
+void CanvasPane::setSlotKindValue(const std::string& value) {
+    if (!m_slotKindCombo.IsValid()) return;
+    for (size_t i = 0; i < m_slotKindValues.size(); ++i)
+        if (m_slotKindValues[i] == value) {
+            m_slotKindCombo.SetInt(PropertyNames::kSelectedIndex, (int)i);
+            break;
+        }
+    refreshSlotCellAddUi();
+}
+
+bool CanvasPane::currentSlotActionTarget(SlotTargetInfo& out) const {
+    const std::string kind = selectedSlotKind();
+    if (kind == "cellControls") {
+        const int row = m_slotCellRow.IsValid()
+            ? (int)std::lround(m_slotCellRow.GetFloat(PropertyNames::kValue)) : 0;
+        const int col = m_slotCellCol.IsValid()
+            ? (int)std::lround(m_slotCellCol.GetFloat(PropertyNames::kValue)) : 0;
+        for (const auto& t : m_slotTargets) {
+            if (t.kind != "list-cell" || t.cellCol != col || t.path.size() < 2)
+                continue;
+            int ri = -1;
+            try { ri = std::stoi(t.path[1]); } catch (...) {}
+            if (ri != row) continue;
+            out = t;
+            return true;
+        }
+        return false;
+    }
+    if (!m_slotTargetCombo.IsValid()) return false;
+    const int idx = m_slotTargetCombo.GetInt(PropertyNames::kSelectedIndex);
+    if (idx < 0 || idx >= (int)m_slotTargets.size()) return false;
+    out = m_slotTargets[(size_t)idx];
+    // 槽位类型是权威：手动切换 leading/editor 时按同一目标路径改写槽键
+    if (kind == "editorControl") {
+        out.slotKey = "editorControl";
+        out.kind = "tree";
+    } else if (kind == "leadingControl") {
+        if (out.cellEntry) {
+            if (out.path.size() >= 4) out.path = { out.path[0], out.path[1] };
+            out.cellEntry = false;
+            out.cellCol = -1;
+            out.kind = "list-row";
+        }
+        out.slotKey = "leadingControl";
+    }
+    return !out.path.empty();
+}
+
+void CanvasPane::refreshSlotKindCombo() {
+    if (!m_slotKindCombo.IsValid()) return;
+    const std::string prev = selectedSlotKind();
+    m_ui->ComboBoxClearItems(m_slotKindCombo);
+    m_slotKindValues.clear();
+    auto addKind = [&](const char* value) {
+        m_ui->ComboBoxAddItem(m_slotKindCombo, value, value);
+        m_slotKindValues.push_back(value);
+    };
+    ControlModel* host = findModel(m_slotHostId);
+    if (host && host->props.type == "tree-view") {
+        addKind("leadingControl");
+        addKind("editorControl");
+    } else if (host && host->props.type == "list-view") {
+        addKind("leadingControl");
+        addKind("cellControls");
+    } else {
+        addKind("leadingControl");
+    }
+    int sel = 0;
+    for (size_t i = 0; i < m_slotKindValues.size(); ++i)
+        if (m_slotKindValues[i] == prev) { sel = (int)i; break; }
+    m_slotKindCombo.SetInt(PropertyNames::kSelectedIndex, sel);
+    m_slotKindCombo.SetInt(PropertyNames::kFontSize, 18);
+    refreshSlotCellAddUi();
+}
+
+void CanvasPane::refreshSlotCellAddUi() {
+    if (!m_slotCellRow.IsValid() || !m_slotCellCol.IsValid()) return;
+    ControlModel* host = findModel(m_slotHostId);
+    const bool list = host && host->props.type == "list-view";
+    const bool cell = list && selectedSlotKind() == "cellControls";
+    if (m_slotCellHint.IsValid()) {
+        m_slotCellHint.SetBool(PropertyNames::kVisible, cell);
+        m_slotCellHint.SetString(PropertyNames::kCaption, u8"行/列(0起)");
+    }
+    m_slotCellRow.SetBool(PropertyNames::kVisible, cell);
+    m_slotCellCol.SetBool(PropertyNames::kVisible, cell);
+    // cellControls 需行/列输入时，统一创建按钮下移一行；其余槽位类型上移
+    if (m_slotAddBtn.IsValid())
+        m_slotAddBtn.SetRect(112, cell ? 194.0f : 146.0f, 200, 36);
+    if (!cell) {
+        if (m_slotHint.IsValid() && m_slotTargetCombo.IsValid()) {
+            const int idx = m_slotTargetCombo.GetInt(PropertyNames::kSelectedIndex);
+            if (idx >= 0 && idx < (int)m_slotTargets.size())
+                m_slotHint.SetString(PropertyNames::kCaption,
+                                     u8"目标：" + m_slotTargets[(size_t)idx].label);
+        }
+        return;
+    }
+    int rows = 0, cols = 1;
+    if (host->props.extended.contains("rows") && host->props.extended["rows"].is_array())
+        rows = (int)host->props.extended["rows"].size();
+    if (host->props.extended.contains("columns") && host->props.extended["columns"].is_array())
+        cols = (std::max)(1, (int)host->props.extended["columns"].size());
+    m_slotCellRow.SetFloat(PropertyNames::kRangeMin, 0.0f);
+    m_slotCellRow.SetFloat(PropertyNames::kRangeMax, rows > 0 ? (float)(rows - 1) : 0.0f);
+    m_slotCellCol.SetFloat(PropertyNames::kRangeMin, 0.0f);
+    m_slotCellCol.SetFloat(PropertyNames::kRangeMax, (float)(cols - 1));
+    const float rv = m_slotCellRow.GetFloat(PropertyNames::kValue);
+    if (rv < 0.0f || rv > (float)(std::max)(0, rows - 1))
+        m_slotCellRow.SetFloat(PropertyNames::kValue, 0.0f);
+    const float cv = m_slotCellCol.GetFloat(PropertyNames::kValue);
+    if (cv < 0.0f || cv > (float)(cols - 1))
+        m_slotCellCol.SetFloat(PropertyNames::kValue, 0.0f);
+    if (m_slotHint.IsValid()) {
+        const int row = (int)std::lround(m_slotCellRow.GetFloat(PropertyNames::kValue));
+        const int col = (int)std::lround(m_slotCellCol.GetFloat(PropertyNames::kValue));
+        bool has = false;
+        for (const auto& t : m_slotTargets) {
+            if (t.kind != "list-cell" || t.cellCol != col || t.path.size() < 2) continue;
+            int ri = -1;
+            try { ri = std::stoi(t.path[1]); } catch (...) {}
+            if (ri == row) { has = true; break; }
+        }
+        m_slotHint.SetString(PropertyNames::kCaption,
+            u8"目标：[单元格] r" + std::to_string(row) + u8"/c" + std::to_string(col) +
+            u8" · cellControls" + (has ? u8"" : u8"（空，使用新建/替换槽）"));
+    }
+}
+
+void CanvasPane::refreshSlotTypeCombo() {
+    if (!m_slotTypeCombo.IsValid()) return;
+    std::string type;
+    ControlModel* host = findModel(m_slotHostId);
+    const std::string kind = selectedSlotKind();
+    if (host && host->props.type == "list-view" && kind == "cellControls") {
+        const int row = m_slotCellRow.IsValid()
+            ? (int)std::lround(m_slotCellRow.GetFloat(PropertyNames::kValue)) : 0;
+        const int col = m_slotCellCol.IsValid()
+            ? (int)std::lround(m_slotCellCol.GetFloat(PropertyNames::kValue)) : 0;
+        const auto& rows = host->props.extended.value("rows", nlohmann::json::array());
+        if (rows.is_array() && row >= 0 && row < (int)rows.size() &&
+            rows[(size_t)row].is_object() &&
+            rows[(size_t)row].contains("cellControls") &&
+            rows[(size_t)row]["cellControls"].is_array()) {
+            for (const auto& cc : rows[(size_t)row]["cellControls"])
+                if (cc.is_object() && cc.value("col", -1) == col &&
+                    cc.contains("control") && cc["control"].is_object() &&
+                    cc["control"].contains("type") && cc["control"]["type"].is_string()) {
+                    type = cc["control"]["type"].get<std::string>();
+                    break;
+                }
+        }
+    } else if (host) {
+        SlotTargetInfo t;
+        if (m_slotTargetCombo.IsValid()) {
+            const int idx = m_slotTargetCombo.GetInt(PropertyNames::kSelectedIndex);
+            if (idx >= 0 && idx < (int)m_slotTargets.size()) t = m_slotTargets[(size_t)idx];
+        }
+        if (!t.path.empty()) {
+            if (t.cellEntry) {
+                if (t.path.size() >= 4) t.path = { t.path[0], t.path[1] };
+                t.cellEntry = false;
+                t.cellCol = -1;
+                t.kind = "list-row";
+            }
+            t.slotKey = kind;
+            if (kind == "editorControl") t.kind = "tree";
+            if (nlohmann::json* target = resolveSlotTarget(*host, t)) {
+                if (const nlohmann::json* s = getSlotControl(*target, t.slotKey.c_str());
+                    s && s->is_object() && s->contains("type") &&
+                    (*s)["type"].is_string())
+                    type = (*s)["type"].get<std::string>();
+            }
+            if (type.empty()) type = slotTargetTemplate(t).value("type", std::string("check-box"));
+        }
+    }
+    if (type.empty()) type = "check-box";
+    const int n = (int)(sizeof(kSlotNewTypes) / sizeof(kSlotNewTypes[0]));
+    for (int i = 0; i < n; ++i)
+        if (type == kSlotNewTypes[i]) {
+            m_slotTypeCombo.SetInt(PropertyNames::kSelectedIndex, i);
+            return;
+        }
+    m_slotTypeCombo.SetInt(PropertyNames::kSelectedIndex, 0);
+}
+
+void CanvasPane::refreshSlotTargetCombo() {
+    if (!m_slotTargetCombo.IsValid()) return;
+    const int old = m_slotTargetCombo.GetInt(PropertyNames::kSelectedIndex);
+    m_ui->ComboBoxClearItems(m_slotTargetCombo);
+    for (size_t i = 0; i < m_slotTargets.size(); ++i)
+        m_ui->ComboBoxAddItem(m_slotTargetCombo, m_slotTargets[i].label, std::to_string(i));
+    const int sel = m_slotTargets.empty() ? -1
+        : std::min(std::max(old, 0), (int)m_slotTargets.size() - 1);
+    if (sel >= 0) m_slotTargetCombo.SetInt(PropertyNames::kSelectedIndex, sel);
+    m_slotTargetCombo.SetInt(PropertyNames::kFontSize, 18);   // ComboBox 加项后重设，避免内部编辑框回退
+    if (m_slotPropEditActive) {
+        refreshSlotPropUi();
+        return;
+    }
+    refreshSlotTypeCombo();
+    if (m_slotHint.IsValid())
+        m_slotHint.SetString(PropertyNames::kCaption,
+            m_slotTargets.empty() ? u8"该宿主没有可编辑的槽目标"
+                                  : u8"选择槽位类型/目标 → 新建/替换槽；已有槽用“修改属性”；画布即时刷新");
+    refreshSlotPropUi();
+}
+
+void CanvasPane::ShowSlotManagerDialog() {
+    if (!m_ui || m_previewMode) return;
+    if (m_slotPropEditActive && !m_slotPropEditClosing)
+        endSlotPropEdit(true);
+    if (m_selIds.size() != 1) {
+        setStatusHint(u8"槽控件：请先选中一个宿主控件");
+        return;
+    }
+    ControlModel* m = findModel(m_selectedId);
+    if (!m || !isSlotHost(m->props.type)) {
+        setStatusHint(u8"槽控件：当前控件不是槽宿主（Tree/List/Menu/Tab/Status/ContextMenu）");
+        return;
+    }
+    m_slotHostId = m->props.id;
+    buildSlotTargets(*m);
+    if (m_slotTargets.empty()) {
+        setStatusHint(u8"槽控件：该宿主没有可编辑目标");
+        return;
+    }
+    if (!m_slotDlg.IsValid()) {
+        // Popup（无内建按钮）：只保留自定义“关闭”，避免 Dialog 确认/取消按钮重复
+        m_slotDlg = m_ui->CreatePopup(0, 0, 760, 300);
+        if (!m_slotDlg.IsValid()) return;
+        // 属性面板编辑时需要点击右侧面板：禁止点外关闭/ESC 关闭，只走“关闭”按钮
+        m_slotDlg.SetBool(PropertyNames::kCloseOnClickOutside, 0);
+        m_slotDlg.SetBool(PropertyNames::kCloseOnEsc, 0);
+        // 统一 18 号字、36px 行高；左列标签 88px，字段从 x=112 起对齐
+        auto label = m_ui->CreateLabel(u8"槽目标", 18.0f, 16, 16, 88, 36);
+        m_slotTargetCombo = m_ui->CreateComboBox(112, 16, 632, 36);
+        m_slotHint = m_ui->CreateLabel(u8"", 18.0f, 112, 60, 632, 26);
+        auto kindLabel = m_ui->CreateLabel(u8"槽位类型", 18.0f, 16, 98, 88, 36);
+        m_slotKindCombo = m_ui->CreateComboBox(112, 98, 200, 36);
+        auto typeLabel = m_ui->CreateLabel(u8"新建类型", 18.0f, 324, 98, 88, 36);
+        m_slotTypeCombo = m_ui->CreateComboBox(420, 98, 200, 36);
+        m_slotCellHint = m_ui->CreateLabel(u8"行/列(0起)", 18.0f, 16, 146, 88, 36);
+        m_slotCellRow = m_ui->CreateNumericUpDown(112, 146, 200, 36);
+        m_slotCellCol = m_ui->CreateNumericUpDown(324, 146, 200, 36);
+        m_slotAddBtn = m_ui->CreateButton(u8"新建/替换槽…", 112, 194, 200, 36);
+        m_slotEditBtn = m_ui->CreateButton(u8"编辑 JSON…", 16, 248, 120, 36);
+        m_slotPropBtn = m_ui->CreateButton(u8"修改属性…", 148, 248, 120, 36);
+        m_slotClearBtn = m_ui->CreateButton(u8"清空槽", 280, 248, 120, 36);
+        m_slotCloseBtn = m_ui->CreateButton(u8"关闭", 624, 248, 120, 36);
+        Control slotFontCtrls[] = {
+            label, m_slotTargetCombo, m_slotHint, kindLabel, m_slotKindCombo,
+            typeLabel, m_slotTypeCombo, m_slotEditBtn, m_slotPropBtn,
+            m_slotClearBtn, m_slotCloseBtn,
+            m_slotAddBtn, m_slotCellHint, m_slotCellRow, m_slotCellCol};
+        for (Control& sc : slotFontCtrls)
+            if (sc.IsValid()) sc.SetInt(PropertyNames::kFontSize, 18);
+        if (label.IsValid()) m_slotDlg.AddChild(label);
+        if (kindLabel.IsValid()) m_slotDlg.AddChild(kindLabel);
+        if (m_slotKindCombo.IsValid()) m_slotDlg.AddChild(m_slotKindCombo);
+        if (typeLabel.IsValid()) m_slotDlg.AddChild(typeLabel);
+        if (m_slotTypeCombo.IsValid()) {
+            m_slotDlg.AddChild(m_slotTypeCombo);
+            for (const char* tp : kSlotNewTypes)
+                m_ui->ComboBoxAddItem(m_slotTypeCombo, tp, tp);
+            m_slotTypeCombo.SetInt(PropertyNames::kSelectedIndex, 0);
+        }
+        if (m_slotAddBtn.IsValid()) m_slotDlg.AddChild(m_slotAddBtn);
+        if (m_slotCellHint.IsValid()) m_slotDlg.AddChild(m_slotCellHint);
+        if (m_slotCellRow.IsValid()) {
+            m_slotDlg.AddChild(m_slotCellRow);
+            m_slotCellRow.SetInt(PropertyNames::kDecimals, 0);
+            m_slotCellRow.SetFloat(PropertyNames::kStep, 1.0f);
+            m_slotCellRow.SetFloat(PropertyNames::kRangeMin, 0.0f);
+            m_slotCellRow.SetFloat(PropertyNames::kValue, 0.0f);
+            m_slotCellRow.SetCallback(PropertyNames::kEventValueChanged,
+                [this](const Event&) { refreshSlotTypeCombo(); refreshSlotCellAddUi(); });
+        }
+        if (m_slotCellCol.IsValid()) {
+            m_slotDlg.AddChild(m_slotCellCol);
+            m_slotCellCol.SetInt(PropertyNames::kDecimals, 0);
+            m_slotCellCol.SetFloat(PropertyNames::kStep, 1.0f);
+            m_slotCellCol.SetFloat(PropertyNames::kRangeMin, 0.0f);
+            m_slotCellCol.SetFloat(PropertyNames::kValue, 0.0f);
+            m_slotCellCol.SetCallback(PropertyNames::kEventValueChanged,
+                [this](const Event&) { refreshSlotTypeCombo(); refreshSlotCellAddUi(); });
+        }
+        // 槽对话框按钮显式样式（边框/悬停/按下），避免扁平主题下看不出按钮
+        auto styleSlotButton = [](Control b) {
+            if (!b.IsValid()) return;
+            b.SetStateColor(PropertyNames::kBackground,
+                            UIStateColor{ UIColor{0x3A, 0x3A, 0x3A, 255},
+                                          UIColor{0x4A, 0x90, 0xD9, 255},
+                                          UIColor{0x2F, 0x6F, 0xB0, 255},
+                                          UIColor{0x32, 0x32, 0x32, 255} });
+            b.SetStateColor(PropertyNames::kBorder,
+                            UIStateColor{ UIColor{0x6A, 0x6A, 0x6A, 255},
+                                          UIColor{0x8A, 0xC0, 0xF0, 255},
+                                          UIColor{0x8A, 0xC0, 0xF0, 255},
+                                          UIColor{0x4A, 0x4A, 0x4A, 255} });
+            b.SetStateColor(PropertyNames::kText,
+                            UIStateColor{ UIColor{0xE8, 0xE8, 0xE8, 255},
+                                          UIColor{0xFF, 0xFF, 0xFF, 255},
+                                          UIColor{0xFF, 0xFF, 0xFF, 255},
+                                          UIColor{0x90, 0x90, 0x90, 255} });
+            b.SetBool(PropertyNames::kBorderVisible, 1);
+            b.SetBool(PropertyNames::kTransparent, 0);
+        };
+        styleSlotButton(m_slotEditBtn);
+        styleSlotButton(m_slotPropBtn);
+        styleSlotButton(m_slotAddBtn);
+        styleSlotButton(m_slotClearBtn);
+        styleSlotButton(m_slotCloseBtn);
+        if (m_slotTargetCombo.IsValid()) m_slotDlg.AddChild(m_slotTargetCombo);
+        if (m_slotHint.IsValid()) m_slotDlg.AddChild(m_slotHint);
+        if (m_slotEditBtn.IsValid()) m_slotDlg.AddChild(m_slotEditBtn);
+        if (m_slotPropBtn.IsValid()) m_slotDlg.AddChild(m_slotPropBtn);
+        if (m_slotClearBtn.IsValid()) m_slotDlg.AddChild(m_slotClearBtn);
+        auto closeDialog = [this](const Event&) {
+            if (m_slotDlgPropHide) return;   // 属性编辑主动隐藏（Popup::close 会触发 close 回调）
+            if (m_slotPropEditActive && !m_slotPropEditClosing)
+                endSlotPropEdit(true);
+            if (m_slotDlg.IsValid()) m_slotDlg.SetBool(PropertyNames::kVisible, 0);
+        };
+        if (m_slotCloseBtn.IsValid()) {
+            m_slotDlg.AddChild(m_slotCloseBtn);
+            m_slotCloseBtn.SetCallback(PropertyNames::kEventClick, closeDialog);
+        }
+        m_slotDlg.SetCallback(PropertyNames::kEventClose, closeDialog);
+        if (m_slotTargetCombo.IsValid())
+            m_slotTargetCombo.SetCallback(PropertyNames::kEventSelectionChanged,
+                [this](const Event&) {
+                    if (!m_slotTargetCombo.IsValid()) return;
+                    const int idx = m_slotTargetCombo.GetInt(PropertyNames::kSelectedIndex);
+                    if (idx >= 0 && idx < (int)m_slotTargets.size()) {
+                        const SlotTargetInfo& t = m_slotTargets[(size_t)idx];
+                        if (m_slotHint.IsValid())
+                            m_slotHint.SetString(PropertyNames::kCaption, u8"目标：" + t.label);
+                        if (t.cellEntry) {
+                            int ri = -1;
+                            if (t.path.size() > 1) {
+                                try { ri = std::stoi(t.path[1]); } catch (...) {}
+                            }
+                            if (ri >= 0 && m_slotCellRow.IsValid())
+                                m_slotCellRow.SetFloat(PropertyNames::kValue, (float)ri);
+                            if (t.cellCol >= 0 && m_slotCellCol.IsValid())
+                                m_slotCellCol.SetFloat(PropertyNames::kValue, (float)t.cellCol);
+                        }
+                        setSlotKindValue(t.cellEntry ? "cellControls"
+                                        : (t.slotKey == "editorControl" ? "editorControl"
+                                                                        : "leadingControl"));
+                    }
+                    refreshSlotTypeCombo();
+                });
+        if (m_slotKindCombo.IsValid())
+            m_slotKindCombo.SetCallback(PropertyNames::kEventSelectionChanged,
+                [this](const Event&) { refreshSlotCellAddUi(); refreshSlotTypeCombo(); });
+        if (m_slotPropBtn.IsValid())
+            m_slotPropBtn.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
+                if (m_slotPropEditActive) {
+                    endSlotPropEdit(true);
+                    refreshSlotTargetCombo();
+                    return;
+                }
+                SlotTargetInfo t;
+                if (!currentSlotActionTarget(t)) {
+                    setStatusHint(selectedSlotKind() == "cellControls"
+                        ? u8"槽控件：该单元格没有 cellControls，请先用“新建/替换槽…”"
+                        : u8"槽控件：请先选择目标");
+                    return;
+                }
+                if (beginSlotPropEdit(m_slotHostId, t))
+                    refreshSlotTargetCombo();
+            });
+        if (m_slotAddBtn.IsValid())
+            m_slotAddBtn.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
+                if (m_slotPropEditActive && !m_slotPropEditClosing)
+                    endSlotPropEdit(true);
+                if (!m_slotTypeCombo.IsValid()) return;
+                const int typeIdx = m_slotTypeCombo.GetInt(PropertyNames::kSelectedIndex);
+                const int typeCount = (int)(sizeof(kSlotNewTypes) / sizeof(kSlotNewTypes[0]));
+                if (typeIdx < 0 || typeIdx >= typeCount) return;
+                const std::string type = kSlotNewTypes[typeIdx];
+                nlohmann::json ctl = { { "type", type } };
+                if (type == "check-box") ctl["checked"] = true;
+                else if (type == "image") ctl["image"] = "assets/images/bitmap1.bmp";
+                else if (type == "label" || type == "button" || type == "edit-box")
+                    ctl["caption"] = u8"槽";
+
+                const std::string kind = selectedSlotKind();
+                if (kind == "cellControls") {
+                    int row = m_slotCellRow.IsValid()
+                        ? (int)std::lround(m_slotCellRow.GetFloat(PropertyNames::kValue)) : 0;
+                    int col = m_slotCellCol.IsValid()
+                        ? (int)std::lround(m_slotCellCol.GetFloat(PropertyNames::kValue)) : 0;
+                    if (!upsertSlotCell(m_slotHostId, row, col, type)) return;
+                    ControlModel* host = findModel(m_slotHostId);
+                    if (!host) return;
+                    buildSlotTargets(*host);
+                    SlotTargetInfo ct;
+                    int ctIdx = -1;
+                    for (size_t i = 0; i < m_slotTargets.size(); ++i) {
+                        const auto& t = m_slotTargets[i];
+                        if (t.kind != "list-cell" || t.cellCol != col) continue;
+                        if (t.path.size() > 1 && t.path[1] == std::to_string(row)) {
+                            ct = t;
+                            ctIdx = (int)i;
+                            break;
+                        }
+                    }
+                    if (ctIdx >= 0 && m_slotTargetCombo.IsValid())
+                        m_slotTargetCombo.SetInt(PropertyNames::kSelectedIndex, ctIdx);
+                    if (!ct.path.empty() && beginSlotPropEdit(m_slotHostId, ct))
+                        refreshSlotTargetCombo();
+                    else
+                        setStatusHint(u8"槽控件：已写入 cellControls，属性面板未能定位目标");
+                    return;
+                }
+
+                if (!m_slotTargetCombo.IsValid()) return;
+                const int idx = m_slotTargetCombo.GetInt(PropertyNames::kSelectedIndex);
+                if (idx < 0 || idx >= (int)m_slotTargets.size()) return;
+                SlotTargetInfo t = m_slotTargets[(size_t)idx];
+                if (t.cellEntry) {
+                    // 当前选中的是单元格：按所选槽位类型写回其所在行/列
+                    if (t.path.size() >= 4) t.path = { t.path[0], t.path[1] };
+                    t.cellEntry = false;
+                    t.cellCol = -1;
+                    t.kind = "list-row";
+                }
+                t.slotKey = kind;
+                if (kind == "editorControl") t.kind = "tree";
+                if (t.slotKey.empty()) return;
+                if (!applySlotTargetJson(m_slotHostId, t, ctl.dump())) return;
+                if (beginSlotPropEdit(m_slotHostId, t))
+                    refreshSlotTargetCombo();
+            });
+        if (m_slotEditBtn.IsValid())
+            m_slotEditBtn.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
+                if (m_slotPropEditActive && !m_slotPropEditClosing)
+                    endSlotPropEdit(true);
+                SlotTargetInfo t;
+                if (!currentSlotActionTarget(t)) {
+                    setStatusHint(selectedSlotKind() == "cellControls"
+                        ? u8"槽控件：该单元格没有 cellControls，请先用“新建/替换槽…”"
+                        : u8"槽控件：请先选择目标");
+                    return;
+                }
+                const std::string hostId = m_slotHostId;
+                ControlModel* host = findModel(hostId);
+                nlohmann::json body = slotTargetTemplate(t);
+                if (host) {
+                    if (nlohmann::json* target = resolveSlotTarget(*host, t)) {
+                        if (t.cellEntry) body = *target;
+                        else if (target->contains(t.slotKey) && (*target)[t.slotKey].is_object())
+                            body = (*target)[t.slotKey];
+                    }
+                }
+                m_slotJsonEditor.Open(m_ui, true, t.label, body.dump(2),
+                    [this, hostId, t](const std::string&, const std::string& text) {
+                        return applySlotTargetJson(hostId, t, text);
+                    }, "slot:" + hostId);
+            });
+        if (m_slotClearBtn.IsValid())
+            m_slotClearBtn.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
+                if (m_slotPropEditActive && !m_slotPropEditClosing)
+                    endSlotPropEdit(true);
+                SlotTargetInfo t;
+                if (!currentSlotActionTarget(t)) {
+                    setStatusHint(selectedSlotKind() == "cellControls"
+                        ? u8"槽控件：该单元格没有 cellControls，请先用“新建/替换槽…”"
+                        : u8"槽控件：请先选择目标");
+                    return;
+                }
+                if (clearSlotTarget(m_slotHostId, t)) {
+                    ControlModel* host = findModel(m_slotHostId);
+                    if (host) buildSlotTargets(*host);
+                    refreshSlotTargetCombo();
+                }
+            });
+    }
+    refreshSlotCellAddUi();
+    refreshSlotTargetCombo();
+    refreshSlotKindCombo();
+    if (m_slotTargetCombo.IsValid()) {
+        const int idx = m_slotTargetCombo.GetInt(PropertyNames::kSelectedIndex);
+        if (idx >= 0 && idx < (int)m_slotTargets.size()) {
+            const SlotTargetInfo& t = m_slotTargets[(size_t)idx];
+            setSlotKindValue(t.cellEntry ? "cellControls"
+                            : (t.slotKey == "editorControl" ? "editorControl"
+                                                            : "leadingControl"));
+        }
+    }
+    if (m_slotTypeCombo.IsValid()) m_slotTypeCombo.SetInt(PropertyNames::kFontSize, 18);
+    m_slotDlg.SetBool(PropertyNames::kVisible, 1);
+}
+
 void CanvasPane::ShowRawJsonDialog() {
     if (!m_ui || m_previewMode) return;
+    if (m_slotPropEditActive && !m_slotPropEditClosing)
+        endSlotPropEdit(false);
     const bool whole = m_selectedId.empty() || !findModel(m_selectedId);
     std::string text;
     if (whole) {
@@ -16972,6 +19839,11 @@ void CanvasPane::clearComponentGhosts(const std::string& instanceId) {
         }
         m_ghostFallback.erase(it);
     }
+    // 组件模板内的槽宿主：先清理画布 ghost，避免随模板控件销毁后残留缓存
+    for (auto& it : m_items)
+        if (it.model &&
+            it.model->props.extended.value("_compGhost", std::string()) == instanceId)
+            clearSlotGhosts(it.model->props.id);
     std::vector<Control> roots;
     for (auto& it : m_items)
         if (it.parentId == instanceId && it.model &&

@@ -275,6 +275,8 @@ public:
     void SetStatusTarget(Control statusBar);
     // 属性面板容器（Delete 键归属判定：面板内编辑时画布不删控件——SDL 轮询不感知引擎焦点）。
     void SetPropertyPanel(Control panel) { m_propPanel = panel; }
+    // 宿主导出的模态浮层（App 自有 Dialog）打开时，阻断画布 SDL 轮询交互
+    void SetExternalOverlay(bool on) { m_externalOverlay = on; }
 
     // P2 多选：对齐命令下拉（tb_align，选中 ≥2 启用）+ 执行
     // （0-5：左/水平居中/右/顶/垂直居中/底；作用于选择集全局包围盒）。
@@ -290,6 +292,7 @@ public:
     void SetStatePreview(int mode);   // P0-114：设计态状态预览（0=跟随 1=常态 2=悬停 3=按下 4=禁用 ✗）
     void SetStatePreviewUiCallback(std::function<void(int)> fn) { m_statePreviewUiFn = std::move(fn); }
     void ShowRawJsonDialog();   // F3.5：所选控件原始 JSON（查看/编辑/应用 ✗）
+    void ShowSlotManagerDialog();   // CR20261121001：声明式槽控件管理（目标/槽位/JSON 编辑）
     void ShowThemeDialog();     // 项目顶层 theme JSON（高级；预览/导出生效）
     void ShowThemeManagerDialog();   // 可视化主题管理器（规则/类）
     bool ApplyThemeFile(const std::string& path);   // 独立加载/应用主题文件（模板/用户文件）
@@ -323,6 +326,8 @@ public:
     bool applyRawJsonText(const std::string& text, const std::string& targetId, bool whole);
     void ShowHandlerCodeDialog(const std::string& handler);   // F4.6：编辑事件生成代码（函数体 ✗）
     void DragCodeEditor(float x, float y, bool down) { m_codeEditor.Drag(x, y, down); }
+    void DragSlotDialog(float x, float y, bool down);
+    bool pointInAnyVisiblePopup(float x, float y);   // 主实例/子视口可见 Popup 命中
     void applyHandlerCodeText(const std::string& handler, const std::string& includes,
                               const std::string& body);
     bool createComponentFromSelection(const std::string& name,
@@ -361,6 +366,8 @@ public:
 
     std::set<size_t> m_fixedWidthRows;   // 固定宽行（ColorPicker 120，宽度同步跳过）
     float m_seenDynW = -1.0f;            // 动态区容器宽观测（splitter 拖动后同步滚动条/行宽）
+    float m_seenDynH = -1.0f;            // 动态区容器高观测（窗口缩放/弹性高度后同步树/滚动区）
+    float m_propTreeLabelNeed = 0.0f;    // 当前属性树最长标签估算宽（深度/缩进后）
     float m_seenEvW = 0.0f;              // 事件行宽观测（splitter 拖动）
     void syncDynamicWidth();             // 容器宽变化 → 滚动条/行宽同步
     void syncEventWidth();               // 事件列表行宽跟随（h-flow 按比例）
@@ -583,6 +590,83 @@ private:
     TextEditorDialog m_themeEditor;                           // 项目 theme JSON 编辑窗（共享基类）
     ThemeManagerDialog m_themeMgr;
 
+    // CR20261121001：声明式槽控件管理
+    struct SlotTargetInfo {
+        std::string label;
+        std::string kind;                       // tree/list-column/list-row/list-cell/menu/context-menu/tab/status
+        std::vector<std::string> path;          // extended JSON 内路径（数组用十进制下标）
+        std::string slotKey;                    // leadingControl/editorControl；cellControls 为空
+        bool cellEntry = false;                 // true=cellControls[] 条目
+        int cellCol = -1;
+    };
+    std::vector<SlotTargetInfo> m_slotTargets;
+    std::string m_slotHostId;
+    Control m_slotDlg, m_slotTargetCombo, m_slotHint, m_slotEditBtn, m_slotPropBtn,
+            m_slotAddBtn, m_slotTypeCombo, m_slotKindCombo, m_slotClearBtn, m_slotCloseBtn;
+    Control m_slotCellRow, m_slotCellCol, m_slotCellHint;
+    std::vector<std::string> m_slotKindValues;   // 槽位类型下拉平行表（leadingControl/editorControl/cellControls）
+    bool m_slotDlgPropHide = false;   // 属性编辑主动隐藏对话框：忽略 close 回调
+    bool m_slotDlgDragging = false;
+    float m_slotDlgDragOffX = 0.0f, m_slotDlgDragOffY = 0.0f;
+    TextEditorDialog m_slotJsonEditor;
+    void buildSlotTargets(ControlModel& m);
+    nlohmann::json* resolveSlotTarget(ControlModel& m, const SlotTargetInfo& t);
+    nlohmann::json slotTargetTemplate(const SlotTargetInfo& t);
+    bool applySlotTargetJson(const std::string& hostId, const SlotTargetInfo& t,
+                             const std::string& body);
+    bool upsertSlotCell(const std::string& hostId, int row, int col, const std::string& type);
+    bool clearSlotTarget(const std::string& hostId, const SlotTargetInfo& t);
+    void refreshSlotTargetCombo();
+    void refreshSlotTypeCombo();
+    void refreshSlotKindCombo();
+    std::string selectedSlotKind() const;
+    void setSlotKindValue(const std::string& value);
+    bool currentSlotActionTarget(SlotTargetInfo& out) const;   // 修改属性/编辑 JSON/清空：cell 模式按行列定位
+    void refreshSlotCellAddUi();
+
+    // CR20261121001 第三批：设计画布直显槽控件（ghost，仅引擎瞬态，不入模型/撤销/导出）。
+    // 槽 JSON 才是唯一数据源；ghost 只在设计画布按同一 JSON 重建视觉效果。
+    enum class SlotGhostKind {
+        HostOwned,      // 引擎宿主持有 shared_ptr（list/tab/status）：宿主 sync 替换/删除
+        TreeLeading,    // TreeView 借用语义（item-leading-control）：需先解绑再销毁
+        TreeEditor,     // TreeView 借用语义（setNodeEditorControl）
+        MenuLeading,    // MenuPanel 借用语义（item-leading-control）：需先解绑再销毁
+        ContextItem,    // CR20261126001：ContextMenu 条目借用语义（MenuItemSetLeadingControl）
+    };
+    struct SlotGhost {
+        Control ctl;
+        Control host;           // 借用语义解绑用（tree/menu 面板）；HostOwned 为空
+        std::string targetId;   // tree node id / menu item id
+        std::string matchKey;   // 与 SlotTargetInfo 对应的稳定键（属性编辑定位）
+        SlotGhostKind kind = SlotGhostKind::HostOwned;
+    };
+    std::unordered_map<std::string, std::vector<SlotGhost>> m_slotGhosts;   // host id → ghosts
+    int m_slotGhostSeq = 0;
+    Control createSlotGhost(const nlohmann::json& slot, const std::string& ownerDesc);
+    void applySlotGhostProps(Control ctl, const std::string& type,
+                             const nlohmann::json& props);
+    void applyCaptionLabelProps(Control ctl, const std::string& type,
+                                const nlohmann::json& cl);
+    void clearSlotGhosts(const std::string& hostId);
+    void clearAllSlotGhosts();
+    void syncSlotGhosts(ControlModel& m);
+    void refreshSlotGhosts(const std::string& hostId);
+    Control slotGhostForTarget(const std::string& hostId, const SlotTargetInfo& t);
+
+    // 完整方案：把槽控件作为临时属性对象接入右侧属性面板（不进入 m_items/导出）
+    bool m_slotPropEditActive = false;
+    bool m_slotPropEditClosing = false;
+    std::string m_slotPropHostId;
+    std::string m_slotPropTempId;
+    int m_slotPropSeq = 0;
+    SlotTargetInfo m_slotPropTarget;
+    PlacedControl m_slotPropPlaced;
+    bool beginSlotPropEdit(const std::string& hostId, const SlotTargetInfo& t);
+    void endSlotPropEdit(bool restoreHostSelection);
+    void syncSlotPropToHost();
+    Control rebindSlotPropGhost();
+    void refreshSlotPropUi();
+
     TextEditorDialog m_codeEditor;                           // F4.6：事件代码编辑窗（共享基类）
     Control m_tabDeleteLabel;
     std::string m_pendingTabsId;                             // 待确认的 tabs 编辑（id/文本）
@@ -629,6 +713,7 @@ private:
     std::vector<Control> m_selOutlines;         // P2 多选：次级选中外框池（橙 1px 描边）
     Control m_alignCombo;                       // P2 多选：tb_align（≥2 启用）
     bool m_suppressCanvasClick = false;         // 引擎浮层消费点击 → 本帧画布交互跳过
+    bool m_externalOverlay = false;             // App 自有 Dialog 打开 → 画布轮询交互整体跳过
     bool m_previewMode = false;                 // P1 预览模式（设计器交互关闭）
     bool m_gridVisibleSaved = true;             // 进入预览前的网格开关（退出恢复）
     // P2 框选（橡皮筋）
@@ -646,7 +731,7 @@ private:
     std::string m_rowsBuiltSig;                 // 已建行集的类型签名（空=未建）
     std::set<std::string> m_collapsedGroups = {
         "背景色", "边框色", "字体及阴影", "常规", "轮廓阴影", "多图元", "内嵌文本",
-        "轮廓阴影 · hover", "轮廓阴影 · pressed", "轮廓阴影 · disabled"};   // 缺省全收起：初次创建/切换控件只建组标题行（快）
+        "轮廓阴影 · hover", "轮廓阴影 · pressed", "轮廓阴影 · disabled"};   // 缺省全收起：展开组时才创建/刷新动态行（含取色器 swatch）
     // Shape 多图元：每个图元的字段行可独立收起（键=控件 id + "#" + 图元序号）
     std::set<std::string> m_collapsedPrims;
     Control m_propColor;           // 颜色（color-changed 事件回调：onOK 确认触发）
@@ -836,6 +921,7 @@ private:
     bool m_evTabActive = false;       // 事件页可见才创建 ListView（避免隐藏 ListView 重置全局光标）
     std::vector<Control> m_evRows;    // 旧动态绑定行（保留清理兼容）
     std::vector<std::string> m_evTypeItems;   // 事件下拉值平行表（选中索引 → JSON 事件名）
+    std::string m_evHandlerCtx;               // 事件面板当前上下文（控件/菜单项）；切换时清空 handler
     Control m_evMenuTree;             // 菜单事件树（menu-bar 选中时）
     Control m_evCode;                 // 菜单事件代码按钮（普通事件模式隐藏）
     Control m_evDel;                  // 菜单事件删除按钮（普通事件模式隐藏）

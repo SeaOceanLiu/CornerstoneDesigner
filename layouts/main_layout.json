@@ -153,6 +153,12 @@
                                     }
                                 },
                                 {
+                                    "caption": "槽控件…",
+                                    "events": {
+                                        "onClick": "onMenuSlots"
+                                    }
+                                },
+                                {
                                     "type": "separator"
                                 },
                                 {
@@ -1756,15 +1762,53 @@
                                                     {
                                                         "type": "panel",
                                                         "id": "propDynamic",
+                                                        "flow-weight": 1,
                                                         "rect": {
                                                             "x": 0,
                                                             "y": 0,
                                                             "w": 464,
-                                                            "h": 440
+                                                            "h": 0
                                                         },
                                                         "colors": {
                                                             "border": {
                                                                 "normal": "#404040FF"
+                                                            }
+                                                        },
+                                                        "borderVisible": true
+                                                    },
+                                                    {
+                                                        "type": "button",
+                                                        "id": "propSlots",
+                                                        "caption": "槽控件…",
+                                                        "enabled": false,
+                                                        "rect": {
+                                                            "x": 0,
+                                                            "y": 0,
+                                                            "w": 120,
+                                                            "h": 32
+                                                        },
+                                                        "font": {
+                                                            "name": "HarmonyOS_Sans_SC_Regular",
+                                                            "size": 16
+                                                        },
+                                                        "colors": {
+                                                            "background": {
+                                                                "normal": "#3A3A3AFF",
+                                                                "hover": "#4A90D9FF",
+                                                                "pressed": "#2F6FB0FF",
+                                                                "disabled": "#323232FF"
+                                                            },
+                                                            "border": {
+                                                                "normal": "#6A6A6AFF",
+                                                                "hover": "#8AC0F0FF",
+                                                                "pressed": "#8AC0F0FF",
+                                                                "disabled": "#4A4A4AFF"
+                                                            },
+                                                            "text": {
+                                                                "normal": "#E8E8E8FF",
+                                                                "hover": "#FFFFFFFF",
+                                                                "pressed": "#FFFFFFFF",
+                                                                "disabled": "#909090FF"
                                                             }
                                                         },
                                                         "borderVisible": true
