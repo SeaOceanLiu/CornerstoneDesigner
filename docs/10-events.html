@@ -32,6 +32,8 @@
   <li>点击“添加绑定”，绑定出现在“已绑定”列表。</li>
 </ol>
 
+<p>事件页签的 <code>onTooltip（提示回调）</code> 用于生成 Tooltip 回调代码，不绑定普通事件；见 <a href="#tooltip-callback">11.8 Tooltip 回调</a>。</p>
+
 <h2>11.2 已绑定列表</h2>
 
 <table>
@@ -109,6 +111,76 @@
 </table>
 
 <p>事件类型和参数的完整列表见 <a href="appendix-c-events.html">附录 C</a>，底层语义见 UICornerstone 文档。</p>
+
+<h2 id="tooltip-callback">11.8 Tooltip 回调（生成代码）</h2>
+
+<p>事件面板可以为普通控件（Button/Label/ListView/TreeView 等）生成 Tooltip 回调。引擎在悬停提示显示前调用该函数，回调收到 <code>UITooltipContext</code>（实例、控件句柄、候选 key、默认文本），可以查询控件/业务状态并返回自定义提示文本。</p>
+
+<div class="shot">
+  <img src="assets/screenshots/tooltip-callback-editor.png" alt="Tooltip 回调代码编辑器">
+  <div class="cap">图 11-2 Tooltip 回调：函数签名、key 提示与返回约定</div>
+</div>
+
+<ol class="steps">
+  <li>选中普通控件（非 MenuBar/StatusBar/ContextMenu 条目），打开“事件”页签。</li>
+  <li>事件类型选择 <code>onTooltip（提示回调）</code>，填写 handler 名，点击“添加绑定”。</li>
+  <li>在已绑定列表点击“代码”，编辑函数体。</li>
+  <li>导出 C/C++ 工程后运行验证；设计器预览不执行回调代码。</li>
+</ol>
+
+<p>生成的函数签名：</p>
+
+<pre><code>const char* handler(const UITooltipContext* ctx);</code></pre>
+
+<table>
+<tr><th>参数/返回</th><th>说明</th></tr>
+<tr><td><code>ctx-&gt;instance</code></td><td>引擎实例句柄；C ABI 查询函数需要它。</td></tr>
+<tr><td><code>ctx-&gt;control</code></td><td>候选控件句柄；可查询属性、状态、树/列表数据。</td></tr>
+<tr><td><code>ctx-&gt;key</code></td><td>候选位置标识，见下表。</td></tr>
+<tr><td><code>ctx-&gt;defaultText</code></td><td>引擎原本要显示的提示文本。</td></tr>
+<tr><td>返回 <code>NULL</code></td><td>保持默认文本。</td></tr>
+<tr><td>返回 <code>""</code></td><td>隐藏本次提示。</td></tr>
+<tr><td>返回其它字符串</td><td>替换提示文本；返回的字符串需在回调返回后仍有效（字面量或静态缓冲区）。</td></tr>
+</table>
+
+<p>需要控件 id 时可调用 <code>UICornerstone_GetControlId(ctx-&gt;instance, ctx-&gt;control)</code>；需要控件属性时可调用对应的 <code>UICornerstone_Get*</code> 接口。</p>
+
+<p>常见 key：</p>
+
+<table>
+<tr><th>key</th><th>来源</th></tr>
+<tr><td><code>tooltip</code></td><td>控件静态 tooltip（所有控件共用该 key，需按 <code>ctx-&gt;control</code> 区分）</td></tr>
+<tr><td><code>label</code></td><td>被截断的 Label 文本</td></tr>
+<tr><td><code>row:&lt;节点 id&gt;</code></td><td>TreeView 行；节点 id 来自你的树数据，可据此查层级/展开状态</td></tr>
+<tr><td><code>cell:&lt;行&gt;:&lt;列&gt;</code></td><td>ListView 单元格</td></tr>
+<tr><td><code>header:&lt;列&gt;</code></td><td>ListView 列头</td></tr>
+<tr><td><code>tab:&lt;页&gt;</code></td><td>TabControl 页签</td></tr>
+<tr><td><code>closed</code> / <code>item:&lt;索引&gt;</code></td><td>ComboBox 收起项 / 下拉项</td></tr>
+<tr><td><code>menu:&lt;索引&gt;</code> / <code>item:&lt;索引&gt;</code></td><td>MenuBar 菜单项 / 菜单面板或状态栏条目</td></tr>
+</table>
+
+<pre><code>const char* onListTooltip(const UITooltipContext* ctx) {
+    const char* key = ctx ? ctx-&gt;key : NULL;
+    if (key &amp;&amp; strncmp(key, "header:", 7) == 0) {
+        const int col = atoi(key + 7);
+        return col == 0 ? "名称" : "列头提示";
+    }
+    if (key &amp;&amp; strncmp(key, "cell:", 5) == 0) {
+        int row = 0, col = 0;
+        sscanf(key + 5, "%d:%d", &amp;row, &amp;col);
+        // 用 row/col 查询业务数据或控件状态（C ABI 可用 ctx-&gt;instance + ctx-&gt;control）
+        return "第 2 行第 1 列：自定义提示";
+    }
+    if (key &amp;&amp; strncmp(key, "row:", 4) == 0) {
+        const char* nodeId = key + 4;
+        // 用 nodeId 查业务树：层级、展开状态、箭头等
+    }
+    return NULL;
+}</code></pre>
+
+<div class="tip">每个控件最多一个 Tooltip 回调；handler 与事件 handler 共用命名空间，名称必须唯一。控件 id 改名时绑定会跟随；删除控件会移除绑定。</div>
+
+<div class="warn">预览窗口不执行用户 C/C++ 代码；Tooltip 回调请在导出的 Debug 程序中验证。</div>
 
 <div class="chapter-nav">
   <a href="09-properties.html">← 上一章：10 属性面板</a>

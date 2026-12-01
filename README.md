@@ -1,6 +1,6 @@
 ﻿# CornerstoneDesigner
 
-当前发布：**CornerstoneDesigner v0.1.0**，同步 **UICornerstone v1.2.0**。
+当前发布：**CornerstoneDesigner v0.2.0**，同步 **UICornerstone v1.3.0**。
 
 CornerstoneDesigner 是 [UICornerstone](https://github.com/SeaOceanLiu/UICornerstone) 的可视化 UI 设计器。它采用 Dogfooding 方式：设计器自身就是 UICornerstone 应用（SDL3 后端），用同一套控件、布局、主题和事件体系完成 UI 设计，并导出可直接运行的 JSON 布局或 C/C++ 宿主工程。
 

@@ -145,6 +145,66 @@ content-padding: { "left": 16, "top": 8, "right": 16, "bottom": 8 }</code></pre>
 
 <p>值会按形态尝试颜色、数字或字符串，最终落到控件对应的属性通道。具体键以属性面板和 schema 为准。</p>
 
+<h3>19.6 案例：Tooltip（悬停提示）样式</h3>
+
+<p>Tooltip 是引擎内部浮层，不在控件树中，因此<strong>外观只能通过主题</strong>调整（实例级只有开关、延迟、最大宽度；控件级 <code>tooltip</code> 属性只控制文本）。它的样式类是 <code>label.tooltip</code>，写法和普通 Label 规则一致：</p>
+
+<pre><code>{ "selector": "label.tooltip", "declarations": {
+    "background": "#2D3440", "text-color": "#DCE5F2",
+    "border-color": "#3C4655", "border-visible": true,
+    "border-radius": 6, "padding": "6 8", "font-size": 16 } }</code></pre>
+
+<ul>
+  <li><code>padding</code>：文本内边距，<code>"6 8"</code> 表示上下 6、左右 8；也可写四值 <code>"6 8 6 8"</code>（上 右 下 左）或对象 <code>{left,top,right,bottom}</code>。默认上下 6、左右 8。</li>
+  <li>浮层宽度上限由实例的 <code>maxWidth</code> 控制（默认 420），超出时换行；内边距过大会压缩文本区。</li>
+  <li>提示文本来自控件属性 <code>tooltip</code>（属性面板“提示文本（悬停）”）；留空时回退“文本被截断时提示完整文本”的自动提示。</li>
+  <li>子控件/内部条目（树行、列表单元格、页签、状态栏段、菜单项等）的提示优先于容器显式提示。</li>
+</ul>
+
+<p>项目主题里的这条规则作用于预览和导出的运行界面（设计画布不套用项目主题）；设计器自身的提示（例如属性面板长标签）使用 <code>layouts/designer_theme.json</code> 中的同名 <code>label.tooltip</code> 规则，修改后通过“视图 → 重新加载设计器主题”生效。</p>
+
+<div class="tip">只需要改一两个控件的提示内容时，用属性面板的“提示文本（悬停）”字段即可；需要统一换色、圆角或内边距时，再改主题里的 <code>label.tooltip</code>。</div>
+
+<h3>19.7 用主题管理器配置 Tooltip（界面操作）</h3>
+
+<p>19.6 的 JSON 可以完全通过主题管理器录入，不必手写。入口：<span class="menu-path">编辑 → 主题…</span>。打开时规则列表<strong>不选中任何规则</strong>（避免误改）；点击规则后，上方字段按该规则的现值回填。下图是选中 <code>label.tooltip</code> 后的界面：</p>
+
+<div class="shot">
+  <img src="assets/screenshots/theme-tooltip-manager.png" alt="主题管理器中配置 label.tooltip">
+  <div class="cap">图 25-1 主题管理器：选中 <code>label.tooltip</code> 后回填颜色/字号/圆角/内边距；修改后点“更新规则”写入，再点“应用”</div>
+</div>
+
+<p>操作步骤：</p>
+
+<ol>
+  <li>打开 <span class="menu-path">编辑 → 主题…</span>；作用域保持“基础主题”。打开时没有任何规则被选中。</li>
+  <li>在下方规则列表中<strong>点击要修改的规则</strong>（例如 <code>label.tooltip</code>）。选中后，选择器、颜色、字号、圆角、四边内边距都会按该规则中的现值显示。</li>
+  <li>修改字段：
+    <ul>
+      <li><strong>颜色</strong>：点击色块打开取色器，选好颜色后点取色器的“确定”提交（主题管理器不会因为取色器弹窗而关闭）。</li>
+      <li><strong>字号 / 圆角 / 内边距</strong>：使用右侧数字框；内边距依次为上/右/下/左，例如 8 / 12 / 8 / 12（写回为等价的 <code>content-padding: "8 12 8 12"</code>，与 JSON 的 <code>padding: "8 12"</code> 同义）。</li>
+    </ul>
+  </li>
+  <li>点击 <strong>“更新规则”</strong>，把当前表单写入选中的规则；<strong>不点“更新规则”时，表单修改不会写入规则</strong>（防止误改），规则列表的“声明”数量会在更新后变化。</li>
+  <li>点击右下角 <strong>“应用”</strong>：把已经更新过的主题应用到项目，预览窗口即时刷新；未点“更新规则”的表单修改不会进入主题。</li>
+</ol>
+
+<p>完成后在预览窗口把鼠标移到按钮上，效果如下（按钮的 <code>tooltip</code> 属性为“保存当前布局（Ctrl+S）”，浮层使用上面的 <code>label.tooltip</code> 规则）：</p>
+
+<div class="shot">
+  <img src="assets/screenshots/theme-tooltip-effect.png" alt="Tooltip 主题样式效果">
+  <div class="cap">图 25-2 预览效果：浅黄底、棕色文字、金色边框、圆角 8、内边距上下 8 / 左右 12</div>
+</div>
+
+<ul>
+  <li><strong>打开时不缺省选中规则</strong>：必须先点选规则（或点“新增规则”）再编辑；未点“更新规则”的修改在切换/应用时会被丢弃。</li>
+  <li><strong>取色器弹窗可正常使用</strong>：主题管理器已关闭“点击外部关闭”，取色器内的操作不会再把管理器关掉。</li>
+  <li><strong>文字阴影</strong>：勾选“启用”（写入 <code>shadow: true</code>），再设置“文字阴影”颜色、阴影偏移 X/Y 与柔光（对应 <code>shadow-offset-x</code> / <code>shadow-offset-y</code> / <code>text-shadow-blur</code>）。三者都为 0 时不写入偏移/柔光声明。这些字段是通用规则声明，普通 <code>label</code> 规则同样可用。Button/CheckBox/ProgressBar/Slider/ColorPicker 的主题 <code>shadow</code>、<code>text-shadow</code>、偏移与 <code>text-shadow-blur</code> 均已转发到内部文本（CR20261130003），重建/懒建后保留；规则选择器使用 type 名（如 <code>button</code>、<code>check-box</code>），不要写成 <code>.button</code>（那是 class 选择器）。</li>
+  <li><strong>应用后预览即时刷新</strong>：已打开的预览窗口会随项目主题变更自动同步，不需要关闭重开；设计画布仍不套用项目主题。</li>
+  <li><strong>项目管理器里没有“类应用到选中”这一步</strong>：<code>tooltip</code> 类由引擎内部的 Tooltip 浮层自带，不需要给控件添加类；控件只需要在属性面板填“提示文本（悬停）”。</li>
+  <li>只想改内容时，不必进主题管理器：选中控件 → 属性面板“提示文本（悬停）”直接输入即可。</li>
+</ul>
+
 <div class="chapter-nav">
   <a href="18-theme-selectors.html">← 上一章：24 选择器</a>
   <a href="20-theme-variables.html">下一章：26 变量 →</a>

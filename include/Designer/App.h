@@ -129,6 +129,7 @@ private:
     void openResourceDialog(bool editMode);   // 插入（editMode=false）/修改（true，选中行回填）
     std::string m_lastError;
     std::string m_openPathArg;             // 命令行待打开项目路径（启动时打开）
+    std::string m_lastPreviewTheme;        // 已同步到预览实例的项目主题（变更即 ApplyTheme）
     bool m_startupHidden = false;           // Launcher 启动：主窗口 ready 前隐藏
     bool m_startupProgressStdio = false;   // Launcher 启动：stdout 阶段进度
     std::string m_startupProgressFile;      // Launcher 启动：文件阶段进度

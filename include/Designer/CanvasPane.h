@@ -115,11 +115,12 @@ private:
     void Layout();
     void RefreshRules();
     void RefreshVariants();
-    void StoreRule();
+    bool StoreRule();   // 仅“更新规则/新增规则”显式写入；返回是否成功
     bool StoreCondition();
     void LoadCondition();
     void LoadRule();
     void SelectRule(int index);
+    bool EnsureRuleTarget();   // 无选中规则时按当前选择器自动建规则（应用按钮兜底）
     nlohmann::json* scope();
     Control MakeLabel(const std::string& text, float x, float y, float w);
     Control MakeEdit(float x, float y, float w, const std::string& value = "");
@@ -133,12 +134,16 @@ private:
     Control m_bg, m_text, m_border, m_textShadow;
     Control m_font, m_fontSize, m_radius, m_boxShadow;
     Control m_padL, m_padT, m_padR, m_padB;
-    Control m_add, m_del, m_assign, m_varsBtn, m_apply, m_cancel;
+    Control m_shadowX, m_shadowY, m_shadowBlur;   // 文字阴影偏移/柔光（shadow-offset-x/y、text-shadow-blur）
+    Control m_shadowOn;                            // 文字阴影启用（shadow bool）
+    Control m_add, m_del, m_updateRule, m_assign, m_varsBtn, m_apply, m_cancel;
     Control m_variantCombo, m_variantName, m_variantAdd, m_variantDel;
     Control m_scopeAddMedia, m_scopeAddContainer;
     Control m_condId, m_condQuery, m_condContainer;
     ThemeVariablesDialog m_varsDlg;
     bool m_colorSet[4] = { false, false, false, false };
+    std::string m_colorValue[4];       // ColorPicker 当前颜色（无属性读回通道，只能缓存 color-changed）
+    std::string m_loadedColorHex[4];   // LoadRule 时的颜色快照（未修改的颜色不写回）
     std::vector<std::string> m_fonts;
     std::vector<std::string> m_scopeKeys;
     std::string m_variant;
@@ -295,7 +300,14 @@ public:
     void ShowSlotManagerDialog();   // CR20261121001：声明式槽控件管理（目标/槽位/JSON 编辑）
     void ShowThemeDialog();     // 项目顶层 theme JSON（高级；预览/导出生效）
     void ShowThemeManagerDialog();   // 可视化主题管理器（规则/类）
+    // CR20261129004：事件面板 → 控件级 Tooltip 回调（生成 handler 代码）
+    bool addTooltipCallback(const std::string& ctrlId, const std::string& handler);
+    bool removeTooltipCallback(const std::string& ctrlId);
+    void ShowTooltipCodeDialog(const std::string& handler);
+    std::vector<std::pair<std::string, std::string>> collectTooltipCallbacks() const;
+    nlohmann::json tooltipCallbacksJson() const;
     bool ApplyThemeFile(const std::string& path);   // 独立加载/应用主题文件（模板/用户文件）
+    std::string ProjectThemeText() const;   // 项目主题 JSON（预览实例即时同步用）
     std::string assignStyleClassToSelection(const std::string& cls);
 
     void ShowCreateComponentDialog();   // 组件系统：选中控件创建组件（名称对话框 ✗）
@@ -368,6 +380,10 @@ public:
     float m_seenDynW = -1.0f;            // 动态区容器宽观测（splitter 拖动后同步滚动条/行宽）
     float m_seenDynH = -1.0f;            // 动态区容器高观测（窗口缩放/弹性高度后同步树/滚动区）
     float m_propTreeLabelNeed = 0.0f;    // 当前属性树最长标签估算宽（深度/缩进后）
+    Control m_propSplit;                 // 属性树标签列拖拽分界（Splitter 手柄模式）
+    float m_propLabelUserW = 0.0f;       // 用户拖拽后的标签列宽（0=按内容自动）
+    int   m_propTreeMaxDepth = 0;        // 当前属性树结构最大层级（估算标签列起点）
+    float m_propSplitLastBoundary = 0.0f;// 上一步同步后的分界 x（区分鼠标拖动与双击/键盘）
     float m_seenEvW = 0.0f;              // 事件行宽观测（splitter 拖动）
     void syncDynamicWidth();             // 容器宽变化 → 滚动条/行宽同步
     void syncEventWidth();               // 事件列表行宽跟随（h-flow 按比例）
@@ -589,6 +605,7 @@ private:
     TextEditorDialog m_jsonEditor;
     TextEditorDialog m_themeEditor;                           // 项目 theme JSON 编辑窗（共享基类）
     ThemeManagerDialog m_themeMgr;
+    std::map<std::string, std::string> m_tooltipCallbacks;   // 控件 id → Tooltip handler（随工程 metadata 保存）
 
     // CR20261121001：声明式槽控件管理
     struct SlotTargetInfo {
@@ -762,6 +779,10 @@ private:
     void pruneTreeEditorSets(const std::unordered_set<UIControlHandle>& attachedNow);
     void hideFlatRowsNotOnTree();
     void setPropTreeMode(bool on);
+    void ensurePropSplitter();
+    void syncPropSplitter();
+    void applyPropTreeLabelWidth();
+    float propTreeLabelStartX() const;
     std::unique_ptr<nlohmann::json> m_schema;    // 引擎 declarative-ui.schema.json
     std::vector<Control> m_dynamicRows;          // 本趟生效行控件（滚动偏移/宽度同步用）
     std::vector<float>   m_dynamicRowY;          // 各行未滚动时的 baseY（与 rows 对齐）

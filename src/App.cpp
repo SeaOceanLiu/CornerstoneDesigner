@@ -1400,6 +1400,14 @@ void App::pumpPreviewWindow(double delta) {
         return;
     }
     m_previewUi->Update(delta);
+    // 项目主题变更（主题管理器/JSON/撤销/打开工程）→ 预览实例即时同步，无需重开预览
+    if (m_canvas) {
+        const std::string themeNow = m_canvas->ProjectThemeText();
+        if (themeNow != m_lastPreviewTheme) {
+            m_previewUi->ApplyTheme(themeNow);
+            m_lastPreviewTheme = themeNow;
+        }
+    }
     m_previewUi->Clear();
     m_previewUi->Render();
     m_previewUi->RenderOverlays();   // P0-52①：浮层通道（菜单弹层/下拉/右键菜单——预览缺此致主菜单点击"无反应"）

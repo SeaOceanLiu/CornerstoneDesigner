@@ -63,6 +63,10 @@
         "border-color": "var(--ds-line)", "border-visible": true } },
     { "selector": "status-bar", "declarations": {
         "background": "var(--ds-panel-alt)", "text-color": "var(--ds-muted)" } },
-    { "selector": "splitter", "declarations": { "background": "var(--ds-line)" } }
+    { "selector": "splitter", "declarations": { "background": "var(--ds-line)" } },
+    { "selector": "label.tooltip", "declarations": {
+        "background": "var(--ds-panel-alt)", "text-color": "var(--ds-text)",
+        "border-color": "var(--ds-line)", "border-visible": true, "border-radius": 6,
+        "padding": "6 8", "font-size": 16 } }
   ]
 }

@@ -202,7 +202,7 @@ constexpr float kPropRowGap = 8.0f;            // 行组间距
 // 属性 TextArea 高度（保证≥3 整行可视——含内部滚动条出现时的扣减）：
 // 文本行高 ≈24px（18 号字号实测）+ 上下边距 ≈8 + 横/竖滚动条厚 16 → 3×24+8+16 = 96
 constexpr float kPropTextAreaH = 98.0f;        // 普通文本行：≥3 整行（滚动条出现仍满足）
-constexpr float kPropItemsH = 120.0f;          // 结构化 items 行：≥4 整行（多行数据编辑）
+constexpr float kPropItemsH = 84.0f;           // 结构化 items 行：约 3 行（贴近换行提示，减少上下空白）
 constexpr float kPropCheckH = 24.0f;           // 勾选行高
 constexpr float kPropInsetX = 2.0f;            // 行控件左边距
 constexpr float kPropRowInset = 16.0f;         // 行宽左右留白合计（右侧滚动条通道）
@@ -329,6 +329,7 @@ std::string sanitizePropValue(const std::string& prop, std::string s) {
 
 namespace Designer {
 
+
 static std::string slotTargetMatchKey(const std::vector<std::string>& path,
                                       const std::string& slotKey,
                                       bool cellEntry, int cellCol);
@@ -442,6 +443,8 @@ void CanvasPane::UpdateViewport(float deltaSeconds) {
     if (m_idRenamePending && m_idRenameEdit.IsValid() && m_ui &&
         !m_ui->DebugIsControlFocused(m_ui->Handle(), m_idRenameEdit.Handle()))
         commitPendingIdRename();
+    // 属性树布局/宽度变化后校准标签列拖拽分界（引擎 Update 已完成行布局）
+    syncPropSplitter();
 }
 void CanvasPane::RenderViewport() {
     if (m_viewport) m_viewport->Render();
@@ -3094,9 +3097,12 @@ void CanvasPane::removePlacedSubtree(const std::string& rootId) {
     for (const auto& id : toRemove) clearSlotGhosts(id);
     for (auto rit = toRemove.rbegin(); rit != toRemove.rend(); ++rit) {
         if (PlacedControl* pc = placedById(*rit))
-            if (pc->ctl.IsValid()) pc->ctl.Destroy();
+            if (pc->ctl.IsValid()) {
+                pc->ctl.Destroy();
+            }
         for (auto it = m_items.begin(); it != m_items.end(); ++it)
             if (it->model->props.id == *rit) { m_items.erase(it); break; }
+        m_tooltipCallbacks.erase(*rit);
         m_ghostFallback.erase(*rit);   // C4：随实例面板销毁（勿再 Destroy ✗）
         m_ghostSig.erase(*rit);
         syncTreeRemove(*rit);
@@ -3863,16 +3869,18 @@ static float propLabelTextWidth(const std::string& s) {
     return w;
 }
 
-static float propTreeLabelWidth(float boxW, float need = 0.0f) {
-    float lw = std::max(190.0f, need);
-    if (lw > 300.0f) lw = 300.0f;                 // 长字段优先展示，编辑列仍保留至少 150
-    if (lw < 90.0f) lw = 90.0f;
+static float propTreeLabelWidth(float boxW, float need = 0.0f, float userW = 0.0f) {
+    // userW > 0：用户拖拽分界的显式列宽（优先，允许超出自动上限）；否则按内容自适应。
+    float lw = (userW > 0.0f)
+        ? std::clamp(userW, 90.0f, 420.0f)
+        : std::clamp(std::max(190.0f, need), 90.0f, 240.0f);   // 换行已兜底，自动列不再挤占编辑列
     if (boxW > 0.0f && lw > boxW - 150.0f)
         lw = std::max(90.0f, boxW - 150.0f);      // 编辑列最小 150（极窄面板保留标签最小宽）
     return lw;
 }
 
-static float propTreeNeededLabelWidth(const std::vector<PropTreeSpecNode>& specs) {
+static float propTreeNeededLabelWidth(const std::vector<PropTreeSpecNode>& specs,
+                                      int* outMaxDepth = nullptr) {
     std::unordered_map<std::string, std::string> parentOf;
     for (const auto& s : specs) parentOf[s.id] = s.parent;
     auto depthOf = [&](const std::string& id) {
@@ -3887,8 +3895,13 @@ static float propTreeNeededLabelWidth(const std::vector<PropTreeSpecNode>& specs
         return d;
     };
     float need = 0.0f;
-    for (const auto& s : specs)
-        need = std::max(need, propLabelTextWidth(s.label) + depthOf(s.id) * 12.0f + 12.0f);
+    int maxDepth = 0;
+    for (const auto& s : specs) {
+        const int d = depthOf(s.id);
+        maxDepth = std::max(maxDepth, d);
+        need = std::max(need, propLabelTextWidth(s.label) + d * 12.0f + 12.0f);
+    }
+    if (outMaxDepth) *outMaxDepth = maxDepth;
     return need;
 }
 
@@ -3937,6 +3950,76 @@ void CanvasPane::pruneTreeEditorSets(const std::unordered_set<UIControlHandle>& 
     }
 }
 
+// 标签文本列起点（逻辑）：引擎 TreeView 公式 LEFT_PADDING + depth*indent + arrowGap。
+// 属性树不使用 leadingControl，因此该值与引擎 m_maxLabelStart 一致。
+float CanvasPane::propTreeLabelStartX() const {
+    float indent = 12.0f;
+    float gap = 16.0f;
+    if (m_propTree.IsValid()) {
+        const float iw = m_propTree.GetFloat(PropertyNames::kIndentWidth);
+        if (iw > 0.0f) indent = iw;
+        const float ag = m_propTree.GetFloat(PropertyNames::kArrowGap);
+        if (ag > 0.0f) gap = ag;
+    }
+    return 4.0f + static_cast<float>(m_propTreeMaxDepth) * indent + gap;
+}
+
+void CanvasPane::applyPropTreeLabelWidth() {
+    if (!m_propTree.IsValid()) return;
+    const UIRect box = m_propDynamic.IsValid() ? m_propDynamic.GetRect() : UIRect{0, 0, 0, 0};
+    m_propTree.SetFloat(PropertyNames::kLabelWidth,
+                        propTreeLabelWidth(box.w, m_propTreeLabelNeed, m_propLabelUserW));
+}
+
+// 属性树标签列拖拽分界：Splitter 手柄模式（无 linked 面板）只移动自身并上报 ratio，
+// 由设计器换算为 label-width；引擎负责命中/捕获/光标，宿主无需绝对坐标。
+void CanvasPane::ensurePropSplitter() {
+    if (!m_ui || !m_propDynamic.IsValid() || m_propSplit.IsValid()) return;
+    const UIRect box = m_propDynamic.GetRect();
+    m_propSplit = m_ui->CreateSplitter(0, 0, 4, box.h, 1);   // 1 = 左右分栏（竖条）
+    if (!m_propSplit.IsValid()) return;
+    m_propSplit.SetBool(PropertyNames::kThemeEligible, false);
+    m_propSplit.SetFloat(PropertyNames::kThickness, 4.0f);
+    m_propSplit.SetColor(PropertyNames::kLine, UIColor{0x33, 0x33, 0x33, 255});
+    m_propSplit.SetColor(PropertyNames::kLineHover, UIColor{0x4A, 0x90, 0xD9, 255});
+    m_propSplit.SetColor(PropertyNames::kLineDrag, UIColor{0x3E, 0x7A, 0xC8, 255});
+    m_propSplit.SetBool(PropertyNames::kVisible, false);
+    m_propDynamic.AddChild(m_propSplit);
+    m_propSplit.SetCallback(PropertyNames::kEventMoved, [this](const Event&) {
+        if (!m_propTree.IsValid() || !m_propDynamic.IsValid()) return;
+        float th = m_propSplit.GetFloat(PropertyNames::kThickness);
+        if (th <= 0.0f) th = 4.0f;
+        const float boundary = m_propSplit.GetRect().x + th * 0.5f;
+        // 双击/方向键只改 ratio、不移动自身 rect：忽略，避免分界被意外改宽。
+        if (std::fabs(boundary - m_propSplitLastBoundary) < 0.5f) return;
+        m_propLabelUserW = std::max(90.0f, boundary - propTreeLabelStartX());
+        applyPropTreeLabelWidth();
+        syncPropSplitter();
+    });
+}
+
+void CanvasPane::syncPropSplitter() {
+    if (!m_propSplit.IsValid()) return;
+    const bool show = m_treePropsActive && m_propTree.IsValid() &&
+                      m_propTree.GetBool(PropertyNames::kVisible) && m_propDynamic.IsValid();
+    const UIRect box = show ? m_propDynamic.GetRect() : UIRect{0, 0, 0, 0};
+    if (!show || box.w <= 40.0f || box.h <= 0.0f) {
+        m_propSplit.SetBool(PropertyNames::kVisible, false);
+        return;
+    }
+    const float lw = m_propTree.GetFloat(PropertyNames::kLabelWidth);
+    float th = m_propSplit.GetFloat(PropertyNames::kThickness);
+    if (th <= 0.0f) th = 4.0f;
+    float x = propTreeLabelStartX() + lw - th * 0.5f;
+    x = std::clamp(x, 0.0f, std::max(0.0f, box.w - th));
+    const float padY = 4.0f;   // 上下留边：不遮动态区边框/焦点框
+    const float h = std::max(0.0f, box.h - padY * 2.0f);
+    m_propSplit.SetRect(x, padY, th, h);
+    m_propSplit.SetBool(PropertyNames::kVisible, true);
+    m_propSplitLastBoundary = x + th * 0.5f;
+}
+
+
 void CanvasPane::ensurePropTree() {
     if (!m_ui || !m_propDynamic.IsValid()) return;
     const UIRect box = m_propDynamic.GetRect();
@@ -3952,6 +4035,10 @@ void CanvasPane::ensurePropTree() {
         m_propTree.SetFloat(PropertyNames::kLabelWidth, propTreeLabelWidth(box.w));
         m_propTree.SetFloat(PropertyNames::kRowHeight, 26.0f);
         m_propTree.SetFloat(PropertyNames::kIndentWidth, 12.0f);
+        m_propTree.SetBool(PropertyNames::kLabelWrap, true);          // CR20261127005：长字段换行
+        m_propTree.SetInt(PropertyNames::kLabelWrapMaxLines, 3);      // 超 3 行省略，Tooltip 看全
+        m_propTree.SetFloat(PropertyNames::kLabelWrapPadY, 1.0f);     // CR20261128002：多行上下留白
+        m_propTree.SetFloat(PropertyNames::kLabelWrapLineGap, 2.0f);  // 多行行间距
         m_propTree.SetInt(PropertyNames::kFontSize, 18);
         m_propTree.SetColor(PropertyNames::kBackground, UIColor{0x25, 0x25, 0x25, 255});
         m_propTree.SetColor(PropertyNames::kBorder, UIColor{0x25, 0x25, 0x25, 255});
@@ -3960,6 +4047,7 @@ void CanvasPane::ensurePropTree() {
         m_propTree.SetColor(PropertyNames::kTreeSelected, UIColor{0x0A, 0x3A, 0x5A, 255});
         // C ABI AddChild 会从 bench 摘除旧父（单父）；不是直接 addControl
         m_propDynamic.AddChild(m_propTree);
+        ensurePropSplitter();
         m_propTree.SetCallback(PropertyNames::kEventExpand, [this](const Event& e) {
             if (m_treeBuilding) return;
             const std::string id = e.GetNodeId();
@@ -3985,6 +4073,7 @@ void CanvasPane::ensurePropTree() {
         });
     }
     m_propTree.SetRect(0, 0, box.w, box.h);
+    syncPropSplitter();
 }
 
 void CanvasPane::setPropTreeMode(bool on) {
@@ -3992,8 +4081,9 @@ void CanvasPane::setPropTreeMode(bool on) {
         if (m_propTree.IsValid()) {
             const UIRect box = m_propDynamic.GetRect();
             m_propTree.SetRect(0, 0, box.w, box.h);
-            m_propTree.SetFloat(PropertyNames::kLabelWidth, propTreeLabelWidth(box.w));
+            applyPropTreeLabelWidth();
             m_propTree.SetBool(PropertyNames::kVisible, true);
+            syncPropSplitter();
         }
         if (m_dynScroll.IsValid())
             m_dynScroll.SetBool(PropertyNames::kVisible, false);
@@ -4237,9 +4327,8 @@ void CanvasPane::buildPropertyTree() {
                              const Control& editor) {
         specs.push_back(PropTreeSpecNode{id, parent, label, expanded, editor});
     });
-    m_propTreeLabelNeed = propTreeNeededLabelWidth(specs);
-    m_propTree.SetFloat(PropertyNames::kLabelWidth,
-                        propTreeLabelWidth(box.w, m_propTreeLabelNeed));
+    m_propTreeLabelNeed = propTreeNeededLabelWidth(specs, &m_propTreeMaxDepth);
+    applyPropTreeLabelWidth();
 
     // 全部先按展开创建（addChild 对收起父节点会自动展开）；最后按状态收起
     std::unordered_set<UIControlHandle> attachedNow;
@@ -4287,12 +4376,9 @@ void CanvasPane::applyPropertyTreeDelta(const std::string& nodeId) {
         buildPropertyTree();
         return;
     }
-    m_propTreeLabelNeed = propTreeNeededLabelWidth(specs);
-    if (m_propDynamic.IsValid()) {
-        const UIRect box = m_propDynamic.GetRect();
-        m_propTree.SetFloat(PropertyNames::kLabelWidth,
-                            propTreeLabelWidth(box.w, m_propTreeLabelNeed));
-    }
+    m_propTreeLabelNeed = propTreeNeededLabelWidth(specs, &m_propTreeMaxDepth);
+    applyPropTreeLabelWidth();
+    syncPropSplitter();
     const bool targetExpanded = target->expanded;
 
     m_treeBuilding = true;
@@ -6536,39 +6622,17 @@ void CanvasPane::rebuildDynamicRows() {
         if (structItems || structCols || structRows || structPts ||
             structMenus || structTabs) {
             if (m_selIds.size() != 1) continue;
-            // 结构化行的格式说明拆成多行，避免单行过长被属性列裁切。
-            // 提示行放在字段标签之前，保证最后一条普通标签与 TextArea 配对。
-            std::vector<std::string> structHints;
-            std::string structPrimary;
-            if (structTabs) {
-                structPrimary = u8"tabs（每行一页签）";
-            } else if (structMenus) {
-                structPrimary = u8"menus（菜单/项）";
-                structHints = { u8"菜单行；项 > 层级；项@快捷键", u8"-- 表示分隔符" };
-            } else if (structPts) {
-                structPrimary = u8"points（一行一点 x,y）";
-            } else if (structCols) {
-                structPrimary = u8"columns（每行一列）";
-                structHints = { u8"标题@宽度@背景色@字体色", u8"字号@字体名@阴影色@偏移" };
-            } else if (structRows) {
-                structPrimary = u8"rows（每行一记录）";
-                structHints = { u8"单元格用 | 分隔；单元内容",
-                                u8"背景色@字体色@字号@字体名", u8"阴影色@偏移" };
-            } else if (m_schemaType == "status-bar") {
-                structPrimary = u8"items（每行一段文本）";
-                structHints = { u8"文本@背景色@字体色@字号", u8"字体名@阴影色@偏移" };
-            } else if (m_schemaType == "context-menu") {
-                structPrimary = u8"items（每行一项）";
-                structHints = { u8"caption@shortcut；-- 分隔" };
-            } else if (m_schemaType == "tree-view") {
-                structPrimary = u8"items（每行一节点）";
-                structHints = { u8"> 表示层级；标签@背景色@字体色",
-                                u8"字号@字体名@阴影色@偏移" };
-            } else {
-                structPrimary = u8"items（每行一项）";
-            }
-            for (const auto& h : structHints) makeLabel(h);
-            makeLabel(structPrimary);
+            // CR20261127005：属性树启用 label-wrap（max 3 行）后，恢复单条完整格式说明；
+            // 超出 3 行时末行省略，悬停由 CR20261127004 Tooltip 显示完整文本。
+            makeLabel(structTabs ? u8"tabs（一行一页签标题）"
+                     : structMenus ? u8"menus（菜单行；项 > 层级，项@快捷键，-- 分隔）"
+                     : structPts ? u8"points（一行一点 x,y）"
+                     : structCols ? u8"columns（标题@宽度@背景色@字体色@字号@字体名@阴影色@偏移）"
+                     : structRows ? u8"rows（| 单元格；@ 背景色@字体色@字号@字体名@阴影色@偏移）"
+                     : (m_schemaType == "status-bar" ? u8"items（文本@背景色@字体色@字号@字体名@阴影色@偏移）"
+                         : (m_schemaType == "context-menu" ? u8"items（caption@shortcut；-- 分隔）"
+                         : (m_schemaType == "tree-view" ? u8"items（> 层级；@ 背景色@字体色@字号@字体名@阴影色@偏移）"
+                                                         : u8"items（一行一项）"))));
             Control ta = takePoolRow("struct:" + key + ":" + m_schemaType, [&] {
                 return m_ui->CreateTextArea(0, 0, rowW, kPropItemsH);
             });
@@ -7220,6 +7284,46 @@ void CanvasPane::rebuildDynamicRows() {
         std::string prop = jsonKeyToProp(key);
         if (key == "text" && textIsCaption) prop = PropertyNames::kCaption;
         if (key == "border-visible") continue;   // 已并入边框色组（槽后开关行）——通用循环不生成
+
+        // CR20261129003：控件级悬停提示（通用属性；单行文本；空串回退自动截断提示）
+        if (key == "tooltip") {
+            makeLabel(u8"提示文本（悬停）");
+            Control tipEb = takePoolRow("txt:tooltip", [&] {
+                return m_ui->CreateEditBox(kPropInsetX, y, rowW, kPropCtlH);
+            });
+            tipEb.SetRect(kPropInsetX, y, rowW, kPropCtlH);
+            std::string curTip;
+            if (m_schemaTarget.IsValid())
+                curTip = m_schemaTarget.GetString(PropertyNames::kTooltip);
+            if (curTip.empty()) {
+                if (const ControlModel* mm = findModel(m_selectedId))
+                    curTip = mm->props.extended.value("tooltip", std::string());
+            }
+            tipEb.SetString(PropertyNames::kTextContent, curTip);
+            tipEb.SetString(PropertyNames::kPlaceholder, u8"留空 = 仅截断时提示完整文本");
+            m_rowRefreshers.push_back([this, tipEb]() mutable {
+                std::string rv;
+                if (m_schemaTarget.IsValid())
+                    rv = m_schemaTarget.GetString(PropertyNames::kTooltip);
+                if (rv.empty()) {
+                    if (const ControlModel* mm = findModel(m_selectedId))
+                        rv = mm->props.extended.value("tooltip", std::string());
+                }
+                tipEb.SetString(PropertyNames::kTextContent, rv);
+            });
+            tipEb.SetCallback(PropertyNames::kEventTextChanged, [this](const Event& e) {
+                if (m_propSync || m_selIds.empty()) return;
+                const std::string v = e.GetTextChanged();
+                for (const auto& id : m_selIds)   // P2 多选：批量写全部选中
+                    writeStringPropTo(id, PropertyNames::kTooltip, v);
+            });
+            m_dynamicRows.push_back(tipEb);
+            m_dynamicRowY.push_back(y);
+            y += kPropCtlH + rowGap;
+            ++rows;
+            genKeys += " tooltip";
+            continue;
+        }
 
         // （path→animation 特判已删：引擎 P0-24 别名生效，path 即运行时键）
         // UI 标签统一使用层级点号；运行时属性仍用 kebab-case。
@@ -8109,9 +8213,8 @@ void CanvasPane::syncDynamicWidth() {
     if (hChanged) m_seenDynH = box.h;
     if (m_treePropsActive && m_propTree.IsValid()) {
         m_propTree.SetRect(0, 0, box.w, box.h);
-        if (wChanged)
-            m_propTree.SetFloat(PropertyNames::kLabelWidth,
-                                propTreeLabelWidth(box.w, m_propTreeLabelNeed));
+        if (wChanged) applyPropTreeLabelWidth();
+        syncPropSplitter();
         return;   // 树行自管宽度/滚动条
     }
     if (hChanged) {
@@ -9960,9 +10063,11 @@ double undoNowSeconds() {
 // F4.6：撤销快照 = 布局 + handler 函数体（代码编辑可撤销 ✗）
 static nlohmann::json makeUndoSnapshot(const nlohmann::json& layout,
                                        const std::map<std::string, std::string>& bodies,
-                                       const std::string& includes) {
+                                       const std::string& includes,
+                                       const nlohmann::json& tooltipCallbacks) {
     nlohmann::json j;
     j["layout"] = layout;
+    j["tooltipCallbacks"] = tooltipCallbacks;
     if (!bodies.empty()) {
         nlohmann::json h = nlohmann::json::object();
         for (const auto& [k, v] : bodies) h[k] = v;
@@ -9977,7 +10082,7 @@ void CanvasPane::commitUndo(const std::string& coalesceKey) {
     if (m_slotPropEditActive && !m_slotPropEditClosing)
         syncSlotPropToHost();   // 属性面板改动先回写宿主槽 JSON，再生成撤销快照
     if (m_dirtyFn) m_dirtyFn();   // 窗口标题"未保存 *"（编辑提交；撤销/重做内部不再经此）
-    const std::string snap = makeUndoSnapshot(serializeLayoutJson(), m_handlerBodies, m_handlerIncludes).dump();
+    const std::string snap = makeUndoSnapshot(serializeLayoutJson(), m_handlerBodies, m_handlerIncludes, tooltipCallbacksJson()).dump();
     const double now = undoNowSeconds();
     if (m_undoStack.empty()) {
         m_undoStack.push_back(snap);
@@ -10002,7 +10107,7 @@ void CanvasPane::commitUndo(const std::string& coalesceKey) {
 
 void CanvasPane::resetUndo() {
     m_undoStack.clear();
-    m_undoStack.push_back(makeUndoSnapshot(serializeLayoutJson(), m_handlerBodies, m_handlerIncludes).dump());
+    m_undoStack.push_back(makeUndoSnapshot(serializeLayoutJson(), m_handlerBodies, m_handlerIncludes, tooltipCallbacksJson()).dump());
     m_undoPos = 0;
     m_undoKey.clear();
     m_undoTime = 0.0;
@@ -10024,6 +10129,11 @@ void CanvasPane::restoreSnapshot(const std::string& json) {
     m_undoSuspended = true;
     if (buildFromLayoutJson(layout, true)) refreshStatusRight();
     m_undoSuspended = false;
+    m_tooltipCallbacks.clear();
+    if (snap.contains("tooltipCallbacks") && snap["tooltipCallbacks"].is_object())
+        for (auto it = snap["tooltipCallbacks"].begin(); it != snap["tooltipCallbacks"].end(); ++it)
+            if (it.value().is_string())
+                m_tooltipCallbacks[it.key()] = it.value().get<std::string>();
     refreshEventPanel();   // F4.6：撤销后事件面板/代码状态同步
 }
 
@@ -10083,7 +10193,9 @@ void CanvasPane::clearCanvas() {
     for (size_t i = 0; i < n; ++i) if (!seen[i]) dfs(i);   // 异常结构兜底（环/自父）
     for (auto rit = order.rbegin(); rit != order.rend(); ++rit) {   // 子先父后销毁 ✓
         PlacedControl& pc = m_items[*rit];
-        if (pc.ctl.IsValid()) pc.ctl.Destroy();
+        if (pc.ctl.IsValid()) {
+            pc.ctl.Destroy();
+        }
         syncTreeRemove(pc.model->props.id);
     }
     m_items.clear();
@@ -10273,6 +10385,7 @@ bool CanvasPane::SaveProject(const std::string& path) {
         meta["handlers"] = std::move(hb);
     }
     if (!m_handlerIncludes.empty()) meta["handlerIncludes"] = m_handlerIncludes;   // F4.6 ✗
+    if (!m_tooltipCallbacks.empty()) meta["tooltipCallbacks"] = tooltipCallbacksJson();
     if (!m_contextMenuTargets.empty()) {
         nlohmann::json ct = nlohmann::json::object();
         for (const auto& [mid, tid] : m_contextMenuTargets) ct[mid] = tid;
@@ -10334,10 +10447,18 @@ bool CanvasPane::OpenProject(const std::string& path) {
         for (auto it = csd["metadata"]["contextMenuTargets"].begin();
              it != csd["metadata"]["contextMenuTargets"].end(); ++it)
             if (it.value().is_string()) m_contextMenuTargets[it.key()] = it.value().get<std::string>();
+    m_tooltipCallbacks.clear();
     if (!buildFromLayoutJson(csd["layout"], false)) {
         setStatusHint(u8"打开失败：layout 无效");
         return false;
     }
+    if (csd.contains("metadata") && csd["metadata"].is_object() &&
+        csd["metadata"].contains("tooltipCallbacks") &&
+        csd["metadata"]["tooltipCallbacks"].is_object())
+        for (auto it = csd["metadata"]["tooltipCallbacks"].begin();
+             it != csd["metadata"]["tooltipCallbacks"].end(); ++it)
+            if (it.value().is_string())
+                m_tooltipCallbacks[it.key()] = it.value().get<std::string>();
     if (w > 0 && h > 0) SetCanvasSize(w, h);
     for (const auto& [mid, tid] : m_contextMenuTargets) bindContextMenuTarget(mid);
     resetUndo();   // F2.5：打开文档 = 新撤销基线
@@ -10359,13 +10480,29 @@ std::string CanvasPane::buildEventsHeaderText() const {
             seen.push_back(b.handler);
             out += "void " + b.handler + "(UIControlHandle ctl, void* user);\n";
         }
+    {
+        const auto tips = collectTooltipCallbacks();
+        if (!tips.empty()) {
+            out += "\n/* Tooltip 回调：返回 NULL=保持默认；空串=隐藏；其它=替换文本 */\n"
+                   "typedef struct UITooltipContext {\n"
+                   "    UIInstance instance;\n"
+                   "    UIControlHandle control;\n"
+                   "    const char* key;\n"
+                   "    const char* defaultText;\n"
+                   "} UITooltipContext;\n";
+            for (const auto& t : tips)
+                out += "const char* " + t.second + "(const UITooltipContext* ctx);\n";
+        }
+    }
     out += "#ifdef __cplusplus\n}\n#endif\n";
     return out;
 }
 
 std::string CanvasPane::buildEventsSourceText() const {
+    const bool hasTip = !collectTooltipCallbacks().empty();
     std::string out = "// events.c - Auto-generated by CornerstoneDesigner\n"
                       "#include \"events.h\"\n";
+    if (hasTip) out += "#include <string.h>\n#include <stdlib.h>\n";
     std::string inc = m_handlerIncludes;
     while (!inc.empty() && (inc.back() == '\n' || inc.back() == ' ' || inc.back() == '\r'))
         inc.pop_back();
@@ -10390,6 +10527,23 @@ std::string CanvasPane::buildEventsSourceText() const {
             }
             out += "}\n\n";
         }
+    {
+        std::vector<std::string> seenTip;
+        for (const auto& t : collectTooltipCallbacks()) {
+            if (std::find(seenTip.begin(), seenTip.end(), t.second) != seenTip.end()) continue;
+            seenTip.push_back(t.second);
+            auto bit = m_handlerBodies.find(t.second);
+            out += "const char* " + t.second + "(const UITooltipContext* ctx) {\n";
+            if (bit != m_handlerBodies.end() && !bit->second.empty()) {
+                out += bit->second;
+                if (out.back() != '\n') out += "\n";
+            } else {
+                out += "    (void)ctx;\n"
+                       "    return NULL;   /* NULL=保持默认；\"\"=隐藏；其它=替换文本 */\n";
+            }
+            out += "}\n\n";
+        }
+    }
     return out;
 }
 
@@ -10472,7 +10626,7 @@ static void       (__cdecl *fnRegisterAction)(UIInstance, const char*, UIActionC
 static UIControlHandle (__cdecl *fnFindControl)(UIInstance, const char*);
 static int        (__cdecl *fnSetPtr)(UIInstance, UIControlHandle, const char*, void*);
 static UIControlHandle (__cdecl *fnGetRoot)(UIInstance);
-
+@TIPDECL@
 #define RESOLVE(var, name)                                                        \
     do {                                                                          \
         *(void**)(&(var)) = (void*)GetProcAddress(core, "UICornerstone_" name);   \
@@ -10532,6 +10686,7 @@ int main(int argc, char** argv) {
     RESOLVE(fnFindControl, "FindControl");
     RESOLVE(fnSetPtr, "SetPtr");
     RESOLVE(fnGetRoot, "GetRoot");
+@TIPRESOLVE@
 
     UIInstanceConfig cfg = UI_INSTANCE_CONFIG_DEFAULT;
     cfg.windowTitle  = u8"@T@";
@@ -10552,6 +10707,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 @CTX@
+@TIPINSTALL@
     int frame = 0;
     while (!fnIsQuitRequested(inst) && (maxFrames <= 0 || frame < maxFrames)) {
         fnProcessEvents(inst);
@@ -10575,6 +10731,46 @@ int main(int argc, char** argv) {
     replaceAll(out, "@T@", title);
     replaceAll(out, "@W@", wbuf);
     replaceAll(out, "@H@", hbuf);
+    const auto tipBindings = collectTooltipCallbacks();
+    const bool hasTip = !tipBindings.empty();
+    std::string tipDecl, tipResolve, tipInstall;
+    if (hasTip) {
+        tipDecl =
+            "static int        (__cdecl *fnSetTooltipProvider)(UIInstance, UITooltipProviderCallback, void*);\n"
+            "static const char* (__cdecl *fnGetControlId)(UIInstance, UIControlHandle);\n"
+            "typedef struct { UIInstance instance; } DesignerTipCtx;\n"
+            "static int designer_tip_provider(void* user, UIControlHandle ctl, const char* key,\n"
+            "                                 const char* defaultText, char* out, int cap) {\n"
+            "    DesignerTipCtx* ctx = (DesignerTipCtx*)user;\n"
+            "    const char* id = (ctx && ctl) ? fnGetControlId(ctx->instance, ctl) : NULL;\n"
+            "    const char* text = NULL;\n"
+            "    if (id) {\n";
+        for (const auto& t : tipBindings)
+            tipDecl += "        if (strcmp(id, \"" + cEscape(t.first) + "\") == 0) {\n"
+                       "            UITooltipContext tip = { ctx->instance, ctl, key, defaultText };\n"
+                       "            text = " + t.second + "(&tip);\n"
+                       "        }\n";
+        tipDecl +=
+            "    }\n"
+            "    if (!text) return 0;\n"
+            "    if (!text[0]) return -1;\n"
+            "    int need = (int)strlen(text) + 1;\n"
+            "    if (cap <= 0 || cap < need) return need;\n"
+            "    memcpy(out, text, (size_t)need);\n"
+            "    return need;\n"
+            "}\n";
+        tipResolve = "    RESOLVE(fnSetTooltipProvider, \"SetTooltipProvider\");\n"
+                     "    RESOLVE(fnGetControlId, \"GetControlId\");\n";
+        tipInstall = "    /* Tooltip 回调（设计器事件面板生成；按控件 id 分派） */\n"
+                     "    {\n"
+                     "        static DesignerTipCtx tipCtx;\n"
+                     "        tipCtx.instance = inst;\n"
+                     "        fnSetTooltipProvider(inst, designer_tip_provider, &tipCtx);\n"
+                     "    }\n";
+    }
+    replaceAll(out, "@TIPDECL@", tipDecl);
+    replaceAll(out, "@TIPRESOLVE@", tipResolve);
+    replaceAll(out, "@TIPINSTALL@", tipInstall);
     replaceAll(out, "@REGS@", regs);
     replaceAll(out, "@CTX@", ctxBind);
     return out;
@@ -10785,6 +10981,7 @@ std::string CanvasPane::buildMainCppText() const {
 #include <string>
 #include <thread>
 
+@TIPHELPER@
 static std::string read_text_file(const char* path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return std::string();
@@ -10823,6 +11020,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 @CTX@
+@TIPINSTALL@
     using Clock = std::chrono::steady_clock;
     auto last = Clock::now();
     int frame = 0;
@@ -10849,6 +11047,35 @@ int main(int argc, char** argv) {
         for (size_t p = text.find(from); p != std::string::npos; p = text.find(from, p + to.size()))
             text.replace(p, from.size(), to);
     };
+    replaceAll(out, "@T@", title);
+    replaceAll(out, "@W@", wbuf);
+    replaceAll(out, "@H@", hbuf);
+    const auto tipBindings = collectTooltipCallbacks();
+    const bool hasTip = !tipBindings.empty();
+    std::string tipHelper, tipInstall;
+    if (hasTip) {
+        tipInstall =
+            "    /* Tooltip 回调（设计器事件面板生成；按控件 id 分派） */\n"
+            "    const UIInstance tipInstance = ui->Handle();\n"
+            "    ui->SetTooltipProvider([tipInstance](const UICornerstone::UICornerstone::TooltipContext& ctx,\n"
+            "                              std::string& out) {\n"
+            "        const std::string id = ctx.control.IsValid() ? ctx.control.GetId() : std::string();\n"
+            "        const char* text = nullptr;\n";
+        for (const auto& t : tipBindings)
+            tipInstall += "        if (id == \"" + cEscape(t.first) + "\") {\n"
+                          "            UITooltipContext tip = { tipInstance, ctx.control.Handle(),\n"
+                          "                                      ctx.key.c_str(), ctx.defaultText.c_str() };\n"
+                          "            text = " + t.second + "(&tip);\n"
+                          "        }\n";
+        tipInstall +=
+            "        if (!text) return UICornerstone::UICornerstone::TooltipResult::Keep;\n"
+            "        if (!text[0]) return UICornerstone::UICornerstone::TooltipResult::Suppress;\n"
+            "        out = text;\n"
+            "        return UICornerstone::UICornerstone::TooltipResult::Replace;\n"
+            "    });\n";
+    }
+    replaceAll(out, "@TIPHELPER@", tipHelper);
+    replaceAll(out, "@TIPINSTALL@", tipInstall);
     replaceAll(out, "@T@", title);
     replaceAll(out, "@W@", wbuf);
     replaceAll(out, "@H@", hbuf);
@@ -11188,6 +11415,7 @@ bool CanvasPane::ImportLayout(const std::string& path) {
         setStatusHint(u8"导入失败：JSON 解析错误");
         return false;
     }
+    m_tooltipCallbacks.clear();   // 导入布局 = 控件 id 可能变化，旧绑定不保留
     if (!buildFromLayoutJson(j, true)) {
         setStatusHint(u8"导入失败：controls 无效");
         return false;
@@ -11855,6 +12083,10 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             selectItem(sbId);
             check(m_evMenuTree.IsValid() && m_ui->TreeViewSelectNode(m_evMenuTree, "status:0"),
                   "statusbar: event tree item selectable");
+            check(m_selectedMenuPath == "status:0",
+                  "statusbar: event tree selection path");
+            check(m_evAdd.IsValid() && m_evAdd.GetBool(PropertyNames::kEnabled),
+                  "statusbar: bind button enabled");
         }
         if (!ctxId.empty()) {
             selectItem(ctxId);
@@ -12005,9 +12237,48 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                 check(propTreeLabelWidth(600.0f) == 190.0f,
                       "designer: property tree label width caps");
                 check(propTreeLabelWidth(600.0f, 220.0f) == 220.0f &&
-                          propTreeLabelWidth(600.0f, 500.0f) == 300.0f &&
+                          propTreeLabelWidth(600.0f, 500.0f) == 240.0f &&
                           propTreeLabelWidth(180.0f, 300.0f) == 90.0f,
                       "designer: property tree label width fits long names");
+                check(propTreeLabelWidth(600.0f, 0.0f, 340.0f) == 340.0f &&
+                          propTreeLabelWidth(400.0f, 0.0f, 380.0f) == 250.0f &&
+                          propTreeLabelWidth(600.0f, 0.0f, 999.0f) == 420.0f,
+                      "designer: property tree label width manual clamp");
+                syncPropSplitter();
+                {
+                    const float th = m_propSplit.GetFloat(PropertyNames::kThickness);
+                    const float boundary = m_propSplit.GetRect().x + th * 0.5f;
+                    check(m_propSplit.IsValid() &&
+                              m_propSplit.GetBool(PropertyNames::kVisible) &&
+                              std::fabs(boundary - (propTreeLabelStartX() +
+                                  m_propTree.GetFloat(PropertyNames::kLabelWidth))) < 1.0f,
+                          "designer: property label splitter tracks column");
+                    // CR20261127005：属性树启用换行（最多 3 行 + Tooltip 兜底）
+                    check(m_propTree.GetBool(PropertyNames::kLabelWrap) &&
+                              m_propTree.GetInt(PropertyNames::kLabelWrapMaxLines) == 3 &&
+                              std::fabs(m_propTree.GetFloat(PropertyNames::kLabelWrapPadY) - 1.0f) < 0.01f &&
+                              std::fabs(m_propTree.GetFloat(PropertyNames::kLabelWrapLineGap) - 2.0f) < 0.01f,
+                          "designer: property tree label wrap enabled");
+                    // CR20261127006：双击/方向键只改 ratio、不移动 rect → 不改列宽
+                    m_propLabelUserW = 0.0f;
+                    applyPropTreeLabelWidth();
+                    syncPropSplitter();
+                    const float baseW = m_propTree.GetFloat(PropertyNames::kLabelWidth);
+                    m_propSplit.SetFloat(PropertyNames::kRatio, 0.62f);
+                    check(std::fabs(m_propTree.GetFloat(PropertyNames::kLabelWidth) - baseW) < 0.5f,
+                          "designer: property splitter non-drag moved ignored");
+                    // 鼠标拖动：rect +40 → moved 直接读 rect，1:1 更新列宽
+                    const UIRect sr = m_propSplit.GetRect();
+                    m_propSplit.SetRect(sr.x + 40.0f, sr.y, sr.w, sr.h);
+                    m_propSplit.SetFloat(PropertyNames::kRatio, 0.58f);   // 触发 moved
+                    const float expectW = propTreeLabelWidth(
+                        m_propDynamic.GetRect().w, m_propTreeLabelNeed, baseW + 40.0f);
+                    check(std::fabs(m_propTree.GetFloat(PropertyNames::kLabelWidth) - expectW) < 0.5f,
+                          "designer: property label splitter drag follows 1:1");
+                    m_propLabelUserW = 0.0f;   // 还原自动宽度，避免影响后续用例
+                    applyPropTreeLabelWidth();
+                    syncPropSplitter();
+                }
                 // 折叠/展开 → 惰性行集：收起不建组内行，展开延迟重建
                 check(rowGen("nud:radius"), "designer: tree expanded group rows built");
                 const int treeSeqBefore = m_propTreeIdSeq;
@@ -14888,6 +15159,165 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             check(false, "slot-prop: tree host available");
         }
     }
+    // CR20261130001：ColorPicker 颜色读回（设计器绑定端到端）
+    {
+        Control cp = m_ui ? m_ui->CreateColorPicker(2000, 2000, 80, 30, "#11223344") : Control();
+        check(cp.IsValid(), "colorpicker-readback: created");
+        if (cp.IsValid()) {
+            cp.SetString(PropertyNames::kColor, "#112233");
+            check(cp.GetString(PropertyNames::kColor) == "#112233FF",
+                  "colorpicker-readback: 6-digit normalized to FF");
+            cp.SetString(PropertyNames::kColor, "#11223380");
+            check(cp.GetString(PropertyNames::kColor) == "#11223380",
+                  "colorpicker-readback: alpha kept");
+            cp.SetString(PropertyNames::kColor, "#XYZ");
+            check(cp.GetString(PropertyNames::kColor) == "#11223380",
+                  "colorpicker-readback: invalid keeps color");
+            cp.SetBool(PropertyNames::kVisible, 0);
+        }
+    }
+
+    // CR20261129003：属性面板「提示文本」行（schema 通用键 → 单行编辑 → 引擎/模型/保存）
+    {
+        NewProject();
+        placeControl("tBtn", 60, 60, false);
+        check(m_items.size() == 1, "tooltip-row: fixture placed");
+        if (!m_items.empty()) {
+            const std::string id = m_items.back().model->props.id;
+            m_collapsedGroups.clear();   // 自测前序段落可能折叠了“常规”组
+            selectItem(id);
+            m_rowsBuiltSig.clear();
+            rebuildDynamicRows();
+            check(m_rowPoolUsed.count("txt:tooltip") != 0, "tooltip-row: property row built");
+            PlacedControl* pcTip = placedById(id);
+            check(pcTip && pcTip->ctl.IsValid(), "tooltip-row: control valid");
+            if (pcTip && pcTip->ctl.IsValid()) {
+                check(pcTip->ctl.GetId() == id,
+                      "control-id: readback");
+                writeStringPropTo(id, PropertyNames::kTooltip, "TIP-PROBE");
+                check(pcTip->ctl.GetString(PropertyNames::kTooltip) == "TIP-PROBE",
+                      "tooltip-row: engine property set");
+                const ControlModel* mmTip = findModel(id);
+                check(mmTip && mmTip->props.extended.value("tooltip", std::string()) == "TIP-PROBE",
+                      "tooltip-row: model persisted");
+                const nlohmann::json saved = serializeLayoutJson();
+                bool savedTip = false;
+                std::function<void(const nlohmann::json&)> scanTip = [&](const nlohmann::json& n) {
+                    if (!n.is_object()) return;
+                    if (n.contains("tooltip") && n["tooltip"].is_string() &&
+                        n["tooltip"].get<std::string>() == "TIP-PROBE") savedTip = true;
+                    for (const char* arrKey : { "children", "controls" })
+                        if (n.contains(arrKey) && n[arrKey].is_array())
+                            for (const auto& c : n[arrKey]) scanTip(c);
+                };
+                scanTip(saved);
+                check(savedTip, "tooltip-row: saved layout carries tooltip");
+                rebuildDynamicRows();
+                auto rowIt = m_rowPool.find("txt:tooltip");
+                check(rowIt != m_rowPool.end() && rowIt->second.IsValid() &&
+                          rowIt->second.GetString(PropertyNames::kTextContent) == "TIP-PROBE",
+                      "tooltip-row: editor reflects value");
+                writeStringPropTo(id, PropertyNames::kTooltip, "");
+                check(pcTip->ctl.GetString(PropertyNames::kTooltip).empty(),
+                      "tooltip-row: clear restores auto");
+            }
+        }
+    }
+    // CR20261130003：Button 宿主 / 内嵌 caption 柔光（新引擎交付）
+    {
+        NewProject();
+        placeControl("tBtn", 60, 60, false);
+        const std::string id = m_items.back().model->props.id;
+        PlacedControl* pc = placedById(id);
+        check(pc && pc->ctl.IsValid(), "caption-blur: button valid");
+        if (pc && pc->ctl.IsValid()) {
+            pc->ctl.SetFloat(PropertyNames::kTextShadowBlur, 2.0f);
+            check(pc->ctl.GetFloat(PropertyNames::kTextShadowBlur) == 2.0f,
+                  "caption-blur: host readback");
+            void* h = pc->ctl.GetPtr(PropertyNames::kCaptionLabel);
+            Control cap = h ? m_viewport->FromHandle(static_cast<UIControlHandle>(h)) : Control();
+            check(cap.IsValid() &&
+                      cap.GetFloat(PropertyNames::kTextShadowBlur) == 2.0f,
+                  "caption-blur: caption sync");
+            pc->ctl.SetFloat(PropertyNames::kTextShadowBlur, 100.0f);
+            check(pc->ctl.GetFloat(PropertyNames::kTextShadowBlur) == 64.0f &&
+                      cap.GetFloat(PropertyNames::kTextShadowBlur) == 64.0f,
+                  "caption-blur: clamp 0..64");
+        }
+    }
+
+    // CR20261129004：事件面板 Tooltip 回调（生成 handler 代码；导出宿主分派）
+    {
+        NewProject();
+        placeControl("tBtn", 60, 60, false);
+        const std::string id = m_items.back().model->props.id;
+        const std::string handler = "onSaveBtnTooltip";
+        selectItem(id);
+        refreshEventPanel();
+        check(std::find(m_evTypeItems.begin(), m_evTypeItems.end(), "onTooltip") !=
+                  m_evTypeItems.end(),
+              "tooltip-callback: event combo lists onTooltip");
+        check(addTooltipCallback(id, handler), "tooltip-callback: bind");
+        refreshEventPanel();
+        check(std::find(m_evTypeItems.begin(), m_evTypeItems.end(), "onTooltip") ==
+                  m_evTypeItems.end(),
+              "tooltip-callback: bound event hidden from combo");
+        m_evTabActive = true;
+        ensureEventList();
+        refreshEventPanel();
+        check(m_evListRows >= 1, "tooltip-callback: bound row listed");
+        check(m_tooltipCallbacks.size() == 1 && m_tooltipCallbacks[id] == handler,
+              "tooltip-callback: stored by control id");
+        check(!isHandlerNameUnique(handler), "tooltip-callback: handler namespace unique");
+        check(collectTooltipCallbacks().size() == 1,
+              "tooltip-callback: collected for export");
+
+        const std::string sig = "const char* " + handler + "(const UITooltipContext* ctx)";
+        check(buildEventsHeaderText().find(sig + ";") != std::string::npos &&
+                  buildEventsHeaderText().find("typedef struct UITooltipContext") != std::string::npos,
+              "tooltip-callback: events.h signature");
+        check(buildEventsSourceText().find(sig + " {") != std::string::npos,
+              "tooltip-callback: events.c skeleton");
+        check(buildMainCText().find("designer_tip_provider") != std::string::npos &&
+                  buildMainCText().find("text = " + handler + "(&tip)") != std::string::npos,
+              "tooltip-callback: C host dispatcher");
+        check(buildMainCppText().find("SetTooltipProvider") != std::string::npos &&
+                  buildMainCppText().find("text = " + handler + "(&tip)") != std::string::npos,
+              "tooltip-callback: C++ host dispatcher");
+
+        m_handlerBodies[handler] =
+            "    if (key && strcmp(key, \"tooltip\") == 0) return \"CALLBACK-OK\";\n"
+            "    return NULL;";
+        check(buildEventsSourceText().find("CALLBACK-OK") != std::string::npos,
+              "tooltip-callback: body exported");
+
+        const std::string path = dir + "/selftest_tooltip_callback.csd";
+        check(SaveProject(path), "tooltip-callback: save project");
+        m_tooltipCallbacks.clear();
+        check(OpenProject(path), "tooltip-callback: open project");
+        check(m_tooltipCallbacks.size() == 1 && m_tooltipCallbacks[id] == handler,
+              "tooltip-callback: metadata roundtrip");
+        check(m_handlerBodies[handler].find("CALLBACK-OK") != std::string::npos,
+              "tooltip-callback: body roundtrip");
+
+        check(removeTooltipCallback(id), "tooltip-callback: remove");
+        check(m_tooltipCallbacks.empty(), "tooltip-callback: removed");
+        check(addTooltipCallback(id, handler), "tooltip-callback: rebind");
+        check(Undo(), "tooltip-callback: undo");
+        check(m_tooltipCallbacks.empty(), "tooltip-callback: undo removes binding");
+        check(Redo(), "tooltip-callback: redo");
+        check(m_tooltipCallbacks.size() == 1 && m_tooltipCallbacks[id] == handler,
+              "tooltip-callback: redo restores binding");
+        m_handlerBodies.erase(handler);
+        ShowTooltipCodeDialog(handler);
+        check(m_codeEditor.IsOpen(), "tooltip-callback: code editor opens");
+        m_codeEditor.Close();
+
+        const std::string cdir = dir + "/selftest_tooltip_export";
+        const std::string cppDir = dir + "/selftest_tooltip_export_cpp";
+        check(ExportCode(cdir), "tooltip-callback: export C project");
+        check(ExportCodeCpp(cppDir), "tooltip-callback: export C++ project");
+    }
     std::printf("[SELFTEST-IO] pass=%d fail=%d\n", pass, fail);
     return fail == 0;
 }
@@ -14954,6 +15384,7 @@ void CanvasPane::NewProject() {
     m_theme = nlohmann::json::object();        // 新工程无全局主题
     syncToolboxComponents();
     m_handlerBodies.clear();   // F4.6：新工程无事件代码 ✗
+    m_tooltipCallbacks.clear();
     m_handlerIncludes = "#include <stdio.h>";   // F4.6：常用 printf 缺省可用 ✗
     m_benchId.clear();
     ensureBenchId();   // P0-112：新工程预置 bench id ✗
@@ -15335,6 +15766,13 @@ bool CanvasPane::renameControlId(const std::string& oldId, std::string newId) {
         anchorPar.GetString(PropertyNames::kChildTargetId) == oldId;
     // 1) 模型 id + 引用（子 parentId / tabs page-id）
     m->props.id = newId;
+    {
+        auto tit = m_tooltipCallbacks.find(oldId);
+        if (tit != m_tooltipCallbacks.end()) {
+            m_tooltipCallbacks[newId] = tit->second;
+            m_tooltipCallbacks.erase(tit);
+        }
+    }
     for (auto& it : m_items) {
         if (it.parentId == oldId) it.parentId = newId;
         auto& ex = it.model->props.extended;
@@ -15466,6 +15904,8 @@ static const nlohmann::json* menuItemAtPath(const nlohmann::json& menus, const s
 
 bool CanvasPane::isHandlerNameUnique(const std::string& name,
                                      const std::string& excludeMenuPath) const {
+    for (const auto& [cid, handler] : m_tooltipCallbacks)
+        if (handler == name) return false;
     for (const auto& it : m_items) {
         const auto& ev = it.model->props.extended.value("events", nlohmann::json::object());
         if (ev.is_object()) {
@@ -15643,6 +16083,41 @@ bool CanvasPane::removeEventBinding(const std::string& ctrlId, const std::string
     }
     commitUndo();   // F2.5：事件解绑为独立撤销步
     return true;
+}
+
+bool CanvasPane::addTooltipCallback(const std::string& ctrlId, const std::string& handler) {
+    if (ctrlId.empty() || !placedById(ctrlId)) return false;
+    if (!isValidIdentifier(handler) || !isHandlerNameUnique(handler)) return false;
+    m_tooltipCallbacks[ctrlId] = handler;
+    commitUndo();
+    return true;
+}
+
+bool CanvasPane::removeTooltipCallback(const std::string& ctrlId) {
+    auto it = m_tooltipCallbacks.find(ctrlId);
+    if (it == m_tooltipCallbacks.end()) return false;
+    m_tooltipCallbacks.erase(it);
+    commitUndo();
+    return true;
+}
+
+std::vector<std::pair<std::string, std::string>> CanvasPane::collectTooltipCallbacks() const {
+    std::vector<std::pair<std::string, std::string>> out;
+    for (const auto& [cid, handler] : m_tooltipCallbacks) {
+        if (handler.empty() || !isValidIdentifier(handler)) continue;
+        const bool exists = std::any_of(m_items.begin(), m_items.end(),
+            [&](const PlacedControl& pc) { return pc.model && pc.model->props.id == cid; });
+        if (!exists) continue;   // 控件已删除：不导出
+        out.push_back({ cid, handler });
+    }
+    return out;
+}
+
+nlohmann::json CanvasPane::tooltipCallbacksJson() const {
+    // 快照保存全部绑定（组件编辑期 m_items 是模板，不能按当前模型过滤，否则撤销会丢项目绑定）
+    nlohmann::json j = nlohmann::json::object();
+    for (const auto& [cid, handler] : m_tooltipCallbacks) j[cid] = handler;
+    return j;
 }
 
 std::vector<CanvasPane::EventBinding> CanvasPane::collectEventBindings() const {
@@ -16278,6 +16753,18 @@ void CanvasPane::SetEventPanel(Control typeCombo, Control handlerEdit, Control s
                 ? sanitizePropValue("caption", m_evHandler.GetString(PropertyNames::kTextContent))
                 : std::string();
             if (json.empty()) { setStatusHint(u8"无可用事件类型（该控件已全部绑定）"); return; }
+            if (json == "onTooltip") {
+                if (!addTooltipCallback(m_selectedId, handler)) {
+                    if (m_evErr.IsValid())
+                        m_evErr.SetString(PropertyNames::kCaption,
+                                          u8"handler 非法、已存在或控件无效");
+                    setStatusHint(u8"Tooltip 回调绑定失败");
+                    return;
+                }
+                setStatusHint(u8"已绑定 Tooltip 回调：" + handler + u8"（导出运行生效）");
+                refreshEventPanel();
+                return;
+            }
             if (!isValidIdentifier(handler)) {
                 if (m_evErr.IsValid()) m_evErr.SetString(PropertyNames::kCaption,
                                                          u8"handler 非 C 标识符（A-Za-z_ 开头）");
@@ -16414,6 +16901,11 @@ void CanvasPane::refreshEventPanel() {
             m_evTypeItems.push_back(sp.json);
         }
     }
+    if (!m_slotPropEditActive && !IsEditingComponent() &&
+        m_tooltipCallbacks.find(m->props.id) == m_tooltipCallbacks.end()) {
+        m_ui->ComboBoxAddItem(m_evType, u8"onTooltip（提示回调）", "onTooltip");
+        m_evTypeItems.push_back("onTooltip");
+    }
     if (!m_evTypeItems.empty()) {
         m_evType.SetInt(PropertyNames::kSelectedIndex, 0);
         if (m_evHandler.IsValid() && m_evHandler.GetString(PropertyNames::kTextContent).empty())
@@ -16474,6 +16966,38 @@ void CanvasPane::refreshEventPanel() {
             ++m_evListRows;
         }
     }
+    auto tit = m_tooltipCallbacks.find(m->props.id);
+    if (tit != m_tooltipCallbacks.end() && m_evList.IsValid()) {
+        const std::string cid = m->props.id;
+        const std::string hname = tit->second;
+        if (m_ui->ListViewAddRow(m_evList, "evtip_" + std::to_string(m_evListRows),
+                                 { cid, "onTooltip", hname, "" })) {
+            const float btnW = 44.0f, gap = 4.0f;
+            Control panel = m_ui->CreatePanel(0, 0, btnW * 2.0f + gap, 30);
+            if (panel.IsValid()) {
+                panel.SetBool(PropertyNames::kBorderVisible, false);
+                panel.SetBool(PropertyNames::kTransparent, true);
+                Control code = m_ui->CreateButton(u8"代码", 0, 1, btnW, 28);
+                if (code.IsValid()) {
+                    code.SetCallback(PropertyNames::kEventClick, [this, hname](const Event&) {
+                        ShowTooltipCodeDialog(hname);
+                    });
+                    panel.AddChild(code);
+                }
+                Control del = m_ui->CreateButton(u8"删除", btnW + gap, 1, btnW, 28);
+                if (del.IsValid()) {
+                    del.SetCallback(PropertyNames::kEventClick, [this, cid](const Event&) {
+                        if (removeTooltipCallback(cid)) refreshEventPanel();
+                    });
+                    panel.AddChild(del);
+                }
+                m_ui->RemoveChild(m_ui->Root(), panel);
+                m_ui->ListViewSetCellControl(m_evList, m_evListRows, 3, panel,
+                                             UI_LIST_CELL_LAYOUT_FILL);
+            }
+            ++m_evListRows;
+        }
+    }
     if (m_evHost.IsValid()) m_seenEvW = m_evHost.GetRect().w;
 }
 
@@ -16512,10 +17036,13 @@ void CanvasPane::deleteSelected() {
     // 反向（后代先删）：控件销毁（视口内）+ 模型条目移除 + 树节点移除
     for (auto rit = toRemove.rbegin(); rit != toRemove.rend(); ++rit) {
         if (PlacedControl* pc = placedById(*rit)) {
-            if (pc->ctl.IsValid()) pc->ctl.Destroy();
+            if (pc->ctl.IsValid()) {
+                pc->ctl.Destroy();
+            }
         }
         for (auto it = m_items.begin(); it != m_items.end(); ++it)
             if (it->model->props.id == *rit) { m_items.erase(it); break; }
+        m_tooltipCallbacks.erase(*rit);
         m_statePreviewById.erase(*rit);
         m_ghostFallback.erase(*rit);   // C4：随实例面板销毁（勿再 Destroy ✗）
         m_ghostSig.erase(*rit);
@@ -16984,6 +17511,10 @@ void ThemeManagerDialog::EnsureCreated() {
     m_dlg = m_ui->CreateDialog(u8"应用", u8"取消", 0, 0, 900, 800);
     if (!m_dlg.IsValid()) return;
     m_dlg.SetBool(PropertyNames::kConfirmVisible, 0);
+    // 主题管理器由 CreateDialog 打开（Popup 带 outside-click watcher）。关闭“点外关闭/ESC”，
+    // 否则取色器弹窗内的点击会被当作对话框外点击，把主题管理器关掉，颜色无法设置。
+    m_dlg.SetBool(PropertyNames::kCloseOnClickOutside, 0);
+    m_dlg.SetBool(PropertyNames::kCloseOnEsc, 0);
     m_ruleList = m_ui->CreateListView(12, 342, 876, 350);
     if (m_ruleList.IsValid()) {
         m_ruleList.SetEnum(PropertyNames::kMode, PropertyNames::kModeMulti);
@@ -16998,15 +17529,13 @@ void ThemeManagerDialog::EnsureCreated() {
             if (m_loading) return;
             const int idx = m_ruleList.GetInt(PropertyNames::kSelectedIndex);
             if (idx == m_selected) return;
-            StoreRule();
-            m_selected = idx;
+            m_selected = idx;   // 显式“更新规则”才写入；切换仅载入
             LoadRule();
         });
         m_ruleList.SetCallback(PropertyNames::kEventItemClick, [this](const Event& e) {
             const int idx = e.GetGridRow();
             if (m_loading || idx < 0 || idx == m_selected) return;
-            StoreRule();
-            m_selected = idx;
+            m_selected = idx;   // 显式“更新规则”才写入；切换仅载入
             m_loading = true;
             m_ruleList.SetInt(PropertyNames::kSelectedIndex, idx);
             m_loading = false;
@@ -17020,7 +17549,12 @@ void ThemeManagerDialog::EnsureCreated() {
         Control c = m_ui->CreateColorPicker(x, y, w, 30, def);
         if (c.IsValid()) {
             c.SetInt(PropertyNames::kFontSize, 18);
-            c.SetCallback(PropertyNames::kEventColorChanged, [this, flag](const Event&) { m_colorSet[flag] = true; });
+            // ColorPicker 的颜色没有属性读回通道（getColorProperty 不支持 kColor），
+            // 从 color-changed 载荷缓存当前值，供“更新规则”写回。
+            c.SetCallback(PropertyNames::kEventColorChanged, [this, flag](const Event& e) {
+                m_colorSet[flag] = true;
+                m_colorValue[flag] = uiColorHex(e.GetChangedColor());
+            });
             m_dlg.AddChild(c);
         }
         return c;
@@ -17035,8 +17569,7 @@ void ThemeManagerDialog::EnsureCreated() {
             if (idx < 0 || idx >= static_cast<int>(m_scopeKeys.size())) return;
             const std::string next = m_scopeKeys[idx];
             if (next == m_variant) return;
-            StoreRule();
-            m_variant = next;
+            m_variant = next;   // 未点“更新规则”的表单修改不写入
             RefreshRules();
         });
     }
@@ -17059,7 +17592,6 @@ void ThemeManagerDialog::EnsureCreated() {
             }
             if (!m_draft.contains("variants") || !m_draft["variants"].is_object())
                 m_draft["variants"] = nlohmann::json::object();
-            StoreRule();
             if (m_draft["variants"].contains(name)) {
                 if (m_status.IsValid()) m_status.SetString(PropertyNames::kCaption, u8"变体已存在");
                 return;
@@ -17080,7 +17612,6 @@ void ThemeManagerDialog::EnsureCreated() {
                 if (m_status.IsValid()) m_status.SetString(PropertyNames::kCaption, u8"不能删除基主题");
                 return;
             }
-            StoreRule();
             if (m_variant.rfind("v:", 0) == 0) {
                 if (m_draft.contains("variants") && m_draft["variants"].is_object())
                     m_draft["variants"].erase(m_variant.substr(2));
@@ -17140,7 +17671,12 @@ void ThemeManagerDialog::EnsureCreated() {
     MakeLabel(u8"边框色", 12, 156, 80);
     m_border = colorInput(100, 156, 300, "#00000000", 2);
     MakeLabel(u8"文字阴影", 430, 156, 80);
-    m_textShadow = colorInput(510, 156, 378, "#00000000", 3);
+    m_textShadow = colorInput(510, 156, 180, "#00000000", 3);
+    m_shadowOn = m_ui->CreateCheckBox(u8"启用", 700, 156, 130, 30);
+    if (m_shadowOn.IsValid()) {
+        m_shadowOn.SetInt(PropertyNames::kFontSize, 18);
+        m_dlg.AddChild(m_shadowOn);
+    }
     MakeLabel(u8"字体", 12, 192, 80);
     m_font = m_ui->CreateComboBox(100, 192, 300, 30);
     if (m_font.IsValid()) {
@@ -17174,8 +17710,21 @@ void ThemeManagerDialog::EnsureCreated() {
             addInput(*c);
         }
     }
-    MakeLabel(u8"box-shadow", 12, 264, 100);
-    m_boxShadow = MakeCombo(120, 264, 768, {
+    MakeLabel(u8"阴影偏移 X", 12, 264, 100);
+    m_shadowX = m_ui->CreateNumericUpDown(118, 264, 80, 30);
+    MakeLabel(u8"Y", 205, 264, 20);
+    m_shadowY = m_ui->CreateNumericUpDown(228, 264, 80, 30);
+    MakeLabel(u8"柔光", 315, 264, 40);
+    m_shadowBlur = m_ui->CreateNumericUpDown(358, 264, 80, 30);
+    for (Control* c : { &m_shadowX, &m_shadowY, &m_shadowBlur }) {
+        if (c->IsValid()) {
+            c->SetFloat(PropertyNames::kRangeMin, -64.0f);
+            c->SetFloat(PropertyNames::kRangeMax, 64.0f);
+            addInput(*c);
+        }
+    }
+    MakeLabel(u8"box-shadow", 445, 264, 110);
+    m_boxShadow = MakeCombo(560, 264, 328, {
         { u8"{\"color\":\"#00000033\",\"offset-x\":0,\"offset-y\":4,\"blur\":12,\"spread\":0}",
           u8"{\"color\":\"#00000033\",\"offset-x\":0,\"offset-y\":4,\"blur\":12,\"spread\":0}" },
         { u8"{\"color\":\"#00000066\",\"offset-x\":0,\"offset-y\":6,\"blur\":16,\"spread\":0}",
@@ -17185,12 +17734,12 @@ void ThemeManagerDialog::EnsureCreated() {
     });
     m_add = m_ui->CreateButton(u8"新增规则", 12, 300, 100, 30);
     m_del = m_ui->CreateButton(u8"删除规则", 122, 300, 100, 30);
-    m_assign = m_ui->CreateButton(u8"类应用到选中", 232, 300, 130, 30);
-    m_varsBtn = m_ui->CreateButton(u8"变量…", 372, 300, 90, 30);
+    m_updateRule = m_ui->CreateButton(u8"更新规则", 232, 300, 100, 30);
+    m_assign = m_ui->CreateButton(u8"类应用到选中", 342, 300, 130, 30);
+    m_varsBtn = m_ui->CreateButton(u8"变量…", 482, 300, 90, 30);
     if (m_add.IsValid()) {
         m_dlg.AddChild(m_add);
         m_add.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
-            StoreRule();
             if (!StoreCondition()) return;
             std::string err;
             std::string selector = m_selector.IsValid()
@@ -17204,6 +17753,7 @@ void ThemeManagerDialog::EnsureCreated() {
             if (!styles.is_array()) styles = nlohmann::json::array();
             styles.push_back({ { "selector", selector }, { "declarations", nlohmann::json::object() } });
             m_selected = static_cast<int>(styles.size()) - 1;
+            if (!StoreRule()) return;   // 新增即按当前表单写入（显式动作）
             RefreshRules();
             SelectRule(m_selected);
         });
@@ -17217,6 +17767,15 @@ void ThemeManagerDialog::EnsureCreated() {
             m_selected = std::min(m_selected, static_cast<int>(styles.size()) - 1);
             RefreshRules();
             if (m_selected >= 0) SelectRule(m_selected);
+        });
+    }
+    if (m_updateRule.IsValid()) {
+        m_dlg.AddChild(m_updateRule);
+        m_updateRule.SetInt(PropertyNames::kFontSize, 18);
+        m_updateRule.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
+            if (!StoreRule()) return;   // 校验失败：保留表单并显示错误
+            RefreshRules();             // 刷新声明数（LoadRule 回填已存值）
+            if (m_status.IsValid()) m_status.SetString(PropertyNames::kCaption, u8"规则已更新");
         });
     }
     if (m_assign.IsValid()) {
@@ -17261,7 +17820,6 @@ void ThemeManagerDialog::EnsureCreated() {
     if (m_scopeAddMedia.IsValid()) {
         m_dlg.AddChild(m_scopeAddMedia);
         m_scopeAddMedia.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
-            StoreRule();
             auto& media = m_draft["media"];
             if (!media.is_array()) media = nlohmann::json::array();
             int n = static_cast<int>(media.size()) + 1;
@@ -17288,7 +17846,6 @@ void ThemeManagerDialog::EnsureCreated() {
     if (m_scopeAddContainer.IsValid()) {
         m_dlg.AddChild(m_scopeAddContainer);
         m_scopeAddContainer.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
-            StoreRule();
             auto& cq = m_draft["containerQueries"];
             if (!cq.is_array()) cq = nlohmann::json::array();
             int n = static_cast<int>(cq.size()) + 1;
@@ -17317,21 +17874,8 @@ void ThemeManagerDialog::EnsureCreated() {
         m_dlg.AddChild(m_apply);
         m_apply.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
             std::string err;
-            if (m_selected >= 0) {
-                const std::string selector = m_selector.IsValid()
-                    ? themeTrim(m_selector.GetString(PropertyNames::kTextContent)) : std::string();
-                if (!themeSelector(selector, true, err)) {
-                    if (m_status.IsValid()) m_status.SetString(PropertyNames::kCaption, u8"选择器：" + err);
-                    return;
-                }
-                if (m_boxShadow.IsValid() &&
-                    !themeBoxShadowText(m_boxShadow.GetString(PropertyNames::kTextContent), err)) {
-                    if (m_status.IsValid()) m_status.SetString(PropertyNames::kCaption, err);
-                    return;
-                }
-            }
             if (!StoreCondition()) return;
-            StoreRule();
+            // 不隐式写入表单：未点“更新规则”的修改不进入主题（防误改）
             if (m_onApply && m_onApply(m_draft, err)) {
                 Close();
             } else if (m_status.IsValid()) {
@@ -17515,7 +18059,6 @@ void ThemeManagerDialog::RefreshRules() {
                              { r.value("selector", ""), std::to_string(decls) });
         ++m_ruleRows;
     }
-    if (m_selected < 0 && n > 0) m_selected = 0;
     if (m_selected >= n) m_selected = n - 1;
     m_loading = true;
     m_ruleList.SetInt(PropertyNames::kSelectedIndex, m_selected);
@@ -17533,33 +18076,59 @@ void ThemeManagerDialog::SelectRule(int index) {
     LoadRule();
 }
 
-void ThemeManagerDialog::StoreRule() {
-    if (!StoreCondition()) return;
+bool ThemeManagerDialog::EnsureRuleTarget() {
+    if (m_selected >= 0) return true;
+    if (!m_ui) return false;
+    std::string selector = m_selector.IsValid()
+        ? themeTrim(m_selector.GetString(PropertyNames::kTextContent)) : std::string();
+    if (selector.empty()) return false;
+    std::string err;
+    if (!themeSelector(selector, true, err)) {
+        if (m_status.IsValid()) m_status.SetString(PropertyNames::kCaption, u8"选择器：" + err);
+        return false;
+    }
     nlohmann::json* sc = scope();
-    if (!m_ui || m_selected < 0 || !sc->contains("styles") ||
+    if (!sc) return false;
+    auto& styles = (*sc)["styles"];
+    if (!styles.is_array()) styles = nlohmann::json::array();
+    styles.push_back({ { "selector", selector }, { "declarations", nlohmann::json::object() } });
+    m_selected = static_cast<int>(styles.size()) - 1;   // 不重载表单：保留当前颜色/字段
+    return true;
+}
+
+bool ThemeManagerDialog::StoreRule() {
+    if (!m_ui) return false;
+    if (!StoreCondition()) return false;
+    if (!EnsureRuleTarget()) return false;
+    nlohmann::json* sc = scope();
+    if (m_selected < 0 || !sc || !sc->contains("styles") ||
         !(*sc)["styles"].is_array() || m_selected >= static_cast<int>((*sc)["styles"].size()))
-        return;
+        return false;
     std::string err;
     const std::string selector = m_selector.IsValid()
         ? themeTrim(m_selector.GetString(PropertyNames::kTextContent)) : std::string();
     if (!themeSelector(selector, true, err)) {
         if (m_status.IsValid()) m_status.SetString(PropertyNames::kCaption, u8"选择器：" + err);
-        return;
+        return false;
     }
     if (m_boxShadow.IsValid() &&
         !themeBoxShadowText(m_boxShadow.GetString(PropertyNames::kTextContent), err)) {
         if (m_status.IsValid()) m_status.SetString(PropertyNames::kCaption, err);
-        return;
+        return false;
     }
     auto& rule = (*sc)["styles"][m_selected];
     if (!selector.empty()) rule["selector"] = selector;
     if (!rule.contains("declarations") || !rule["declarations"].is_object())
         rule["declarations"] = nlohmann::json::object();
     auto& d = rule["declarations"];
+
     auto putColor = [&](const char* key, Control& ctl, int flag) {
-        if (!ctl.IsValid() || !m_colorSet[flag]) { d.erase(key); return; }
-        const std::string v = ctl.GetString(PropertyNames::kColor);
-        if (v.empty()) d.erase(key); else d[key] = v;
+        // CR20261130001 后 ColorPicker 支持 color 读回（#RRGGBBAA）；缓存仅作旧引擎兜底
+        std::string v = ctl.IsValid() ? ctl.GetString(PropertyNames::kColor) : std::string();
+        if (v.empty()) v = m_colorValue[flag];
+        const bool enabled = m_colorSet[flag] || (!v.empty() && v != m_loadedColorHex[flag]);
+        if (!enabled || v.empty()) d.erase(key); else d[key] = v;
+        m_loadedColorHex[flag] = v;
     };
     putColor("background", m_bg, 0);
     putColor("text-color", m_text, 1);
@@ -17579,16 +18148,49 @@ void ThemeManagerDialog::StoreRule() {
         if (v > 0.0f) d["border-radius"] = v; else d.erase("border-radius");
     }
     {
-        const float t = m_padT.IsValid() ? m_padT.GetFloat(PropertyNames::kValue) : 0.0f;
-        const float r = m_padR.IsValid() ? m_padR.GetFloat(PropertyNames::kValue) : 0.0f;
-        const float b = m_padB.IsValid() ? m_padB.GetFloat(PropertyNames::kValue) : 0.0f;
-        const float l = m_padL.IsValid() ? m_padL.GetFloat(PropertyNames::kValue) : 0.0f;
+        // 数字框：优先读当前输入文本（避免未按 Enter 的输入在“更新规则”时丢失），否则读已提交值
+        auto padValue = [](Control& c) -> float {
+            if (!c.IsValid()) return 0.0f;
+            const std::string text = c.GetString(PropertyNames::kTextContent);
+            if (!text.empty()) {
+                char* end = nullptr;
+                const float f = std::strtof(text.c_str(), &end);
+                if (end != text.c_str()) return f;
+            }
+            return c.GetFloat(PropertyNames::kValue);
+        };
+        const float t = padValue(m_padT);
+        const float r = padValue(m_padR);
+        const float b = padValue(m_padB);
+        const float l = padValue(m_padL);
+        const float shx = padValue(m_shadowX);
+        const float shy = padValue(m_shadowY);
+        const float shb = padValue(m_shadowBlur);
+        if (m_shadowOn.IsValid() && m_shadowOn.GetBool(PropertyNames::kChecked))
+            d["shadow"] = true;
+        else
+            d.erase("shadow");
+        if (shx == 0.0f && shy == 0.0f && shb == 0.0f) {
+            d.erase("shadow-offset-x");
+            d.erase("shadow-offset-y");
+            d.erase("text-shadow-blur");
+        } else {
+            d["shadow-offset-x"] = shx;
+            d["shadow-offset-y"] = shy;
+            d["text-shadow-blur"] = shb;
+        }
+        // 保留规则原有的键名：主题支持 padding / content-padding 两种写法（引擎同义）
+        const bool usePaddingKey = !d.contains("content-padding") && d.contains("padding");
+        const char* key = usePaddingKey ? "padding" : "content-padding";
+        const char* other = usePaddingKey ? "content-padding" : "padding";
         if (t == 0.0f && r == 0.0f && b == 0.0f && l == 0.0f) {
-            d.erase("content-padding");
+            d.erase(key);
+            d.erase(other);
         } else {
             char buf[96];
             std::snprintf(buf, sizeof(buf), "%.0f %.0f %.0f %.0f", t, r, b, l);
-            d["content-padding"] = buf;
+            d[key] = buf;
+            d.erase(other);
         }
     }
     if (m_boxShadow.IsValid()) {
@@ -17598,9 +18200,13 @@ void ThemeManagerDialog::StoreRule() {
         } else {
             nlohmann::json b = nlohmann::json::parse(v, nullptr, false);
             if (b.is_object()) d["box-shadow"] = b;
-            else if (m_status.IsValid()) m_status.SetString(PropertyNames::kCaption, u8"box-shadow 需要 JSON 对象");
+            else {
+                if (m_status.IsValid()) m_status.SetString(PropertyNames::kCaption, u8"box-shadow 需要 JSON 对象");
+                return false;
+            }
         }
     }
+    return true;
 }
 
 void ThemeManagerDialog::LoadRule() {
@@ -17617,11 +18223,14 @@ void ThemeManagerDialog::LoadRule() {
         if (m_padR.IsValid()) m_padR.SetFloat(PropertyNames::kValue, 0.0f);
         if (m_padB.IsValid()) m_padB.SetFloat(PropertyNames::kValue, 0.0f);
         if (m_padL.IsValid()) m_padL.SetFloat(PropertyNames::kValue, 0.0f);
-        for (int i = 0; i < 4; ++i) m_colorSet[i] = false;
+        for (int i = 0; i < 4; ++i) { m_colorSet[i] = false; m_colorValue[i].clear(); m_loadedColorHex[i].clear(); }
         if (m_bg.IsValid()) m_bg.SetString(PropertyNames::kColor, "#00000000");
         if (m_text.IsValid()) m_text.SetString(PropertyNames::kColor, "#FFFFFFFF");
         if (m_border.IsValid()) m_border.SetString(PropertyNames::kColor, "#00000000");
         if (m_textShadow.IsValid()) m_textShadow.SetString(PropertyNames::kColor, "#00000000");
+        if (m_shadowX.IsValid()) m_shadowX.SetFloat(PropertyNames::kValue, 0.0f);
+        if (m_shadowY.IsValid()) m_shadowY.SetFloat(PropertyNames::kValue, 0.0f);
+        if (m_shadowBlur.IsValid()) m_shadowBlur.SetFloat(PropertyNames::kValue, 0.0f);
         if (m_font.IsValid()) m_font.SetInt(PropertyNames::kSelectedIndex, -1);
         if (m_fontSize.IsValid()) m_fontSize.SetFloat(PropertyNames::kValue, 0.0f);
         if (m_radius.IsValid()) m_radius.SetFloat(PropertyNames::kValue, 0.0f);
@@ -17637,15 +18246,39 @@ void ThemeManagerDialog::LoadRule() {
         if (it->is_string()) return it->get<std::string>();
         return it->dump();
     };
+    auto getFloat = [&](const char* key, float def) -> float {
+        auto it = d.find(key);
+        if (it == d.end()) return def;
+        if (it->is_number()) return it->get<float>();
+        if (it->is_string()) return std::strtof(it->get<std::string>().c_str(), nullptr);
+        return def;
+    };
     auto setColor = [&](Control& c, const char* key, int flag, const char* fallback) {
         const std::string v = getStr(key);
         m_colorSet[flag] = !v.empty();
-        if (c.IsValid()) c.SetString(PropertyNames::kColor, v.empty() ? fallback : v);
+        const std::string text = v.empty() ? fallback : v;
+        if (c.IsValid()) c.SetString(PropertyNames::kColor, text);
+        const std::string norm = uiColorHex(hexToColor(text));
+        m_colorValue[flag] = norm;
+        m_loadedColorHex[flag] = norm;
     };
     setColor(m_bg, "background", 0, "#00000000");
     setColor(m_text, "text-color", 1, "#FFFFFFFF");
     setColor(m_border, "border-color", 2, "#00000000");
     setColor(m_textShadow, "text-shadow", 3, "#00000000");
+    if (m_shadowOn.IsValid()) {
+        auto itSh = d.find("shadow");
+        bool on = false;
+        if (itSh != d.end()) {
+            if (itSh->is_boolean()) on = itSh->get<bool>();
+            else if (itSh->is_number()) on = itSh->get<float>() != 0.0f;
+            else if (itSh->is_string()) on = (itSh->get<std::string>() == "1" || itSh->get<std::string>() == "true");
+        }
+        m_shadowOn.SetBool(PropertyNames::kChecked, on);
+    }
+    if (m_shadowX.IsValid()) m_shadowX.SetFloat(PropertyNames::kValue, getFloat("shadow-offset-x", 0.0f));
+    if (m_shadowY.IsValid()) m_shadowY.SetFloat(PropertyNames::kValue, getFloat("shadow-offset-y", 0.0f));
+    if (m_shadowBlur.IsValid()) m_shadowBlur.SetFloat(PropertyNames::kValue, getFloat("text-shadow-blur", 0.0f));
     if (m_font.IsValid()) {
         const std::string f = getStr("font-family");
         int fi = -1;
@@ -17658,7 +18291,8 @@ void ThemeManagerDialog::LoadRule() {
     if (m_radius.IsValid()) m_radius.SetFloat(PropertyNames::kValue,
         std::strtof(getStr("border-radius").c_str(), nullptr));
     {
-        const std::string cp = getStr("content-padding");
+        std::string cp = getStr("content-padding");
+        if (cp.empty()) cp = getStr("padding");   // padding 为等价别名（引擎两键同义）
         float vals[4] = { 0, 0, 0, 0 };
         int n = 0;
         const char* p = cp.c_str();
@@ -17995,6 +18629,10 @@ static void stripGhostJson(nlohmann::json& j) {
     } else if (j.is_array()) {
         for (auto& v : j) stripGhostJson(v);
     }
+}
+
+std::string CanvasPane::ProjectThemeText() const {
+    return m_theme.is_object() ? m_theme.dump() : std::string("{}");
 }
 
 bool CanvasPane::ApplyThemeFile(const std::string& path) {
@@ -18543,6 +19181,10 @@ void CanvasPane::syncSlotGhosts(ControlModel& m) {
                 ghost.Destroy();
                 continue;
             }
+            // CR20261126002：CABI 挂槽默认 legacy；画布 ghost 按声明式语义抑制页签切换
+            if (!m_viewport->TabSetTabLeadingInteractive(host, ti, true))
+                std::printf("[Slots] tab leading-interactive set failed: %s[%d]\\n",
+                            hostId.c_str(), ti);
             remember(SlotGhostKind::HostOwned, ghost, Control(), std::string(), t);
         } else if (t.kind == "status") {
             const std::string itemId = target->value("id", "");
@@ -18551,6 +19193,10 @@ void CanvasPane::syncSlotGhosts(ControlModel& m) {
                 ghost.Destroy();
                 continue;
             }
+            // CR20261126002：CABI 挂槽默认 legacy；画布 ghost 按声明式语义抑制段点击
+            if (!m_viewport->StatusBarSetItemLeadingInteractive(host, itemId, true))
+                std::printf("[Slots] status leading-interactive set failed: %s/%s\\n",
+                            hostId.c_str(), itemId.c_str());
             remember(SlotGhostKind::HostOwned, ghost, Control(), std::string(), t);
         } else {
             // menu-bar 由 syncMenus 挂载；context-menu 等引擎 C ABI 缺失 → 预览查看
@@ -19602,6 +20248,30 @@ bool CanvasPane::applyRawJsonText(const std::string& text, const std::string& ta
 }
 
 // F4.6：事件生成代码编辑——函数体 + 头文件包含（随工程保存/导出/撤销 ✓）
+void CanvasPane::ShowTooltipCodeDialog(const std::string& handler) {
+    if (!m_ui || m_previewMode || handler.empty()) return;
+    const std::string includes =
+        m_handlerIncludes.empty() ? std::string("#include <stdio.h>") : m_handlerIncludes;
+    std::string body;
+    auto it = m_handlerBodies.find(handler);
+    if (it != m_handlerBodies.end() && !it->second.empty()) {
+        body = it->second;
+    } else {
+        body =
+            "    // ctx: control / key / defaultText\n"
+            "    // 返回 NULL=默认；\"\"=隐藏；其它=替换\n"
+            "    (void)ctx;\n"
+            "    return NULL;\n";
+    }
+    m_codeEditor.Open(m_ui, /*showTop=*/true, includes, body,
+                      [this, handler](const std::string& top, const std::string& b) {
+                          applyHandlerCodeText(handler, top, b);
+                          return true;
+                      },
+                      "const char* " + handler + "(const UITooltipContext* ctx)");
+    setStatusHint(u8"编辑 Tooltip 回调代码：" + handler);
+}
+
 void CanvasPane::ShowHandlerCodeDialog(const std::string& handler) {
     if (!m_ui || m_previewMode || handler.empty()) return;
     const std::string includes =
@@ -19633,7 +20303,7 @@ void CanvasPane::applyHandlerCodeText(const std::string& handler, const std::str
     if (body.empty()) m_handlerBodies.erase(handler);
     else m_handlerBodies[handler] = body;
     commitUndo();
-    setStatusHint(u8"已保存事件代码：" + handler);
+    setStatusHint(u8"已保存代码：" + handler);
 }
 
 // ── 组件系统（C1）：选中子树 → 模板定义 + 原位实例化 ─────────────────────
