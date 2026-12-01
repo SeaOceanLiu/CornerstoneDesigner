@@ -65,7 +65,7 @@ build_scripts\make_release.bat
 
 Release 使用 MSVC 动态运行库；目标机器需要 **Microsoft Visual C++ 2015–2022 x64 运行库**。建议随包提供微软官方 `VC_redist.x64.exe`，不要只复制单个运行库 DLL。
 
-Release 版 Designer/Launcher 使用 Windows GUI 子系统，不打开新的 Console 窗口；Designer 日志追加到 exe 同目录 `designer.log`，Launcher 日志写入 `launcher.log`。Debug 版仍保留 Console 便于开发。
+Release 版 Designer/Launcher 使用 Windows GUI 子系统，不打开新的 Console 窗口；Designer 日志追加到 exe 同目录 `designer.log`，Launcher 日志写入 `launcher.log`。Debug 版仍保留 Console 便于开发；Designer 在 ready 前脱离 Console 并将后续日志写入 `designer.log`，Launcher 在 ready 后立即退出（不驻留），shell 提示符落在启动日志之后。日志大小上限：`designer.log` 16 MiB、`launcher.log` 2 MiB；达到上限时删除旧 `.1`、当前日志转为 `.1`，继续写入新文件（Designer 运行期每秒检查并热轮转，Launcher 每次写入前检查）。Debug 下如需在 Console 实时查看运行期日志，可运行 `CornerstoneLauncher.exe --console-live`；该模式 Launcher 会等待 Designer 退出（驻留），提示符仍落在全部日志之后；默认不驻留。
 
 ## 提交前验证（按顺序）
 

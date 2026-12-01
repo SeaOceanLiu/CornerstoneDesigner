@@ -78,7 +78,7 @@ cd build\sdl3\Debug
 CornerstoneLauncher.exe
 ```
 
-或直接运行 `CornerstoneDesigner.exe`（跳过启动界面）。
+或直接运行 `CornerstoneDesigner.exe`（跳过启动界面）。`CornerstoneLauncher.exe --help` 查看 Launcher 选项；Debug 下需要实时 Console 日志时可用 `--console-live`（Launcher 会驻留到 Designer 退出）。
 
 ### 发布包
 
@@ -88,7 +88,7 @@ build_scripts\make_release.bat
 
 脚本会先构建 Release，然后把运行文件、`assets/`、`themes/`、`schema/`、`sdk/`、用户手册、README 和 LICENSE 归档到项目根目录的 `release/`。`release/` 已加入 `.gitignore`，不会进入版本库。
 
-发布包不包含 `designer_settings.json`、运行日志或 `Temp/` 测试产物。Release 版 Designer/Launcher 使用 Windows GUI 子系统，不打开新的 Console 窗口；Designer 日志写入 exe 同目录 `designer.log`，Launcher 写入 `launcher.log`。发布前请在干净的 Windows 环境验证启动、预览和导出流程。
+发布包不包含 `designer_settings.json`、运行日志或 `Temp/` 测试产物。Release 版 Designer/Launcher 使用 Windows GUI 子系统，不打开新的 Console 窗口；Designer 日志写入 exe 同目录 `designer.log`，Launcher 写入 `launcher.log`。日志单文件上限：`designer.log` 16 MiB、`launcher.log` 2 MiB；超过时保留一份 `.1` 备份并继续写新文件。发布前请在干净的 Windows 环境验证启动、预览和导出流程。
 
 发布包同时包含：
 

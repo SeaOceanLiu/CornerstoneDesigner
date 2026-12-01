@@ -119,6 +119,7 @@ StyleCopReport.xml
 *.tmp_proj
 *_wpftmp.csproj
 *.log
+*.log.1
 *.tlog
 *.vspscc
 *.vssscc

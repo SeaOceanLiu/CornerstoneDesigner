@@ -30,10 +30,13 @@ public:
     void setOpenPathArg(const std::string& p) { m_openPathArg = p; }   // 命令行路径参数（启动即打开；长路径不经对话框）
     void setStartupOptions(bool hidden, bool progressStdio) { m_startupHidden = hidden; m_startupProgressStdio = progressStdio; }
     void setStartupProgressFile(const std::string& path) { m_startupProgressFile = path; }
+    void setDetachConsoleAfterReady(bool detach) { m_detachConsoleAfterReady = detach; }
+    void enableLogFile(const char* header);   // 重定向 stdout/stderr 到 designer.log（带大小上限）
     void shutdown();
 
 private:
     void emitStartupProgress(const char* phase, int progress) const;
+    void detachConsoleToLog();           // ready 前脱离 Console，后续日志写 designer.log（Launcher 不驻留）
     void presentCleanFrame();   // P0-104：菜单关闭/模态前后呈现干净帧
     void registerActions();
     bool loadSkeleton();
@@ -133,6 +136,8 @@ private:
     bool m_startupHidden = false;           // Launcher 启动：主窗口 ready 前隐藏
     bool m_startupProgressStdio = false;   // Launcher 启动：stdout 阶段进度
     std::string m_startupProgressFile;      // Launcher 启动：文件阶段进度
+    bool m_detachConsoleAfterReady = false; // Launcher 启动：ready 前切日志到 designer.log
+    std::string m_logFilePath;              // 文件日志路径（空=未重定向，不检查上限）
     bool m_startupReadyPending = false;    // ready 延迟到首帧 Present 后发送
     bool m_startupBringFrontPending = false; // ready 后延迟把主窗口带到前台
     int m_pendingRecentOpen = -1;            // 最近文件：延迟打开索引

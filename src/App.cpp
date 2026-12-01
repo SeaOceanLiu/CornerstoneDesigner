@@ -7,6 +7,7 @@
 
 #include "Designer/CanvasPane.h"
 #include "Designer/ControlModel.h"
+#include "Designer/LogFile.h"
 
 #include "UICornerstone.h"
 #include "Control.h"
@@ -330,6 +331,26 @@ void App::emitStartupProgress(const char* phase, int progress) const {
     }
 }
 
+void App::enableLogFile(const char* header) {
+#ifdef _WIN32
+    const std::string path = exeRelative("designer.log");
+    if (LogFile::openAppend(path, header, LogFile::kDesignerMaxBytes)) {
+        m_logFilePath = path;
+    }
+#else
+    (void)header;
+#endif
+}
+
+// Launcher 启动：ready 前把 Console 输出切到 designer.log 并脱离 Console。
+// Launcher 随后可立即退出，不驻留；Designer 运行期日志也不再影响 shell 提示符。
+void App::detachConsoleToLog() {
+#ifdef _WIN32
+    enableLogFile("CornerstoneDesigner console detached");
+    FreeConsole();
+#endif
+}
+
 bool App::init() {
     m_ui = UICornerstone::UICornerstone::Create(
         UICornerstone::UICornerstone::Config{}
@@ -450,6 +471,7 @@ bool App::init() {
         }
         m_startupBringFrontPending = true;
     }
+    if (m_detachConsoleAfterReady) detachConsoleToLog();
     emitStartupProgress("ready", 100);
     return true;
 }
@@ -1627,6 +1649,7 @@ int App::run(int autoSeconds) {
 
     using Clock = std::chrono::steady_clock;
     auto last = Clock::now();
+    auto lastLogRotateCheck = Clock::now();
     int frame = 0;
 
     while (!m_ui->IsQuitRequested() && !m_exitRequested) {
@@ -1861,6 +1884,11 @@ int App::run(int autoSeconds) {
         auto now = Clock::now();
         double delta = std::chrono::duration<double>(now - last).count();
         last = now;
+        if (!m_logFilePath.empty() &&
+            now - lastLogRotateCheck >= std::chrono::seconds(1)) {
+            lastLogRotateCheck = now;
+            LogFile::rotateOpenLog(m_logFilePath, LogFile::kDesignerMaxBytes);
+        }
 
         if (autoMode && Clock::now() >= deadline) {
             std::printf("[AUTO] done, %d frames\n", frame);

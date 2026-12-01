@@ -1,5 +1,7 @@
 ﻿# CornerstoneDesigner 启动 Launcher 设计
 
+> 修订记录：v1.4（2026-12-01）—— 新增 `--help`/`-h`/`/?`（有 Console 打印，无 Console 用 MessageBox）与 `--console-live` 可选实时 Console 日志；`designer.log`/`launcher.log` 16/2 MiB 热轮转；默认仍 detach 不驻留。
+> 修订记录：v1.3（2026-12-01）—— Debug Launcher 改为 Console 子系统；Designer 在 ready 前将 Console 输出切到 `designer.log` 并脱离 Console，Launcher 在 ready 后立即退出（不驻留）；shell 提示符落在启动日志之后。Release 保持 GUI 子系统。
 > 修订记录：v1.2（2026-11-11）—— as-built 明确：Launcher 自身窗口在显示期间保持置顶，Designer 收到 ready 后 frame 30 调 `SetWindowAlwaysOnTop(false)` + `SetWindowForeground`；Launcher 已处理 Console attach/继承句柄，Designer 日志可在 Launcher 退出后延续。
 > 修订记录：v1.1（2026-11-09）—— Designer ready 后只 `SetWindowForeground`，不再 `SetWindowAlwaysOnTop(true)`，避免设计器永久置顶。
 > 修订记录：v1.0（2026-11-09）—— 引擎已补 `UIWindowFlags::Utility`；Launcher 改用命名枚举；EXSTYLE 实测 `WS_EX_TOOLWINDOW=True`、`WS_EX_APPWINDOW=False`。
@@ -22,7 +24,7 @@
 - 首帧尽快可见（目标 < 1s），显示品牌与加载状态；
 - 主程序加载期间 Launcher 独立刷新动画；
 - 按阶段显示进度，长阶段用“加载中”动画，不伪造细粒度百分比；
-- 主程序 ready 后再显示主窗口，Launcher 退出；
+- 主程序 ready 后再显示主窗口，Launcher 界面退出；Debug 启动时 Designer 在 ready 前脱离 Console（后续日志写入 `designer.log`），Launcher 不驻留；
 - Launcher 与主程序均为独立进程，各自使用一个 UICornerstone 实例，不共享进程级全局状态。
 
 ### 1.2 非目标
@@ -57,7 +59,7 @@ flowchart LR
     L[CornerstoneLauncher.exe<br/>UICorstone 单实例] -->|CreateProcess + args| D[CornerstoneDesigner.exe<br/>UICorstone 主实例]
     D -->|连接命名管道| P[(命名管道)]
     P -->|阶段进度/ready/error| L
-    L -->|close after ready| X[Launcher 退出]
+    L -->|close after ready| X[Launcher 界面退出]
     D -->|ready 后显示主窗口| W[设计器主窗口]
 ```
 
@@ -194,6 +196,14 @@ sequenceDiagram
 - 用户关闭 Launcher 且尚未 ready：发送取消/终止子进程，避免隐藏窗口残留；
 - 主程序正常退出后 Launcher 已不在运行，不存在双重退出。
 
+### 7.4 命令行帮助
+
+- `--help` / `-h` / `/?`：不创建 Launcher UI、不启动 Designer，打印用法后退出。
+- 有 Console 时输出到 Console；Release 从 Explorer 启动且无 Console 时用 MessageBox 显示。
+- 帮助包含：`--console-live`、`--help`、项目路径、`auto=<秒>`、日志文件/上限。
+- 默认透传项目路径与 `auto=`；`--startup-hidden` / `--startup-progress*` 为 Launcher 内部参数，不转发。
+- `--console-live` 仅 Debug 生效：保留 Console 运行期日志，Launcher 等待 Designer 退出；默认 detach + 不驻留。
+
 ## 8. 跨平台考虑
 
 - Launcher 使用 UICorstone + SDL3，理论上可跨平台；
@@ -270,12 +280,13 @@ sequenceDiagram
 
 **待办**：提 CR20261105003（窗口可见性 API）；实现前将 `--startup-hidden` 标注为 SDL3-only 临时方案。
 
-## 15. 当前实现状态（2026-11-08）
+## 15. 当前实现状态（2026-12-01）
 
 - Launcher UI：UICorstone 单实例、代码控件；创建期 `Borderless|Hidden|NoShadow|Utility`，控件完成后再显示；标题/状态居中、进度条按实际宽度居中；`SetViewportBackgroundColor` 与面板同色。
 - 窗口外观：Launcher 自身显示期间 `SetWindowAlwaysOnTop(true)` + `SetWindowForeground()`；Designer ready 后 frame 30 调 `SetWindowAlwaysOnTop(false)` + `SetWindowForeground()`，不保留永久置顶；不再使用 DWM/EnumWindows/SetWindowLongPtr/SetWindowRgn 样式兜底；Utility 负责任务栏/窗口列表隐藏。
 - 启动：Windows `CreateProcessW` + `PROCESS_INFORMATION` PID；Designer `--startup-hidden` + `--startup-progress-file`。
+- 命令行：`--help`/`-h`/`/?` 输出用法（无 Console 时 MessageBox）；`--console-live` 可选实时 Console 日志；默认 detach 不驻留。
 - 进度：`launcher_progress.log` 文件轮询；`launcher.log` 记录 pid/ready/错误。
-- Console：Launcher 若从已有控制台启动则 attach 并重定向 stdio；Debug 无控制台时 AllocConsole，Release 不创建新 Console。Designer Release 日志写入 `designer.log`，Launcher 日志写入 `launcher.log`。
+- Console：Debug 为 Console 子系统，Release 为 GUI 子系统。用 `GetConsoleProcessList` 判断是否已有 Console（ConPTY 下 `GetConsoleWindow` 可能为 0）；无 Console 时 Debug 由系统/`AllocConsole` 创建，Release 不创建新 Console。Designer Release 日志写入 `designer.log`，Launcher 日志写入 `launcher.log`。Debug 由 Launcher 启动时，Designer 在 ready 前把 stdout/stderr 切到 `designer.log` 并 `FreeConsole`；Launcher 在 ready 后立即退出，不驻留，shell 提示符打印在启动日志之后。`designer.log` / `launcher.log` 上限 16/2 MiB，超过时保留一份 `.1` 并继续写新文件。Debug 需要实时 Console 日志时可加 `--console-live`：Launcher 保留 Console 输出并等待 Designer 退出（驻留）；默认仍脱离 Console、不驻留。
 - ready：Designer 先显示并发送 ready；Launcher 收到后关闭，不再枚举/抢占子窗口；Designer 在 frame 30 通过引擎 `SetWindowForeground` 抢前台（不置顶）。
 - 后续：`LauncherPlatform` 抽象、SDL3 Process（跨平台）；进程/路径仍保留 Win32（CreateProcessW/Toolhelp/路径转换）。

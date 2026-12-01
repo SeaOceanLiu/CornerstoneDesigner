@@ -72,6 +72,26 @@
   <li>首次启动没有工程时显示空白画布，可直接新建工程。</li>
 </ul>
 
+<h3>2.5.1 启动方式</h3>
+
+<table>
+<tr><th>方式</th><th>行为</th></tr>
+<tr><td>双击 <code>CornerstoneLauncher.exe</code></td><td>显示启动界面，随后打开设计器；Release 不显示 Console。</td></tr>
+<tr><td>Console 中运行 <code>CornerstoneLauncher.exe</code></td><td>Debug 启动日志显示在 Console；ready 后 Designer 脱离 Console，运行期日志写入 <code>designer.log</code>，提示符落在启动日志之后。</td></tr>
+<tr><td><code>CornerstoneLauncher.exe --console-live</code></td><td>Debug 下保留运行期 Console 日志；Launcher 会等待 Designer 退出，提示符落在全部日志之后，期间 Launcher 驻留。</td></tr>
+<tr><td>直接运行 <code>CornerstoneDesigner.exe</code></td><td>跳过启动界面；Debug 下 Console 直接显示运行期日志。</td></tr>
+<tr><td><code>CornerstoneLauncher.exe --help</code></td><td>显示命令行帮助；有 Console 时打印，无 Console 时弹窗。</td></tr>
+</table>
+
+<h3>2.5.2 日志与大小限制</h3>
+
+<ul>
+  <li><code>designer.log</code>：设计器运行日志；Release 始终写入，Debug 从 Launcher 启动时在 ready 后写入。</li>
+  <li><code>launcher.log</code>：Launcher 启动、进程、ready/错误日志。</li>
+  <li>两个文件都在 exe 同目录。单文件上限：<code>designer.log</code> 16 MiB、<code>launcher.log</code> 2 MiB；超过上限时删除旧 <code>.1</code>，当前日志转为 <code>.1</code>，然后继续写新文件。</li>
+  <li>exe 目录不可写（例如安装在 Program Files）时不会生成日志；请移动到可写目录或以有权限的用户运行。</li>
+</ul>
+
 <h2>2.6 与设计文档的关系</h2>
 
 <ul>

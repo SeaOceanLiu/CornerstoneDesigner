@@ -18507,10 +18507,12 @@ void TextEditorDialog::Close() {
 void TextEditorDialog::Drag(float x, float y, bool down) {
     if (!m_dlg.IsValid() || !m_dlg.GetBool(PropertyNames::kPopupVisible)) return;
     const UIRect r = m_dlg.GetRect();
-    auto contains = [](const Control& c, float px, float py) {
+    // Popup 子控件为弹窗内局部坐标；鼠标坐标为窗口绝对坐标，需加上弹窗原点。
+    auto contains = [&r](const Control& c, float px, float py) {
         if (!c.IsValid()) return false;
         const UIRect cr = c.GetRect();
-        return px >= cr.x && px < cr.x + cr.w && py >= cr.y && py < cr.y + cr.h;
+        return px >= r.x + cr.x && px < r.x + cr.x + cr.w &&
+               py >= r.y + cr.y && py < r.y + cr.y + cr.h;
     };
     if (!down) { m_dragging = false; return; }
     if (!m_dragging) {

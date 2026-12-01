@@ -14,7 +14,7 @@
 
 <h1>43 故障排查与 FAQ</h1>
 
-<p>遇到问题时按“现象 → 可能原因 → 处理”排查。设计器会在控制台输出日志；开发构建下终端窗口中的日志是首要线索。</p>
+<p>遇到问题时按“现象 → 可能原因 → 处理”排查。设计器会输出日志：Debug 下可看 Console，Release 与 Debug 脱离 Console 后看 exe 同目录 <code>designer.log</code>；日志最后几行通常是首要线索。</p>
 
 <h2>43.1 程序无法启动</h2>
 
@@ -101,7 +101,19 @@
   <li>资源缺失：导出仍可能成功，但运行会缺资源。</li>
 </ul>
 
-<h2>43.10 如何提供有效反馈</h2>
+<h2>43.10 启动器与日志</h2>
+
+<table>
+<tr><th>现象</th><th>处理</th></tr>
+<tr><td>Launcher 双击无窗口或闪退</td><td>在 Console 运行 <code>CornerstoneLauncher.exe --help</code> 确认程序可启动；查看 exe 同目录的 <code>launcher.log</code>；确认 DLL、assets 与 exe 同目录。</td></tr>
+<tr><td>Release 看不到 Console 日志</td><td>Release 为 GUI 子系统，不显示 Console；运行日志在 <code>designer.log</code>。Debug 从 Console 启动时才会显示启动日志。</td></tr>
+<tr><td>Console 提示符提前出现或光标回到提示符行</td><td>默认 ready 后 Designer 脱离 Console，运行期日志写入 <code>designer.log</code>；需要实时 Console 日志时使用 <code>--console-live</code>，此模式 Launcher 会驻留到 Designer 退出。</td></tr>
+<tr><td>日志文件占用磁盘</td><td><code>designer.log</code> 上限 16 MiB、<code>launcher.log</code> 上限 2 MiB；超过上限会保留一份 <code>.1</code> 备份并继续写新文件。可直接删除旧日志。</td></tr>
+<tr><td>没有生成日志文件</td><td>exe 目录不可写（例如安装在 Program Files）时不会生成日志；请移动到可写目录或以有权限的用户运行。</td></tr>
+<tr><td>想查看 Launcher 支持的命令</td><td>运行 <code>CornerstoneLauncher.exe --help</code>（也支持 <code>-h</code>、<code>/?</code>）；无 Console 时以弹窗显示。</td></tr>
+</table>
+
+<h2>43.11 如何提供有效反馈</h2>
 
 <p>报告问题时请附：</p>
 

@@ -46,7 +46,7 @@ if(WIN32)
 endif()
 
 # Launcher：独立进程启动器 + 代码创建加载界面（不加载 JSON）
-add_executable(CornerstoneLauncher WIN32
+add_executable(CornerstoneLauncher
     src/Launcher.cpp
 )
 
@@ -58,8 +58,11 @@ target_include_directories(CornerstoneLauncher PRIVATE
 target_link_libraries(CornerstoneLauncher PRIVATE UICornerstoneBinding)
 
 if(WIN32)
-    # GUI 子系统（无控制台窗口）；入口仍使用 main()，由 CRT 的 mainCRTStartup 接管。
-    target_link_options(CornerstoneLauncher PRIVATE /ENTRY:mainCRTStartup)
+    # Debug 保留 Console（从已有 Console 启动时 shell 会等待进程结束）；
+    # Release 使用 GUI 子系统（无控制台窗口）；入口仍使用 main()，由 mainCRTStartup 接管。
+    target_link_options(CornerstoneLauncher PRIVATE
+        $<$<CONFIG:Release>:/SUBSYSTEM:WINDOWS>
+        $<$<CONFIG:Release>:/ENTRY:mainCRTStartup>)
 endif()
 
 if(WIN32)

@@ -5,6 +5,7 @@
 #include "UICornerstone.h"
 #include "Control.h"
 #include "PropertyNames.h"
+#include "Designer/LogFile.h"
 
 #include <chrono>
 #include <cstdio>
@@ -50,12 +51,22 @@ std::string exeRelative(const std::string& rel) {
 }
 
 #ifdef _WIN32
+// 从用户已有 Console 启动时，--console-live 需要等待 Designer 退出。
+static bool g_attachedToParentConsole = false;
+
 static void ensureLauncherConsole() {
-    // Launcher 为 WIN32 子系统。Debug 从 Explorer 启动时创建 Console 便于诊断；
-    // Release 不创建新 Console，日志由 launcherLog 写入 launcher.log。
+    // Debug 为 Console 子系统，Release 为 WIN32 子系统。
+    // Debug 从 Explorer 启动时由系统创建 Console 便于诊断；Release 不创建新 Console，
+    // 日志由 launcherLog 写入 launcher.log。
     // 若从已有 Console 启动，则附着并把 stdio 指到 CONOUT$/CONIN$。
-    if (!GetConsoleWindow()) {
-        if (!AttachConsole(ATTACH_PARENT_PROCESS)) {
+    // 不能用 GetConsoleWindow 判断：ConPTY/Windows Terminal 下可能为 0，
+    // 但进程仍附着在控制台会话上。进程列表更可靠。
+    DWORD pids[2] = {};
+    const DWORD consoleProcs = GetConsoleProcessList(pids, 2);
+    if (consoleProcs == 0) {
+        if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+            g_attachedToParentConsole = true;
+        } else {
 #ifdef NDEBUG
             // Release：不创建新的 Console 窗口；日志由 launcherLog 写入 launcher.log。
             return;
@@ -63,6 +74,9 @@ static void ensureLauncherConsole() {
             AllocConsole();
 #endif
         }
+    } else {
+        // 多进程附着说明是用户控制台/终端；仅本进程说明是 Explorer 新建的。
+        g_attachedToParentConsole = consoleProcs > 1;
     }
     FILE* f = nullptr;
     freopen_s(&f, "CONOUT$", "w", stdout);
@@ -91,8 +105,44 @@ static std::wstring quoteArg(const std::string& s) {
 }
 #endif
 
+static const char* kLauncherUsage =
+    "CornerstoneDesigner Launcher\n"
+    "\n"
+    "用法:\n"
+    "  CornerstoneLauncher.exe [选项] [项目.csd] [auto=<秒>]\n"
+    "\n"
+    "选项:\n"
+    "  --console-live   Debug 下保留 Console 运行期日志；Launcher 等待 Designer 退出\n"
+    "  --help, -h, /?   显示本帮助并退出\n"
+    "\n"
+    "透传给 Designer:\n"
+    "  项目.csd         启动后打开项目\n"
+    "  auto=<秒>        自动运行指定秒数后退出（测试）\n"
+    "\n"
+    "日志:\n"
+    "  designer.log / launcher.log 位于 exe 同目录；单文件上限 16/2 MiB，\n"
+    "  超过时保留一份 .1 备份并继续写新文件。\n";
+
+static void showLauncherHelp() {
+#ifdef _WIN32
+    DWORD pids[2] = {};
+    if (GetConsoleProcessList(pids, 2) > 0) {
+        std::fputs(kLauncherUsage, stdout);
+        std::fflush(stdout);
+        return;
+    }
+    MessageBoxW(nullptr, widen(kLauncherUsage).c_str(),
+                L"CornerstoneDesigner Launcher", MB_OK | MB_ICONINFORMATION);
+#else
+    std::fputs(kLauncherUsage, stdout);
+    std::fflush(stdout);
+#endif
+}
+
 void launcherLog(const std::string& text) {
-    std::ofstream f(std::filesystem::u8path(exeRelative("launcher.log")), std::ios::app);
+    const std::string path = exeRelative("launcher.log");
+    Designer::LogFile::rotateIfNeeded(path, Designer::LogFile::kLauncherMaxBytes);
+    std::ofstream f(std::filesystem::u8path(path), std::ios::app);
     if (f) { f << text; f.put(10); }
 }
 
@@ -225,6 +275,13 @@ struct Win32Child {
         }
         return exited;
     }
+    void waitExit() {
+        if (!process) return;
+        if (WaitForSingleObject(process, INFINITE) == WAIT_OBJECT_0) {
+            exited = true;
+            DWORD code = 0; GetExitCodeProcess(process, &code); exitCode = (int)code;
+        }
+    }
     void close(bool terminate) {
         if (!process) return;
         if (terminate && !exited) TerminateProcess(process, 1);
@@ -238,6 +295,13 @@ int main(int argc, char* argv[]) {
 #ifdef _WIN32
     ensureLauncherConsole();
 #endif
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0 ||
+            strcmp(argv[i], "/?") == 0) {
+            showLauncherHelp();
+            return 0;
+        }
+    }
     LauncherUi shell;
     if (!shell.create()) {
         launcherLog("UICorstone create failed");
@@ -250,12 +314,23 @@ int main(int argc, char* argv[]) {
     const std::string progressPath = exeRelative("launcher_progress.log");
     std::remove(progressPath.c_str());
 
+    bool consoleLive = false;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--console-live") == 0) consoleLive = true;
+    }
+
     std::vector<std::string> args;
     args.push_back(dir + "/CornerstoneDesigner.exe");
     args.push_back("--startup-hidden");
     args.push_back("--startup-progress-file=" + progressPath);
+#ifndef NDEBUG
+    // 默认：ready 前 Designer 把 Console 输出切到 designer.log 并脱离 Console，
+    // Launcher 随后立即退出、不驻留。--console-live 时保留 Console 输出。
+    if (!consoleLive) args.push_back("--console-detach-after-ready");
+#endif
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--startup-hidden") == 0 ||
+            strcmp(argv[i], "--console-live") == 0 ||
             strncmp(argv[i], "--startup-progress", 18) == 0)
             continue;
         args.push_back(argv[i]);
@@ -332,8 +407,18 @@ int main(int argc, char* argv[]) {
     if (shell.ready) {
         launcherLog("ready: pid=" + std::to_string(child.pid));
         shell.pump(0.0);
-        child.close(false);
         std::fputs("[Launcher] ready", stdout); std::fputc(10, stdout);
+        std::fflush(stdout);
+#ifndef NDEBUG
+        if (consoleLive && g_attachedToParentConsole) {
+            // 显式请求实时 Console 日志：Launcher 隐藏并等待 Designer 退出，
+            // shell 提示符因此落在全部日志之后；此模式 Launcher 会驻留到程序结束。
+            launcherLog("ready: console-live wait designer exit");
+            shell.ui->SetWindowVisible(false);
+            child.waitExit();
+        }
+#endif
+        child.close(false);
         shell.ui->Shutdown();
         return 0;
     }
