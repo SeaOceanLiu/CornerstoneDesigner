@@ -51,6 +51,8 @@ UICornerstone_SetCallback(inst, nameEdit, "text-changed", on_name_changed, &amp;
 
 <p>C ABI 回调同样在 <code>ProcessEvents</code> 中执行；耗时工作应延后，不要阻塞事件泵。</p>
 
+<div class="tip">设计器导出的 <strong>C 工程</strong>会自动生成 <code>UIInstance g_inst</code>，<strong>C++ 工程</strong>会生成 <code>UICornerstone::UICornerstone* g_ui</code>（均由 main 创建实例后赋值），事件 handler 可直接使用，不需要自己改注册；上面的 <code>userData</code> 写法适用于自写宿主。</div>
+
 <div class="chapter-nav">
   <a href="33-runtime-switch.html">← 上一章：39 运行时切换事件处理逻辑</a>
   <a href="35-minimal-example.html">下一章：41 最小完整示例 →</a>

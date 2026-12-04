@@ -26,7 +26,7 @@
                         "h": 28
                     },
                     "font": {
-                        "name": "HarmonyOS_Sans_SC_Regular",
+                        "name": "harmonyos-sans-sc-regular",
                         "size": 20
                     },
                     "menus": [
@@ -430,7 +430,7 @@
                                                     "anchorOffset": { "left": 8, "right": 8, "top": 6 },
                                                     "placeholder": "搜索控件…",
                                                     "font": {
-                                                        "name": "HarmonyOS_Sans_SC_Regular",
+                                                        "name": "harmonyos-sans-sc-regular",
                                                         "size": 18
                                                     }
                                                 },
@@ -902,7 +902,7 @@
                                                 "h": 32
                                             },
                                             "font": {
-                                                "name": "HarmonyOS_Sans_SC_Regular",
+                                                "name": "harmonyos-sans-sc-regular",
                                                 "size": 16
                                             },
                                             "items": [
@@ -944,7 +944,7 @@
                                                 "h": 32
                                             },
                                             "font": {
-                                                "name": "HarmonyOS_Sans_SC_Regular",
+                                                "name": "harmonyos-sans-sc-regular",
                                                 "size": 16
                                             }
                                         },
@@ -959,7 +959,7 @@
                                                 "h": 32
                                             },
                                             "font": {
-                                                "name": "HarmonyOS_Sans_SC_Regular",
+                                                "name": "harmonyos-sans-sc-regular",
                                                 "size": 16
                                             }
                                         },
@@ -974,7 +974,7 @@
                                                 "h": 32
                                             },
                                             "font": {
-                                                "name": "HarmonyOS_Sans_SC_Regular",
+                                                "name": "harmonyos-sans-sc-regular",
                                                 "size": 16
                                             }
                                         },
@@ -988,7 +988,7 @@
                                                 "h": 32
                                             },
                                             "font": {
-                                                "name": "HarmonyOS_Sans_SC_Regular",
+                                                "name": "harmonyos-sans-sc-regular",
                                                 "size": 16
                                             },
                                             "selected-index": 1,
@@ -1011,7 +1011,7 @@
                                                 "h": 32
                                             },
                                             "font": {
-                                                "name": "HarmonyOS_Sans_SC_Regular",
+                                                "name": "harmonyos-sans-sc-regular",
                                                 "size": 16
                                             },
                                             "check-state": "checked"
@@ -1026,7 +1026,7 @@
                                                 "h": 32
                                             },
                                             "font": {
-                                                "name": "HarmonyOS_Sans_SC_Regular",
+                                                "name": "harmonyos-sans-sc-regular",
                                                 "size": 16
                                             },
                                             "selected-index": 3,
@@ -1051,7 +1051,7 @@
                                                 "h": 32
                                             },
                                             "font": {
-                                                "name": "HarmonyOS_Sans_SC_Regular",
+                                                "name": "harmonyos-sans-sc-regular",
                                                 "size": 16
                                             },
                                             "check-state": "checked"
@@ -1067,7 +1067,7 @@
                                                 "h": 32
                                             },
                                             "font": {
-                                                "name": "HarmonyOS_Sans_SC_Regular",
+                                                "name": "harmonyos-sans-sc-regular",
                                                 "size": 16
                                             },
                                             "check-state": "checked"
@@ -1082,7 +1082,7 @@
                                                 "h": 32
                                             },
                                             "font": {
-                                                "name": "HarmonyOS_Sans_SC_Regular",
+                                                "name": "harmonyos-sans-sc-regular",
                                                 "size": 16
                                             },
                                             "selected-index": 0,
@@ -1104,7 +1104,7 @@
                                                 "h": 32
                                             },
                                             "font": {
-                                                "name": "HarmonyOS_Sans_SC_Regular",
+                                                "name": "harmonyos-sans-sc-regular",
                                                 "size": 16
                                             },
                                             "items": [
@@ -1176,7 +1176,7 @@
                                                 "h": 32
                                             },
                                             "font": {
-                                                "name": "HarmonyOS_Sans_SC_Regular",
+                                                "name": "harmonyos-sans-sc-regular",
                                                 "size": 16
                                             }
                                         }
@@ -1278,7 +1278,7 @@
                                                             "h": 26
                                                         },
                                                         "font": {
-                                                            "name": "HarmonyOS_Sans_SC_Regular",
+                                                            "name": "harmonyos-sans-sc-regular",
                                                             "size": 18
                                                         },
                                                         "colors": {
@@ -1310,7 +1310,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 16
                                                                 }
                                                             },
@@ -1328,7 +1328,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 16
                                                                 }
                                                             }
@@ -1357,7 +1357,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 16
                                                                 }
                                                             },
@@ -1375,7 +1375,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 16
                                                                 }
                                                             }
@@ -1404,7 +1404,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 16
                                                                 }
                                                             },
@@ -1422,7 +1422,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 16
                                                                 }
                                                             }
@@ -1451,7 +1451,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 16
                                                                 }
                                                             },
@@ -1469,7 +1469,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 16
                                                                 }
                                                             }
@@ -1498,7 +1498,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 16
                                                                 }
                                                             },
@@ -1535,7 +1535,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 16
                                                                 }
                                                             }
@@ -1552,7 +1552,7 @@
                                                             "h": 26
                                                         },
                                                         "font": {
-                                                            "name": "HarmonyOS_Sans_SC_Regular",
+                                                            "name": "harmonyos-sans-sc-regular",
                                                             "size": 18
                                                         },
                                                         "colors": {
@@ -1584,7 +1584,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 16
                                                                 }
                                                             },
@@ -1599,7 +1599,7 @@
                                                                     "h": 64
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 16
                                                                 }
                                                             }
@@ -1628,7 +1628,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 16
                                                                 }
                                                             },
@@ -1643,7 +1643,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 16
                                                                 }
                                                             }
@@ -1672,7 +1672,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 16
                                                                 }
                                                             },
@@ -1688,7 +1688,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 16
                                                                 }
                                                             }
@@ -1717,7 +1717,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 16
                                                                 }
                                                             },
@@ -1733,7 +1733,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 16
                                                                 }
                                                             }
@@ -1750,7 +1750,7 @@
                                                             "h": 26
                                                         },
                                                         "font": {
-                                                            "name": "HarmonyOS_Sans_SC_Regular",
+                                                            "name": "harmonyos-sans-sc-regular",
                                                             "size": 18
                                                         },
                                                         "colors": {
@@ -1788,7 +1788,7 @@
                                                             "h": 32
                                                         },
                                                         "font": {
-                                                            "name": "HarmonyOS_Sans_SC_Regular",
+                                                            "name": "harmonyos-sans-sc-regular",
                                                             "size": 16
                                                         },
                                                         "colors": {
@@ -1824,7 +1824,7 @@
                                                             "h": 32
                                                         },
                                                         "font": {
-                                                            "name": "HarmonyOS_Sans_SC_Regular",
+                                                            "name": "harmonyos-sans-sc-regular",
                                                             "size": 16
                                                         },
                                                         "colors": {
@@ -1898,7 +1898,7 @@
                                                                 },
                                                                 "flow-weight": 1,
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 18
                                                                 },
                                                                 "items": [
@@ -1995,7 +1995,7 @@
                                                                 },
                                                                 "flow-weight": 1,
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 18
                                                                 },
                                                                 "placeholder": "handler 名"
@@ -2012,7 +2012,7 @@
                                                             "h": 320
                                                         },
                                                         "font": {
-                                                            "name": "HarmonyOS_Sans_SC_Regular",
+                                                            "name": "harmonyos-sans-sc-regular",
                                                             "size": 18
                                                         },
                                                         "visible": false
@@ -2042,7 +2042,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 18
                                                                 }
                                                             },
@@ -2057,7 +2057,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 18
                                                                 }
                                                             },
@@ -2072,7 +2072,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 18
                                                                 },
                                                                 "visible": false
@@ -2088,7 +2088,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 18
                                                                 },
                                                                 "visible": false
@@ -2106,7 +2106,7 @@
                                                             "h": 20
                                                         },
                                                         "font": {
-                                                            "name": "HarmonyOS_Sans_SC_Regular",
+                                                            "name": "harmonyos-sans-sc-regular",
                                                             "size": 18
                                                         },
                                                         "colors": {
@@ -2127,7 +2127,7 @@
                                                             "h": 22
                                                         },
                                                         "font": {
-                                                            "name": "HarmonyOS_Sans_SC_Regular",
+                                                            "name": "harmonyos-sans-sc-regular",
                                                             "size": 18
                                                         },
                                                         "colors": {
@@ -2160,7 +2160,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 18
                                                                 }
                                                             },
@@ -2174,7 +2174,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 18
                                                                 }
                                                             },
@@ -2188,7 +2188,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 18
                                                                 }
                                                             },
@@ -2202,7 +2202,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 18
                                                                 }
                                                             }
@@ -2233,7 +2233,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 18
                                                                 },
                                                                 "colors": {
@@ -2253,7 +2253,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 18
                                                                 },
                                                                 "colors": {
@@ -2273,7 +2273,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 18
                                                                 },
                                                                 "colors": {
@@ -2293,7 +2293,7 @@
                                                                     "h": 32
                                                                 },
                                                                 "font": {
-                                                                    "name": "HarmonyOS_Sans_SC_Regular",
+                                                                    "name": "harmonyos-sans-sc-regular",
                                                                     "size": 18
                                                                 }
                                                             }
@@ -2310,7 +2310,7 @@
                                                             "h": 20
                                                         },
                                                         "font": {
-                                                            "name": "HarmonyOS_Sans_SC_Regular",
+                                                            "name": "harmonyos-sans-sc-regular",
                                                             "size": 18
                                                         },
                                                         "colors": {

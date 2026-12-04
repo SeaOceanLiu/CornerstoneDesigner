@@ -8,6 +8,8 @@
 | **集成测试** | `test/test_app.cpp` | 设计器应用级验证：启动、加载布局、画布交互注入、导出链路 | 可无人值守（`auto=<秒>`）自动退出，exit=0 |
 | **兼容性测试** | `testing_scripts/` 脚本 | 导出 JSON 在 UICornerstone 中 `LoadLayout` 验证（以 `test_layout`/`test_layout_advanced` 为 Schema 基准） | 解析无报错、控件树一致 |
 
+> 控件级视觉/交互手工测试清单见 [control-testing.md](control-testing.md)。
+
 ## 自动化测试参数规范（所有可运行测试强制）
 
 所有测试可执行程序必须支持命令行参数 `auto=<秒>` 实现无人值守自动化，且参数支持任意顺序（不限定位置）。无法识别的参数 WARN 提示后忽略，不得报错退出。

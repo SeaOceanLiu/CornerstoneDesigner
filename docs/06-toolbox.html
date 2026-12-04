@@ -59,11 +59,14 @@
 <table>
 <tr><th>目标</th><th>结果</th></tr>
 <tr><td>画布根</td><td>控件成为画布直接子级</td></tr>
-<tr><td>Panel 内容区</td><td>控件成为 Panel 子级，坐标相对内容区</td></tr>
-<tr><td>TabControl 当前页</td><td>控件成为该页 Panel 的子级</td></tr>
-<tr><td>WinFrame 客户端区</td><td>控件成为 WinFrame 内容区子级</td></tr>
+<tr><td>Panel 内容区（容器已选中）</td><td>控件成为 Panel 子级，坐标相对内容区</td></tr>
+<tr><td>TabControl 当前页（页面已选中/树指定）</td><td>控件成为该页 Panel 的子级</td></tr>
+<tr><td>WinFrame 客户端区（容器已选中）</td><td>控件成为 WinFrame 内容区子级</td></tr>
+<tr><td>容器内已有子控件上</td><td>新控件成为该子控件的兄弟（仍属于其父容器）</td></tr>
 <tr><td>组件实例</td><td>组件实例是整体；通常不在实例内部直接添加控件，应编辑组件模板</td></tr>
 </table>
+
+<div class="tip">未选中的容器不会接收画布空白处的拖放：即使 WinFrame/Panel/Popup/Dialog 位于最顶层，空白落点仍创建为画布根控件。要放入容器，先在控件树或画布中选中容器，或把新控件直接拖到容器内已有子控件上。点击画布空白或根节点会把放置目标重置为“画布根”。</div>
 
 <h2>7.6 组件分组</h2>
 

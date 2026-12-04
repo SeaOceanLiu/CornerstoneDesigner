@@ -340,6 +340,7 @@ public:
     void DragCodeEditor(float x, float y, bool down) { m_codeEditor.Drag(x, y, down); }
     void DragSlotDialog(float x, float y, bool down);
     bool pointInAnyVisiblePopup(float x, float y);   // 主实例/子视口可见 Popup 命中
+    bool pointInDesignPopupControl(float x, float y); // 设计期常显的项目 Popup 族（不阻断画布点选）
     void applyHandlerCodeText(const std::string& handler, const std::string& includes,
                               const std::string& body);
     bool createComponentFromSelection(const std::string& name,
@@ -423,6 +424,8 @@ public:
     bool IsBenchSelected() const { return m_benchSelected; }
     const std::string& BenchWindowTitle() const { return m_benchTitle; }
     const std::string& BenchId() const { return m_benchId; }
+    // 预览实例：.csd metadata 的 contextMenuTargets 不在布局 JSON 内，加载后补绑定。
+    void ApplyContextMenuTargets(UICornerstone::UICornerstone* ui);
 
     void SetGridVisible(bool visible);
     bool IsGridVisible() const { return m_gridVisible; }
@@ -818,8 +821,8 @@ private:
     void resetUndo();
 
     // F4.4/F7.2 代码导出生成器（ExportLayout 事件侧车与 ExportCode 共用）
-    std::string buildEventsHeaderText() const;   // events.h（唯一 handler 声明序）
-    std::string buildEventsSourceText() const;   // events.c 骨架实现
+    std::string buildEventsHeaderText(bool cppBinding = false) const;   // events.h（唯一 handler 声明序）
+    std::string buildEventsSourceText(bool cppBinding = false) const;   // events.c / events.cpp 骨架实现
     std::string buildEventListText() const;      // event_list.json（机器可读）
     std::string buildMainCText() const;          // F7.3：宿主 main.c（LoadLibrary 显式 C ABI）
     std::string buildMainCppText() const;        // F7.4：宿主 main.cpp（C++ Binding）

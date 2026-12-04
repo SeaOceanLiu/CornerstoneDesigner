@@ -1,9 +1,9 @@
 # 11_级构型 JSON 属性动态行设计
 
 > 提出方：CornerstoneDesigner
-> 状态：**v1.0（2026-11-16；引擎设计评审通过，正式 CR20261116001；待实施）**
+> 状态：**v1.1（2026-12-03 按 CR20261203005 评审同步 v2 契约字段；2026-12-04 引擎 v1.1 复核通过；CR20261116001 V1 实施基线不变）**
 > 评审结论：通过（设计阶段）——Q1~Q8 已确认；首批 V1 内嵌控件为 Button/CheckBox `caption-label` → `label`
-> 关联：`design/06_属性表单Schema生成器设计.md`（Schema→表单总体设想）、CR20261112001（box-shadow）、`docs/schema/declarative-ui.schema.json`
+> 关联：`design/06_属性表单Schema生成器设计.md`（Schema→表单总体设想）、CR20261112001（box-shadow）、`docs/schema/declarative-ui.schema.json`、`design/14_通用内嵌控件能力扩展设计.md`
 > 范围：设计器属性面板的 **嵌套 JSON 属性 → 动态行** 通用机制；不改变控件运行时语义。
 
 ## 1. 目标与非目标
@@ -315,12 +315,23 @@ V1 明确保留以下 adapter，不递归：
 | `owned` | 否 | 是否宿主拥有；默认 `true`；引用型句柄标 `false`，不生成编辑组 |
 | `serializable` | 否 | 是否可导出/重开还原；默认 `true`；`false` 时不得作为普通编辑组暴露 |
 
+**CR20261203005 v2 增量字段**（详见 `design/14_通用内嵌控件能力扩展设计.md` §5.2）：
+
+| 字段 | 必填 | 含义 |
+|---|---|---|
+| `id` | 否 | 组件子控件 id；与 `handle` 二选一，解析时补 `instanceId__` 前缀 |
+| `ownership` | 否 | M2 只允许 `host`；`instance` 保留到 M3 |
+| `apply` | 否 | M2 固定 `after-create`；删除 `immediate`/`recreate` |
+
 约束：
 
+- `handle` / `id` 必须且只能有一个非空；`handle` 只允许宿主 `GetPtr` 的单 token 白名单，不接受点号路径；
+- `apply` 仅 `after-create`；`ownership` 仅 `host`（M2）；
 - `persist:false` 必须同时 `serializable:false`，设计器不得导出；
 - `schema` 必须解析到本地 `$defs`；未知/循环/类型不匹配时禁用组并诊断；
-- 多选仅当所有宿主 `(handle, schema)` 一致时显示该组；
-- 不缓存裸 `Control*`，每次读写重新 `GetPtr(handle)`。
+- 多选仅当所有宿主 `(handle/id, schema)` 一致时显示该组；
+- 不缓存裸 `Control*`，每次读写重新 `GetPtr(handle)` / `FindControl(fullId)`；
+- CR20261203005 v2：`validate_layout --strict` 对 `x-embedded-control` 做最小元校验（schema 存在、handle/id 二选一、apply/ownership 合法）；引擎只保存 config 用于回放，不把 config 写回布局 JSON。
 
 为什么放在属性上而不是类型级数组：
 
@@ -339,6 +350,7 @@ V1 明确保留以下 adapter，不递归：
    - 显示：string / number / integer / boolean / enum / color / 简单可写对象；
    - 默认排除：`type`、`name`、`id`、`rect`、`scale`、`margin`、`layout`、`anchor`、`anchorOffset`、`font`、`events`、`context-menu`、`actors`、`children`、`items`、`columns`、`rows`、`tabs`、`menus`、`points`、`cells`、`cellControls`、`padding`/`content-padding`、资源/图片路径类，以及所有数组元素；
    - 宿主已转发字段（`hostForwarded`）不重复生成；
+   - **V2 对象行放宽**：`font`/`colors`/`shadow` 默认仍在安全过滤内；只有 fixture 通过 `include` 显式放开（如 `title-label` 的 Label 专有键、`close-button` 的 `colors.background`），不全局取消默认排除，避免所有宿主行膨胀；
    - `box-shadow`、`margin` 允许普通对象行；`shadow`/`anchorOffset` 允许 UI 通用但 apply 走 adapter；`caption-label`/`title-label` 走内嵌控件，不按普通 object 递归；
 5. 子字段是另一个 `x-embedded-control` 时递归，生成下一层折叠组；
 6. 深度上限 8，并用 `(hostType, handle, targetType)` 访问栈检测循环；超限时显示 raw JSON 或禁用组；
@@ -375,14 +387,14 @@ V1 明确保留以下 adapter，不递归：
 |---|---|---|---|---|---|
 | Button | `caption-label` | `label` | true | true | **V1** |
 | CheckBox | `caption-label` | `label` | true | true | **V1**（补 schema + parser） |
-| WinFrame | `title-label` | `label` | true | 暂缓（无 schema/parser） | V1.5 |
-| Dialog / ConfirmPopup | `confirm-button` / `cancel-button` | `button` | true | false（parser 仅 text/rect/visible） | 不纳入 V1 |
+| WinFrame | `title-label` | `label` | true | CR20261203005 M2 | V1.5/M2 |
+| Dialog / ConfirmPopup | `confirm-button` / `cancel-button` | `button` | true | false（parser 仅 text/rect/visible） | 不纳入 V1/M2 fixture |
 | ComboBox | `list-panel` / `list-scroll-bar` | `panel` / `scroll-bar` | true | false（内部件） | 不纳入 V1 |
 | TreeView | `scroll-bar` / `h-scroll-bar` | `scroll-bar` | true | false（内部件） | 不纳入 V1 |
 | Splitter | `first-linked` / `second-linked` | — | false（外部引用） | false | 排除 |
 | MenuItem / cellControls / leadingControl | 动态引用 | — | false | false | 排除 |
 
-WinFrame `title-label` 的 schema/parser 补齐后另开 V1.5 增量，不在本 CR 阻塞。
+WinFrame `title-label` 的 schema/parser 在 CR20261203005 M2 补齐，作为 V1.5/M2 增量，不在 CR20261116001 V1 阻塞。
 
 #### 5.8.6 UI 形态：树形行 vs TreeView
 
@@ -402,6 +414,8 @@ WinFrame `title-label` 的 schema/parser 补齐后另开 V1.5 增量，不在本
 - 不推荐作为属性面板主方案；若未来要行内编辑，需要引擎增加 `trailingControl` 或整行 `rowControl`（另立 CR）。
 
 结论：**V1 用方案 A**，保留现有行内编辑体验，把“树”体现在缩进和可折叠组上；内嵌控件机制与 UI 容器解耦，后续若层级变深再评估方案 B 或 TreeView 行控件扩展。
+
+> **as-built（2026-12-02）**：属性面板普通控件已实际迁移为 TreeView + 引擎 `editorControl` 行内编辑器（CR20261117002），即方案 C 的演进形态；上文“V1 用方案 A”为当时结论，bench/组件仍保留平铺行。标签列/编辑列 splitter 与可见层级规则见 `04_详细设计文档.md` §4.1。
 
 #### 5.8.7 后续首选：TreeView 行控件扩展（暂缓）
 
@@ -451,7 +465,7 @@ WinFrame `title-label` 的 schema/parser 补齐后另开 V1.5 增量，不在本
 
 ### 6.3 后续阶段（V1.5 / V2）
 
-- **V1.5**：WinFrame `title-label` schema/parser 补齐后纳入；Dialog/ComboBox/TreeView 内部件按引擎确认的 serializable 边界再评估；
+- **V1.5**：WinFrame `title-label` schema/parser 补齐后纳入；Dialog/ComboBox/TreeView 内部件按引擎确认的 serializable 边界再评估；实施基线见 `design/14_通用内嵌控件能力扩展设计.md`（M1 最小修复，M2 EmbeddedPart v2）；
 - **V1.5**：TreeView `trailingControl` / 整行 `rowControl` 引擎扩展（暂缓，优先 `trailingControl`）；
 - V2：简单数组的通用 repeated-row 编辑；
 - V2：可选的 schema `x-designer-*` 注解支持；
@@ -483,12 +497,12 @@ WinFrame `title-label` 的 schema/parser 补齐后另开 V1.5 增量，不在本
 4. **Q4 schema 展开**：仅保证局部 `$ref`/`allOf`；设计器自行展开，深度 8 + 循环保护；V1 不需要引擎展开 API。
 5. **Q5 adapter 边界**：保留 `items`/`columns`/`rows`/`tabs`/`menus`/`points`/`colors`/`events`/`children`/`rect`/`scale`/`layout`/`anchor`/`anchorOffset`/`font`/`context-menu`/`actors`/`cells`/`cellControls`、资源/图片路径、`padding`/`content-padding` 及所有数组元素。
 6. **Q6 发布与失效**：schema 随 Release `docs`/`tools/schema` 同批发布；overlay 失效只影响属性行 UI，不影响模型/保存/导出/预览。
-7. **Q7 内嵌控件契约**：采用属性级 `x-embedded-control`；字段为 `schema/handle/persist/group/hostForwarded/include/exclude/propertyMap/lazy/owned/serializable`；`hostForwarded/include/exclude/propertyMap` 支持点号路径。V1 首批仅 Button/CheckBox `caption-label` → `label`；WinFrame V1.5；Dialog/ComboBox/TreeView/Splitter/MenuItem 等排除。
+7. **Q7 内嵌控件契约**：采用属性级 `x-embedded-control`；V1 字段为 `schema/handle/persist/group/hostForwarded/include/exclude/propertyMap/lazy/owned/serializable`；CR20261203005 v2 增加 `id/ownership/apply`（M2 仅 `host` + `after-create`）；`hostForwarded/include/exclude/propertyMap` 支持点号路径。V1 首批仅 Button/CheckBox `caption-label` → `label`；WinFrame `title-label` V1.5；Dialog/ComboBox/TreeView/Splitter/MenuItem 等排除。
 8. **Q8 持久化与转发**：`persist:false` 必须同时 `serializable:false`；Button/CheckBox 稳定转发集合为 `caption/font/font-size/colors/shadow.enabled/shadow.offset.x/shadow.offset.y`；`shadow.blur`、`line-height`、`line-spacing-ratio` 由内嵌 Label 写入并持久化；内嵌柔光规范键为 `shadow.blur`，运行时写 `text-shadow-blur`，顶层 `text-shadow-blur` 作为 standalone Label 兼容别名并在内嵌组 `exclude`。
 
 ## 9. 实施前置与状态
 
 - **引擎侧**：按 CR20261116001 增加 Button/CheckBox `caption-label` 的 schema 注解、抽取公共 `parseEmbeddedLabel`、补齐 `line-height`/`line-spacing-ratio`/`shadow.blur` 解析；无新增 C ABI/Binding。
 - **设计器侧**：先实施通用对象行（`box-shadow`/`margin`）和懒加载基础设施；引擎 schema/parser 交付后启用 Button/CheckBox `caption-label` 行。
-- **状态**：设计器 `open` / 引擎 `open`；双方验证通过后分别置 `closed`。
-- WinFrame `title-label`、Dialog/ComboBox/TreeView 内部件、TreeView `trailingControl`/`rowControl` 均为后续增量，不阻塞本 CR。
+- **状态**：设计器 `open` / 引擎 `open`；v1.1 已按 CR20261203005 评审同步 v2 契约字段（`id/ownership/apply`、handle/id 二选一、fixture 显式 `include`），引擎 v1.1 复核通过；M2 实施后双方验证再置 `closed`。
+- WinFrame `title-label`、Dialog/ComboBox/TreeView 内部件、TreeView `trailingControl`/`rowControl` 均为后续增量，不阻塞本 CR；WinFrame 实施见 `design/14_通用内嵌控件能力扩展设计.md`。

@@ -435,7 +435,8 @@ void CanvasPane::UpdateViewport(float deltaSeconds) {
     // 可能把 visible 置 false；每帧恢复（不改变模型/导出）。
     for (auto& it : m_items) {
         const std::string& tp = it.model->props.type;
-        if ((tp == "context-menu" || tp == "popup" || tp == "dialog" || tp == "win-frame") &&
+        if ((tp == "context-menu" || tp == "popup" || tp == "dialog" ||
+             tp == "confirm-popup" || tp == "win-frame") &&
             it.ctl.IsValid() && !it.ctl.GetBool(PropertyNames::kVisible))
             it.ctl.SetBool(PropertyNames::kVisible, 1);
     }
@@ -1032,7 +1033,9 @@ static bool isContainerType(const std::string& type) {
 // 视口内按工具箱 id 创建控件（坐标为视口局部物理像素）。
 Control CanvasPane::createViewportControl(const std::string& tb, float x, float y,
                                           float w, float h, ControlModel& model) const {
-    const std::string cap = model.props.extended.value("caption", "");
+    const std::string cap = model.props.type == "win-frame"
+        ? model.props.extended.value("title", model.props.extended.value("caption", ""))
+        : model.props.extended.value("caption", "");
     Control ctl;
     if (tb == "tBtn")    ctl = m_viewport->CreateButton(cap, x, y, w, h);
     else if (tb == "tLabel")  ctl = m_viewport->CreateLabel(cap, 14.0f, x, y, w, h);
@@ -1150,9 +1153,27 @@ void CanvasPane::placeControl(const std::string& toolboxId, float cx, float cy, 
     Control targetParent;            // 有效=容器挂载（AddChild）；无效=bench 根（工厂默认）
     SRect contentRect{ 0, 0, 0, 0 }; // 目标容器内容区全局 rect（坐标换算/钳制）
     {
+        // 选中链判定（候选容器是选中项本身/祖先/后代）：未选中且不在选中链上的
+        // 置顶容器不得吞掉画布空白放置（WinFrame/Panel/Popup/Dialog 通用）。
+        auto relatedToSelection = [&](const std::string& cid) -> bool {
+            for (const auto& sid : m_selIds) {
+                for (PlacedControl* p = placedById(sid); p; ) {
+                    if (p->model && p->model->props.id == cid) return true;
+                    if (p->parentId.empty()) break;
+                    p = placedById(p->parentId);
+                }
+                for (PlacedControl* p = placedById(cid); p; ) {
+                    if (p->model && p->model->props.id == sid) return true;
+                    if (p->parentId.empty()) break;
+                    p = placedById(p->parentId);
+                }
+            }
+            return false;
+        };
         std::string candId;
         if (hitTest(cx, cy, candId)) {
             PlacedControl* pc = placedById(candId);
+            const bool hitWasContainer = pc && isContainerType(pc->model->props.type);
             // 命中非容器 → 沿父链上溯最近容器（放置为容器内兄弟控件）
             while (pc && !isContainerType(pc->model->props.type) && !pc->parentId.empty()) {
                 candId = pc->parentId;
@@ -1161,20 +1182,42 @@ void CanvasPane::placeControl(const std::string& toolboxId, float cx, float cy, 
             if (pc && isContainerType(pc->model->props.type)) {
                 Control par;
                 SRect cr;
+                // 组件编辑模式的模板根是隐式放置目标（无需先选中）。
+                const bool templateRoot = !m_editingComponent.empty() && !m_items.empty() &&
+                    m_items.front().model && m_items.front().model->props.id == candId;
                 // 内容区判定（WinFrame：标题栏/框架命中不深入——沿用当前目标）
                 if (resolveContainer(candId, par, cr) &&
-                    cx >= cr.x && cx < cr.x + cr.w && cy >= cr.y && cy < cr.y + cr.h)
-                    targetParentId = candId;
+                    cx >= cr.x && cx < cr.x + cr.w && cy >= cr.y && cy < cr.y + cr.h) {
+                    // 直接落在容器子控件上：视为在该容器内放兄弟控件（点哪放哪）；
+                    // 落在未选中容器的空白内容区：回到画布根，需先选中容器。
+                    if (!hitWasContainer || relatedToSelection(candId) || templateRoot)
+                        targetParentId = candId;
+                }
             }
         }
         if (targetParentId.empty() && !m_placeTargetId.empty()) {
-            // 通道②回退：树选中的当前放置目标（已删除则清理）
-            if (placedById(m_placeTargetId)) targetParentId = m_placeTargetId;
-            else m_placeTargetId.clear();
+            // 通道②回退：显式放置目标（树选中容器/页）。拖放还要求落点在内容区内，
+            // 避免旧目标在画布空白处继续吞控件；双击放置忽略落点（居中到目标）。
+            PlacedControl* tp = placedById(m_placeTargetId);
+            Control par;
+            SRect cr;
+            bool accepted = false;
+            if (tp && resolveContainer(m_placeTargetId, par, cr)) {
+                const bool pointInside = !fromDrag ||
+                    (cx >= cr.x && cx < cr.x + cr.w && cy >= cr.y && cy < cr.y + cr.h);
+                if (pointInside) {
+                    targetParentId = m_placeTargetId;
+                    accepted = true;
+                }
+            }
+            if (!accepted) {
+                m_placeTargetId.clear();
+                refreshPlaceTargetHint();
+            }
         }
         if (!targetParentId.empty()) {
             if (resolveContainer(targetParentId, targetParent, contentRect))
-                m_placeTargetId = targetParentId;   // 通道①更新当前目标（最新者优先）
+                m_placeTargetId = targetParentId;   // 通道①命中已更新目标
             else
                 targetParentId.clear();
         }
@@ -1212,6 +1255,11 @@ void CanvasPane::placeControl(const std::string& toolboxId, float cx, float cy, 
     model->props.rect = { x, y, w, h };
     if (isComp) model->props.extended["props"] = nlohmann::json::object();   // 实例传值（可 JSON 编辑 ✗）
     else model->props.extended["caption"] = caption;
+    if (model->props.type == "win-frame") {
+        if (!model->props.extended.contains("title"))
+            model->props.extended["title"] = std::string(caption);   // 持久化/导出键
+        model->props.extended.erase("caption");                     // 旧键清理
+    }
 
     // 逻辑 rect 直建（bench scale=zoom 负责渲染缩放）
     Control ctl = isComp ? createComponentPlaceholder(toolboxId, x, y, w, h)
@@ -1292,7 +1340,14 @@ void CanvasPane::placeControl(const std::string& toolboxId, float cx, float cy, 
 // 命中最后创建的隐藏页 → 放置/选中目标错页）。
 bool CanvasPane::effectivelyVisible(const PlacedControl& pc) {
     for (const PlacedControl* p = &pc; p != nullptr;) {
-        if (p->ctl.IsValid() && !p->ctl.GetBool(PropertyNames::kVisible)) return false;
+        // Popup 族的引擎 visible 是 open/close 写语义，getter 不保证回读 true；
+        // 设计期这些控件由设计器强制显示，命中/框选必须按可见处理。
+        const std::string& tp = p->model ? p->model->props.type : std::string();
+        const bool designAlways = (tp == "context-menu" || tp == "popup" ||
+                                   tp == "dialog" || tp == "confirm-popup" ||
+                                   tp == "win-frame");
+        if (!designAlways && p->ctl.IsValid() &&
+            !p->ctl.GetBool(PropertyNames::kVisible)) return false;
         p = p->parentId.empty() ? nullptr : placedById(p->parentId);
     }
     return true;
@@ -1434,6 +1489,9 @@ void CanvasPane::setSelection(std::vector<std::string> ids) {
     }
     m_selIds = std::move(norm);
     m_selectedId = m_selIds.empty() ? std::string() : m_selIds.back();
+    // 选中变化后旧放置目标不再可信（尤其画布空白取消选中）：清空，避免
+    // 空白落点回退到上一次容器（WinFrame 置顶时曾把所有新控件吞进窗口）。
+    setPlaceTarget(std::string());
 
     PlacedControl* pc = m_selectedId.empty() ? nullptr : placedById(m_selectedId);
     // Tab 页 Panel：几何由 TabControl 管理——不建手柄（锁死在 Tab 内，禁拖动/缩放）
@@ -1444,7 +1502,22 @@ void CanvasPane::setSelection(std::vector<std::string> ids) {
         m_alignCombo.SetBool(PropertyNames::kEnabled, m_selIds.size() >= 2);
     fillPropertyPanel();
     syncTreeSelection();
+    // 选中切换必须用当前选中的真实类型（不能沿用上一个控件）再决定 tree/flat
+    // 与 ContextMenu 常规组展开；随后全量重建属性树。
+    if (const PlacedControl* selPc = placedById(m_selectedId);
+        selPc && selPc->model) {
+        m_schemaType = selPc->model->props.type;
+    }
+    m_treeDeltas.clear();
+    m_pendingTreeDeltas.clear();
+    m_pendingPropRowsRebuild = false;   // 丢弃上一控件/分组的延迟增量，选中切换全量重建
+    m_rowsBuiltSig.clear();
     rebuildDynamicRows();
+    if (m_treePropsActive && m_propTree.IsValid()) {
+        // 选中切换后属性树回到顶部：保留旧滚动位置会让类型/目标/items 行落在视口外。
+        if (void* h = m_propTree.GetPtr(PropertyNames::kScrollBarProp); h)
+            m_ui->FromHandle(h).SetFloat(PropertyNames::kValue, 0.0f);
+    }
     refreshEventPanel();
     applyStatePreview();   // P0-114：选中变化 → 恢复到新选中（跟随=不强制 ✗）
     if (m_clickHandler) m_clickHandler(m_selectedId, 0, 0);
@@ -1458,12 +1531,21 @@ void CanvasPane::selectBench() {
     m_benchSelected = true;
     m_selIds.clear();
     m_selectedId.clear();
+    setPlaceTarget(std::string());   // 画布空白取消选中：旧容器目标不得继续吞放置
     detachSelHandle();
     updateSelOutlines();
     if (m_alignCombo.IsValid()) m_alignCombo.SetBool(PropertyNames::kEnabled, false);
     fillPropertyPanel();
     syncTreeSelection();
+    m_treeDeltas.clear();
+    m_pendingTreeDeltas.clear();
+    m_pendingPropRowsRebuild = false;   // 丢弃上一控件/分组的延迟增量，选中切换全量重建
+    m_rowsBuiltSig.clear();
     rebuildDynamicRows();
+    if (m_treePropsActive && m_propTree.IsValid()) {
+        if (void* h = m_propTree.GetPtr(PropertyNames::kScrollBarProp); h)
+            m_ui->FromHandle(h).SetFloat(PropertyNames::kValue, 0.0f);
+    }
     refreshEventPanel();
     applyStatePreview();   // P0-114：清选中 → 恢复旧目标 ✓
     if (m_clickHandler) m_clickHandler(std::string(), 0, 0);
@@ -1989,7 +2071,13 @@ void CanvasPane::fillPropertyPanel() {
         for (const auto& id : m_selIds) {
             const PlacedControl* pc = placedById(id);
             if (!pc || !pc->ctl.IsValid()) continue;
-            if (!pc->ctl.GetBool(PropertyNames::kVisible)) allVis = false;
+            const std::string& tp = pc->model->props.type;
+            const bool designAlways = (tp == "context-menu" || tp == "popup" ||
+                                       tp == "dialog" || tp == "confirm-popup" ||
+                                       tp == "win-frame");
+            const bool vis = designAlways ? pc->model->props.visible
+                                          : pc->ctl.GetBool(PropertyNames::kVisible);
+            if (!vis) allVis = false;
             if (!pc->ctl.GetBool(PropertyNames::kEnabled)) allEn = false;
         }
         m_propVisible.SetBool(PropertyNames::kChecked, allVis);
@@ -2020,8 +2108,18 @@ void CanvasPane::fillPropertyPanel() {
         m_propColor.SetString(PropertyNames::kColor, hex);
         m_lastColorHex = hex;
     }
-    // 可见/启用回填（读控件实际值；未选中清零）
-    m_propVisible.SetBool(PropertyNames::kChecked, pc ? pc->ctl.GetBool(PropertyNames::kVisible) : false);
+    // 可见/启用回填（读控件实际值；未选中清零）。Popup/WinFrame 设计期被强制
+    // 显示，回填必须读模型 visible，否则复选框会永远显示为勾选/取消不一致。
+    bool vis = false;
+    if (pc) {
+        const std::string& tp = pc->model->props.type;
+        const bool designAlways = (tp == "context-menu" || tp == "popup" ||
+                                   tp == "dialog" || tp == "confirm-popup" ||
+                                   tp == "win-frame");
+        vis = designAlways ? pc->model->props.visible
+                           : pc->ctl.GetBool(PropertyNames::kVisible);
+    }
+    m_propVisible.SetBool(PropertyNames::kChecked, vis);
     m_propEnabled.SetBool(PropertyNames::kChecked, pc ? pc->ctl.GetBool(PropertyNames::kEnabled) : false);
     // 表达式占位：固定复选框禁用 + 混合态（与 dynamic 表达式行联动 ✗）
     if (m_propVisible.IsValid()) {
@@ -2152,14 +2250,21 @@ void CanvasPane::onColorPicked(unsigned char r, unsigned char g, unsigned char b
 std::string CanvasPane::readCaptionOf(const std::string& id) {
     const ControlModel* m = findModel(id);
     if (!m) return "";
-    std::string capVal = m->props.extended.value("caption", "");
+    const bool win = (m->props.type == "win-frame");
+    std::string capVal = win
+        ? m->props.extended.value("title", m->props.extended.value("caption", ""))
+        : m->props.extended.value("caption", "");
     const PlacedControl* pc = placedById(id);
     if (pc && pc->ctl.IsValid() && m_ui) {
         const std::string& tp = m->props.type;
         if (tp == "check-box" || tp == "win-frame") {
             void* h = pc->ctl.GetPtr(tp == "win-frame"
                 ? PropertyNames::kTitleLabel : PropertyNames::kCaptionLabel);
-            if (h) capVal = m_viewport->FromHandle(h).GetString(PropertyNames::kCaption);
+            if (h) {
+                const std::string labelVal =
+                    m_viewport->FromHandle(h).GetString(PropertyNames::kCaption);
+                if (!labelVal.empty() || capVal.empty()) capVal = labelVal;
+            }
         }
     }
     return capVal;
@@ -2169,13 +2274,25 @@ std::string CanvasPane::readCaptionOf(const std::string& id) {
 void CanvasPane::applyCaptionTo(const std::string& id, const std::string& v) {
     ControlModel* m = findModel(id);
     if (!m) return;
-    m->props.extended["caption"] = v;
+    const std::string& tp = m->props.type;
+    if (tp == "win-frame") {
+        // WinFrame 的持久化键是 title；固定区“文本”行历史上误写 caption，
+        // 导致能改标题栏 Label 但保存/导出丢标题。这里统一写 title 并清理旧键。
+        m->props.extended["title"] = v;
+        m->props.extended.erase("caption");
+    } else {
+        m->props.extended["caption"] = v;
+    }
     PlacedControl* pc = placedById(id);
     if (!pc || !pc->ctl.IsValid()) return;
-    const std::string& tp = m->props.type;
-    if ((tp == "check-box" || tp == "win-frame") && m_ui) {
-        void* h = pc->ctl.GetPtr(tp == "win-frame"
-            ? PropertyNames::kTitleLabel : PropertyNames::kCaptionLabel);
+    if (tp == "win-frame") {
+        // 走宿主 title setter：同时更新 m_title 与内部 title-label，recreate 后不丢。
+        pc->ctl.SetString(PropertyNames::kTitle, v);
+        commitUndo("t:caption");
+        return;
+    }
+    if (tp == "check-box" && m_ui) {
+        void* h = pc->ctl.GetPtr(PropertyNames::kCaptionLabel);
         if (h) {
             m_viewport->FromHandle(h).SetString(PropertyNames::kCaption, v);
             commitUndo("t:caption");   // F2.5：caption 编辑（0.7s 合并）
@@ -2200,6 +2317,19 @@ void CanvasPane::writeColorSlotTo(const std::string& id, const std::string& prop
     const std::string state = (prop.size() > grpName.size() && prop[grpName.size()] == '.')
         ? prop.substr(grpName.size() + 1) : "normal";
     m->props.extended["colors"][grpName][state] = hex8;
+    // CR20261203004：关闭按钮背景色是 WinFrame 内部 Button 的 background，不能走宿主 setColor。
+    if (grpName == "close-button" && m->props.type == "win-frame") {
+        void* cbH = pc->ctl.GetPtr(PropertyNames::kCloseButton);
+        if (cbH) {
+            const char* bgProp = PropertyNames::kBackground;
+            if (state == "hover")         bgProp = PropertyNames::kStateHover;
+            else if (state == "pressed")  bgProp = PropertyNames::kStatePressed;
+            else if (state == "disabled") bgProp = PropertyNames::kStateDisabled;
+            m_viewport->FromHandle(cbH).SetColor(bgProp, c);
+            commitUndo("c:" + grpName);
+            return;
+        }
+    }
     if (grpName == "text" || grpName == "text-shadow") {
         const char* capKey = (m->props.type == "win-frame")
             ? PropertyNames::kTitleLabel : PropertyNames::kCaptionLabel;
@@ -2226,9 +2356,15 @@ void CanvasPane::writeStringPropTo(const std::string& id, const std::string& pro
     if (!m || !pc || !pc->ctl.IsValid()) return;
     const std::string& tp = m->props.type;
     m->props.extended[prop] = v;   // 模型同步（保存数据源——全部字符串键）
-    if (tp == "check-box" || tp == "win-frame") {
-        void* h = pc->ctl.GetPtr(tp == "win-frame"
-            ? PropertyNames::kTitleLabel : PropertyNames::kCaptionLabel);
+    if (tp == "win-frame" && prop == PropertyNames::kTitle) {
+        m->props.extended.erase("caption");   // 旧固定行键清理
+        // 用宿主 title setter（同步 m_title + title-label），保存/导出走 title 键。
+        pc->ctl.SetString(PropertyNames::kTitle, v);
+        commitUndo("t:" + prop);   // F2.5：文本编辑（同键 0.7s 合并——多选批量=一步）
+        return;
+    }
+    if (tp == "check-box" && prop == PropertyNames::kCaption) {
+        void* h = pc->ctl.GetPtr(PropertyNames::kCaptionLabel);
         if (h) {
             m_viewport->FromHandle(h).SetString(PropertyNames::kCaption, v);
             commitUndo("t:" + prop);   // F2.5：文本编辑（同键 0.7s 合并——多选批量=一步）
@@ -2392,7 +2528,41 @@ void CanvasPane::bindContextMenuTarget(const std::string& menuId) {
     target->ctl.SetPtr(PropertyNames::kPropContextMenu, menu->ctl.Handle());
 }
 
+// 预览实例：contextMenuTargets 存于 .csd metadata，不在 serializeLayoutJson 的
+// controls 内。LoadLayout 后按 id 重新绑定到预览实例，右键菜单预览才可用。
+void CanvasPane::ApplyContextMenuTargets(UICornerstone::UICornerstone* ui) {
+    if (!ui) return;
+    for (const auto& [menuId, targetId] : m_contextMenuTargets) {
+        if (menuId.empty() || targetId.empty()) continue;
+        Control menu = ui->FindControl(menuId);
+        if (!menu.IsValid()) continue;
+        Control target;
+        if (targetId == m_benchId)
+            target = ui->Root();
+        else
+            target = ui->FindControl(targetId);
+        if (target.IsValid())
+            target.SetPtr(PropertyNames::kPropContextMenu, menu.Handle());
+    }
+}
+
 static UIColor hexToColor(const std::string& hex);   // 定义见后（拖动恢复段）
+
+// CR20261203006：旧工程/旧布局可能仍用 FontName 枚举旧名（下划线大写），
+// 引擎 applyFontDecl 只认 schema 的 kebab 值；设计器回放/导出统一归一化。
+static std::string normalizeFontName(const std::string& name) {
+    static const std::pair<const char*, const char*> kMap[] = {
+        { "HarmonyOS_Sans_SC_Regular", "harmonyos-sans-sc-regular" },
+        { "HarmonyOS_Sans_SC_Thin",    "harmonyos-sans-sc-thin" },
+        { "MapleMono_NF_CN_Regular",   "maplemono-nf-cn-regular" },
+        { "Muyao_Softbrush",           "muyao-softbrush" },
+        { "Asul_Bold",                 "asul-bold" },
+        { "Quando_Regular",            "quando-regular" },
+    };
+    for (const auto& [legacy, kebab] : kMap)
+        if (ieqNoCase(name, legacy)) return kebab;
+    return name;
+}
 
 // 结构化：行式文本 → 非空行清单（\r 忽略）。
 static std::vector<std::string> splitNonEmptyLines(const std::string& text) {
@@ -3882,7 +4052,25 @@ static float propTreeLabelWidth(float boxW, float need = 0.0f, float userW = 0.0
 static float propTreeNeededLabelWidth(const std::vector<PropTreeSpecNode>& specs,
                                       int* outMaxDepth = nullptr) {
     std::unordered_map<std::string, std::string> parentOf;
-    for (const auto& s : specs) parentOf[s.id] = s.parent;
+    std::unordered_map<std::string, bool> expandedOf;
+    for (const auto& s : specs) {
+        parentOf[s.id] = s.parent;
+        expandedOf[s.id] = s.expanded;
+    }
+    // 引擎 m_maxLabelStart 只统计扁平化后真正可见的行；收起组内的占位/子节点
+    // 不参与。若把占位节点也算进最大深度，splitter 会右移一个缩进，压住顶层
+    // 动态行编辑器（展开组后占位变真行，又恢复正常）。
+    auto visibleOf = [&](const std::string& id) {
+        std::string p = parentOf.count(id) ? parentOf[id] : std::string();
+        int guard = 0;
+        while (!p.empty() && guard++ < 16) {
+            auto eit = expandedOf.find(p);
+            if (eit != expandedOf.end() && !eit->second) return false;
+            auto pit = parentOf.find(p);
+            p = (pit != parentOf.end()) ? pit->second : std::string();
+        }
+        return true;
+    };
     auto depthOf = [&](const std::string& id) {
         int d = 0;
         std::string p = parentOf.count(id) ? parentOf[id] : std::string();
@@ -3897,6 +4085,7 @@ static float propTreeNeededLabelWidth(const std::vector<PropTreeSpecNode>& specs
     float need = 0.0f;
     int maxDepth = 0;
     for (const auto& s : specs) {
+        if (!visibleOf(s.id)) continue;
         const int d = depthOf(s.id);
         maxDepth = std::max(maxDepth, d);
         need = std::max(need, propLabelTextWidth(s.label) + d * 12.0f + 12.0f);
@@ -4313,6 +4502,22 @@ void CanvasPane::buildPropertyTree() {
     if (!m_propTree.IsValid()) return;
 
     const UIRect box = m_propDynamic.GetRect();
+    // 全量重建前先把挂树编辑器摘回 propDynamic：TreeViewClearItems 会销毁
+    // 仍挂在其节点上的编辑器控件，导致切换控件后标签可见但输入控件全部空白
+    // （收起/展开走增量路径所以正常）。只回迁编辑器，不切换模式/不清树。
+    for (auto& [kind, c] : m_rowPool) {
+        if (!c.IsValid()) continue;
+        if (m_treeAttachedHandles.count(c.Handle()) == 0) continue;
+        m_propDynamic.AddChild(c);
+        auto bit = m_treeCaptionBackup.find(c.Handle());
+        if (bit != m_treeCaptionBackup.end()) {
+            c.SetString(PropertyNames::kCaption, bit->second);
+            m_treeCaptionBackup.erase(bit);
+        }
+    }
+    m_treeAttachedHandles.clear();
+    m_treeEditorNode.clear();
+    m_treeCaptionBackup.clear();
     m_propTree.SetRect(0, 0, box.w, box.h);
     m_propTree.SetBool(PropertyNames::kVisible, true);
 
@@ -4329,6 +4534,10 @@ void CanvasPane::buildPropertyTree() {
     });
     m_propTreeLabelNeed = propTreeNeededLabelWidth(specs, &m_propTreeMaxDepth);
     applyPropTreeLabelWidth();
+    // 全量重建会更新 maxDepth/标签列宽，splitter 的 x 依赖二者；此处不同步会
+    // 停留在上一控件的旧分界，压住顶层动态行编辑器（展开走 delta 会同步，故
+    // 用户表现为“展开分组后反而正常”）。
+    syncPropSplitter();
 
     // 全部先按展开创建（addChild 对收起父节点会自动展开）；最后按状态收起
     std::unordered_set<UIControlHandle> attachedNow;
@@ -5378,13 +5587,16 @@ void CanvasPane::rebuildDynamicRows() {
     }
     PlacedControl* pc = placedById(m->props.id);
     if (!pc || !pc->ctl.IsValid()) { hideUnusedPoolRows(); return; }
+    m_schemaType = m->props.type;   // 必须先于 tree/flat 判定（此前用上一个控件的类型）
     if (isComponentType(m->props.type)) {   // 组件实例：props 动态行（输入/勾选 ✗）
         m_treePropsActive = false;
         setPropTreeMode(false);
         buildComponentPropRows(*const_cast<ControlModel*>(m));
         return;
     }
-    // 普通控件：树行模式（bench/组件仍走原平铺行）；树创建失败则回退平铺
+    // 普通控件：树行模式（bench/组件仍走原平铺行）；树创建失败则回退平铺。
+    // ContextMenu 使用平铺行：TreeView 在“组已展开 + 切换控件”时编辑器重建不稳定
+    // （items/anchor/close-on-click-outside/droppable 等组内行不显示）。
     ensurePropTree();
     m_treePropsActive = m_propTree.IsValid();
     setPropTreeMode(m_treePropsActive);
@@ -5482,7 +5694,6 @@ void CanvasPane::rebuildDynamicRows() {
     m_dynScroll.SetBool(PropertyNames::kVisible, true);
 
     m_schemaTarget = pc->ctl;
-    m_schemaType = m->props.type;
     // 无文字概念的控件（图片/动画）：固定区 caption 行隐藏（背景色行已退役——
     // 背景色统一走动态区 colors.background.normal 色槽）
     const bool noText = (m_schemaType == "image" || m_schemaType == "animation");
@@ -5569,6 +5780,21 @@ void CanvasPane::rebuildDynamicRows() {
         }
         kvs.push_back({it.key(), &it.value()});
     }
+    // Splitter 两侧链接使用专项控件行（写入模型 + 引擎 SetPtr），
+    // 不再生成通用字符串行，避免“改字符串不联动”的歧义。
+    if (m_schemaType == "splitter" && m_selIds.size() == 1) {
+        kvs.erase(std::remove_if(kvs.begin(), kvs.end(), [](const auto& kv) {
+            return kv.first == PropertyNames::kFirstLinked ||
+                   kv.first == PropertyNames::kSecondLinked;
+        }), kvs.end());
+    }
+    // Dialog/ConfirmPopup 的按钮对象由专项文本行编辑，不再生成通用对象行。
+    if ((m_schemaType == "dialog" || m_schemaType == "confirm-popup") &&
+        m_selIds.size() == 1) {
+        kvs.erase(std::remove_if(kvs.begin(), kvs.end(), [](const auto& kv) {
+            return kv.first == "confirm-button" || kv.first == "cancel-button";
+        }), kvs.end());
+    }
     // P2 多选：仅保留全部选中类型的共有键（同类型=全集；交集空则只有组标题/类型行）
     if (m_selIds.size() > 1) {
         std::set<std::string> common = schemaKeySet(defs, m->props.type);
@@ -5589,6 +5815,7 @@ void CanvasPane::rebuildDynamicRows() {
     const bool shapeGroupOrder = (m_schemaType == "shape");
     auto groupOf = [shapeGroupOrder](const std::string& key) -> int {
         if (key == "colors@background") return 0;                    // 背景色
+        if (key == "colors@close-button") return 0;                  // CR20261203004：关闭按钮背景并入背景色
         if (key == "colors@border") return 1;                        // 边框色
         if (key == "colors@text" || key == "colors@text-shadow") return 2;  // 字体及阴影
         std::string p0 = jsonKeyToProp(key);
@@ -5625,6 +5852,190 @@ void CanvasPane::rebuildDynamicRows() {
         ++rows;
         genKeys += " [类型:" + typeName + "]";
     }
+
+    if (m_schemaType == "context-menu" && m_selIds.size() == 1) {
+        makeLabel(u8"目标控件 id");
+        Control cb = takePoolRow("ctx:target", [&] {
+            return m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
+        });
+        cb.SetRect(kPropInsetX, y, rowW, ctlH);
+        cb.SetBool(PropertyNames::kEditable, true);   // 允许手填 id
+        cb.SetInt(PropertyNames::kFontSize, 18);
+        m_ui->ComboBoxClearItems(cb);   // 行池复用：必须清旧项，否则索引映射错位 ✗
+        std::vector<std::string> targetIds;
+        targetIds.push_back(m_benchId);
+        m_ui->ComboBoxAddItem(cb, u8"画布：" + m_benchId, m_benchId);
+        for (const auto& it : m_items) {
+            if (!it.model || it.model->props.id == m_selectedId) continue;
+            targetIds.push_back(it.model->props.id);
+            m_ui->ComboBoxAddItem(cb, it.model->props.id + u8"  [" + it.model->props.type + u8"]",
+                                  it.model->props.id);
+        }
+        auto it = m_contextMenuTargets.find(m_selectedId);
+        const std::string cur = it == m_contextMenuTargets.end() ? std::string() : it->second;
+        cb.SetString(PropertyNames::kTextContent, cur);
+        auto applyTarget = [this, cb](const std::string& targetIn) {
+            ControlModel* m = findModel(m_selectedId);
+            if (!m || m->props.type != "context-menu") return;
+            const std::string target = targetIn;
+            if (target.empty()) m_contextMenuTargets.erase(m_selectedId);
+            else if (target != m_benchId && !placedById(target)) {
+                setStatusHint(u8"ContextMenu 目标控件不存在：" + target);
+                return;
+            } else m_contextMenuTargets[m_selectedId] = target;
+            bindContextMenuTarget(m_selectedId);
+            commitUndo("ctx-target");
+        };
+        cb.SetCallback(PropertyNames::kEventSelectionChanged,
+                       [this, cb, applyTarget, targetIds](const Event&) {
+            const int idx = cb.GetInt(PropertyNames::kSelectedIndex);
+            const std::string target =
+                (idx >= 0 && idx < (int)targetIds.size()) ? targetIds[(size_t)idx]
+                                                         : cb.GetString(PropertyNames::kTextContent);
+            applyTarget(target);
+        });
+        cb.SetCallback(PropertyNames::kEventTextChanged,
+                       [this, cb, applyTarget](const Event&) {
+            applyTarget(cb.GetString(PropertyNames::kTextContent));
+        });
+        m_dynamicRows.push_back(cb);
+        m_dynamicRowY.push_back(y);
+        y += ctlH + rowGap;
+        ++rows;
+        genKeys += " ctx:target";
+    }
+
+
+    if ((m_schemaType == "dialog" || m_schemaType == "confirm-popup") &&
+        m_selIds.size() == 1) {
+        auto buttonText = [&](const char* key, const char* fallback) {
+            const auto it = m->props.extended.find(key);
+            if (it != m->props.extended.end() && it->is_object())
+                return it->value("text", std::string(fallback));
+            return std::string(fallback);
+        };
+        auto makeButtonTextRow = [&](const char* jsonKey, const char* engineKey,
+                                     const char* label, const char* fallback) {
+            makeLabel(label);
+            Control eb = takePoolRow(std::string("dlgbtn:") + jsonKey, [&] {
+                return m_ui->CreateEditBox(kPropInsetX, y, rowW, ctlH);
+            });
+            eb.SetRect(kPropInsetX, y, rowW, ctlH);
+            eb.SetString(PropertyNames::kTextContent, buttonText(jsonKey, fallback));
+            eb.SetCallback(PropertyNames::kEventTextChanged,
+                           [this, jsonKey, engineKey](const Event& e) {
+                ControlModel* mm = findModel(m_selectedId);
+                if (!mm) return;
+                auto& obj = mm->props.extended[jsonKey];
+                if (!obj.is_object()) obj = nlohmann::json::object();
+                obj["text"] = e.GetTextChanged();
+                if (PlacedControl* pc = placedById(m_selectedId);
+                    pc && pc->ctl.IsValid())
+                    pc->ctl.SetString(engineKey, e.GetTextChanged());
+                commitUndo("t:" + std::string(jsonKey));
+            });
+            m_dynamicRows.push_back(eb);
+            m_dynamicRowY.push_back(y);
+            y += ctlH + rowGap;
+            ++rows;
+            genKeys += " ";
+            genKeys += jsonKey;
+        };
+        makeButtonTextRow("confirm-button", PropertyNames::kConfirmText,
+                          u8"确认按钮文本", u8"确定");
+        if (m_schemaType == "dialog")
+            makeButtonTextRow("cancel-button", PropertyNames::kCancelText,
+                              u8"取消按钮文本", u8"取消");
+        {
+            makeLabel(u8"显示确认按钮");
+            Control ck = takePoolRow("dlgbtn:confirm-visible", [&] {
+                return m_ui->CreateCheckBox("", kPropInsetX, y, 24, kPropCheckH);
+            });
+            ck.SetRect(kPropInsetX, y, 24, kPropCheckH);
+            bool vis = true;
+            const auto it = m->props.extended.find("confirm-button");
+            if (it != m->props.extended.end() && it->is_object())
+                vis = it->value("visible", true);
+            ck.SetBool(PropertyNames::kChecked, vis);
+            ck.SetCallback(PropertyNames::kEventCheckChanged, [this](const Event& e) {
+                ControlModel* mm = findModel(m_selectedId);
+                if (!mm) return;
+                const bool v = e.GetCheckState() != 0;
+                auto& obj = mm->props.extended["confirm-button"];
+                if (!obj.is_object()) obj = nlohmann::json::object();
+                obj["visible"] = v;
+                if (PlacedControl* pc = placedById(m_selectedId);
+                    pc && pc->ctl.IsValid())
+                    pc->ctl.SetBool(PropertyNames::kConfirmVisible, v);
+                commitUndo("t:confirm-button.visible");
+            });
+            m_dynamicRows.push_back(ck);
+            m_dynamicRowY.push_back(y);
+            y += kPropCheckH + rowGap;
+            ++rows;
+            genKeys += " confirm-button.visible";
+        }
+    }
+    if (m_schemaType == "splitter" && m_selIds.size() == 1) {
+        auto makeLinkRow = [&](const char* key, const char* label) {
+            makeLabel(label);
+            Control cb = takePoolRow(std::string("split:") + key, [&] {
+                return m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
+            });
+            cb.SetRect(kPropInsetX, y, rowW, ctlH);
+            cb.SetBool(PropertyNames::kEditable, true);
+            cb.SetInt(PropertyNames::kFontSize, 18);
+            m_ui->ComboBoxClearItems(cb);
+            std::vector<std::string> ids;
+            ids.push_back("");
+            m_ui->ComboBoxAddItem(cb, u8"（未设置）", "");
+            for (const auto& it : m_items) {
+                if (!it.model || it.model->props.id == m_selectedId) continue;
+                ids.push_back(it.model->props.id);
+                m_ui->ComboBoxAddItem(cb, it.model->props.id + u8"  [" +
+                                          it.model->props.type + u8"]",
+                                      it.model->props.id);
+            }
+            cb.SetString(PropertyNames::kTextContent,
+                         m->props.extended.value(key, std::string()));
+            auto applyLink = [this, key](const std::string& target) {
+                ControlModel* mm = findModel(m_selectedId);
+                if (!mm) return;
+                if (target.empty()) mm->props.extended.erase(key);
+                else mm->props.extended[key] = target;
+                if (!target.empty()) {
+                    if (PlacedControl* pc = placedById(m_selectedId);
+                        pc && pc->ctl.IsValid()) {
+                        if (PlacedControl* tp = placedById(target);
+                            tp && tp->ctl.IsValid())
+                            pc->ctl.SetPtr(key, tp->ctl.Handle());
+                    }
+                }
+                commitUndo("split:" + std::string(key));
+            };
+            cb.SetCallback(PropertyNames::kEventSelectionChanged,
+                           [this, cb, ids, applyLink](const Event&) {
+                const int idx = cb.GetInt(PropertyNames::kSelectedIndex);
+                const std::string target =
+                    (idx >= 0 && idx < (int)ids.size())
+                        ? ids[(size_t)idx] : cb.GetString(PropertyNames::kTextContent);
+                applyLink(target);
+            });
+            cb.SetCallback(PropertyNames::kEventTextChanged,
+                           [this, cb, applyLink](const Event&) {
+                applyLink(cb.GetString(PropertyNames::kTextContent));
+            });
+            m_dynamicRows.push_back(cb);
+            m_dynamicRowY.push_back(y);
+            y += ctlH + rowGap;
+            ++rows;
+            genKeys += " ";
+            genKeys += key;
+        };
+        makeLinkRow(PropertyNames::kFirstLinked, u8"第一侧控件 id");
+        makeLinkRow(PropertyNames::kSecondLinked, u8"第二侧控件 id");
+    }
+
     // 槽控件通用对齐（schema alignment 在普通面板 kSkip 中，这里为槽属性补齐）
     if (m_slotPropEditActive && m_slotPropPlaced.model &&
         (m_schemaType == "label" || m_schemaType == "button" ||
@@ -5932,13 +6343,40 @@ void CanvasPane::rebuildDynamicRows() {
             // 子组归属四分组（background→背景色、border→边框色、text/text-shadow→字体及阴影）
             const auto colorGroupsAll =
                 resolveColorGroups((*m_schema)["$defs"], def);
-            const std::string owner = (colorSubGrp == "background") ? "背景色"
+            const std::string owner = (colorSubGrp == "background" ||
+                                       colorSubGrp == "close-button") ? "背景色"
                                     : (colorSubGrp == "border") ? "边框色"
                                     : "字体及阴影";
             if (groupCollapsed(owner)) continue;   // 收起：不创建该组色槽
             auto itg = colorGroupsAll.find(colorSubGrp);
             if (itg == colorGroupsAll.end()) continue;
             const auto& [grpName, states] = *itg;
+            // CR20261203004：close-button 色槽的真实目标是内部 Button 的 background；
+            // text/text-shadow 也走内部 Label。统一回读，避免各处重复分支。
+            auto readColorState = [this](const Control& target, const std::string& grp,
+                                         const std::string& st,
+                                         const std::string& prop) -> UIColor {
+                if (grp == "close-button" && m_schemaType == "win-frame" &&
+                    target.IsValid()) {
+                    void* h = target.GetPtr(PropertyNames::kCloseButton);
+                    if (h) {
+                        UIStateColor bg = m_viewport->FromHandle(h)
+                                              .GetStateColor(PropertyNames::kBackground);
+                        if (st == "hover")    return bg.hover;
+                        if (st == "pressed")  return bg.pressed;
+                        if (st == "disabled") return bg.disabled;
+                        return bg.normal;
+                    }
+                }
+                if ((grp == "text" || grp == "text-shadow") && m_ui) {
+                    const char* capKey = (m_schemaType == "win-frame")
+                        ? PropertyNames::kTitleLabel : PropertyNames::kCaptionLabel;
+                    void* h = target.GetPtr(capKey);
+                    return h ? m_viewport->FromHandle(h).GetColor(prop.c_str())
+                             : target.GetColor(prop.c_str());
+                }
+                return target.GetColor(prop.c_str());
+            };
         bool hasShadow = def.contains("properties") &&
                          def["properties"].contains("shadow");
         // P2 多选：全部选中类型都声明 shadow 才生成阴影段（交集语义）
@@ -6154,20 +6592,7 @@ void CanvasPane::rebuildDynamicRows() {
                     const std::string prop = gk + (st == "normal"
                         ? std::string() : ("." + st));
                     const std::string lbl = grpName + "." + st;
-                    // 内部文本 Label 的暴露键按类型分派：WinFrame 用其专有 title-label
-                    // （caption-label 不为其发明新键——92 键一致性），其余用 caption-label
-                    const char* capKey = (m_schemaType == "win-frame")
-                        ? PropertyNames::kTitleLabel : PropertyNames::kCaptionLabel;
-                    // 回读：text/textShadow 组的实际色在内部 Label 上
-                    // （Button 基类字段不反映直控结果）——从其读
-                    UIColor cc;
-                    if ((grpName == "text" || grpName == "text-shadow") && m_ui) {
-                        void* capH = m_schemaTarget.GetPtr(capKey);
-                        cc = capH ? m_viewport->FromHandle(capH).GetColor(prop.c_str())
-                                  : m_schemaTarget.GetColor(prop.c_str());
-                    } else {
-                        cc = m_schemaTarget.GetColor(prop.c_str());
-                    }
+                    UIColor cc = readColorState(m_schemaTarget, grpName, st, prop);
                     const std::string state = (prop.size() > grpName.size() &&
                                                prop[grpName.size()] == '.')
                         ? prop.substr(grpName.size() + 1) : "normal";
@@ -6183,7 +6608,7 @@ void CanvasPane::rebuildDynamicRows() {
                                           !cs[grpName][state].get<std::string>().empty();
                         }
                         if (!explicitSet && state != "normal")
-                            cc = m_schemaTarget.GetColor((grpName + ".normal").c_str());
+                            cc = readColorState(m_schemaTarget, grpName, "normal", grpName);
                     }
                     char hex[12];
                     std::snprintf(hex, sizeof(hex), "#%02X%02X%02X%02X",
@@ -6234,16 +6659,9 @@ void CanvasPane::rebuildDynamicRows() {
                     ++rows;
                     genKeys += " " + lbl;
                     // E：刷值闭包（同类型复用时重读色值回填槽）
-                    m_rowRefreshers.push_back([this, cp, prop, grpName, gk, st, capKey]() mutable {
+                    m_rowRefreshers.push_back([this, cp, prop, grpName, st, readColorState]() mutable {
                         // 表达式槽也回填回退色（仅显示；取色器回调按同色忽略，不覆盖占位符 ✗）
-                        UIColor cc2;
-                        if ((grpName == "text" || grpName == "text-shadow") && m_ui) {
-                            void* capH = m_schemaTarget.GetPtr(capKey);
-                            cc2 = capH ? m_viewport->FromHandle(capH).GetColor(prop.c_str())
-                                       : m_schemaTarget.GetColor(prop.c_str());
-                        } else {
-                            cc2 = m_schemaTarget.GetColor(prop.c_str());
-                        }
+                        UIColor cc2 = readColorState(m_schemaTarget, grpName, st, prop);
                         char hex2[12];
                         std::snprintf(hex2, sizeof(hex2), "#%02X%02X%02X%02X",
                                       cc2.r, cc2.g, cc2.b, cc2.a);
@@ -8093,57 +8511,6 @@ void CanvasPane::rebuildDynamicRows() {
 
     // 行池：本趟未用行隐藏（保留常驻）；复用行统一刷值（读当前选中回填——
     // 新建行的创建期赋值冗余但无害，复用行由此拿到新控件值）
-    if (m_schemaType == "context-menu" && m_selIds.size() == 1) {
-        makeLabel(u8"目标控件 id");
-        Control cb = takePoolRow("ctx:target", [&] {
-            return m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
-        });
-        cb.SetRect(kPropInsetX, y, rowW, ctlH);
-        cb.SetBool(PropertyNames::kEditable, true);   // 允许手填 id
-        cb.SetInt(PropertyNames::kFontSize, 18);
-        m_ui->ComboBoxClearItems(cb);   // 行池复用：必须清旧项，否则索引映射错位 ✗
-        std::vector<std::string> targetIds;
-        targetIds.push_back(m_benchId);
-        m_ui->ComboBoxAddItem(cb, u8"画布：" + m_benchId, m_benchId);
-        for (const auto& it : m_items) {
-            if (!it.model || it.model->props.id == m_selectedId) continue;
-            targetIds.push_back(it.model->props.id);
-            m_ui->ComboBoxAddItem(cb, it.model->props.id + u8"  [" + it.model->props.type + u8"]",
-                                  it.model->props.id);
-        }
-        auto it = m_contextMenuTargets.find(m_selectedId);
-        const std::string cur = it == m_contextMenuTargets.end() ? std::string() : it->second;
-        cb.SetString(PropertyNames::kTextContent, cur);
-        auto applyTarget = [this, cb](const std::string& targetIn) {
-            ControlModel* m = findModel(m_selectedId);
-            if (!m || m->props.type != "context-menu") return;
-            const std::string target = targetIn;
-            if (target.empty()) m_contextMenuTargets.erase(m_selectedId);
-            else if (target != m_benchId && !placedById(target)) {
-                setStatusHint(u8"ContextMenu 目标控件不存在：" + target);
-                return;
-            } else m_contextMenuTargets[m_selectedId] = target;
-            bindContextMenuTarget(m_selectedId);
-            commitUndo("ctx-target");
-        };
-        cb.SetCallback(PropertyNames::kEventSelectionChanged,
-                       [this, cb, applyTarget, targetIds](const Event&) {
-            const int idx = cb.GetInt(PropertyNames::kSelectedIndex);
-            const std::string target =
-                (idx >= 0 && idx < (int)targetIds.size()) ? targetIds[(size_t)idx]
-                                                         : cb.GetString(PropertyNames::kTextContent);
-            applyTarget(target);
-        });
-        cb.SetCallback(PropertyNames::kEventTextChanged,
-                       [this, cb, applyTarget](const Event&) {
-            applyTarget(cb.GetString(PropertyNames::kTextContent));
-        });
-        m_dynamicRows.push_back(cb);
-        m_dynamicRowY.push_back(y);
-        y += ctlH + rowGap;
-        ++rows;
-        genKeys += " ctx:target";
-    }
     hideUnusedPoolRows();
     // 折叠/展开增量重建：行值未变化——跳过 refresher，保留当前编辑器焦点/未提交文本（P2-1）
     if (m_treeDeltas.empty() && !m_rowRefreshers.empty())
@@ -9541,6 +9908,13 @@ static std::string toolboxIdOf(const std::string& type) {
 // 单个模型 → 引擎兼容属性 JSON（不含 children；保存 .csd 与导出 JSON 共用）。
 // schema 感知：仅导出该类型 def（+common）声明的键——strict 校验零外溢
 // （模型含放置期记账键如 font-size/caption，类型不支持时不得外发）。
+// 控件树节点标签文本：WinFrame 的持久化标题键是 title（旧工程兼容 caption）。
+static std::string treeNodeCaptionOf(const ControlModel& m) {
+    if (m.props.type == "win-frame")
+        return m.props.extended.value("title", m.props.extended.value("caption", ""));
+    return m.props.extended.value("caption", "");
+}
+
 static nlohmann::json modelPropsJson(const ControlModel& m, const nlohmann::json& defs) {
     nlohmann::json j;
     j["type"] = m.props.type;
@@ -9588,14 +9962,28 @@ static nlohmann::json modelPropsJson(const ControlModel& m, const nlohmann::json
         if (!out.empty()) j["colors"] = std::move(out);
     }
     if (ex.contains("caption") && isSupported("caption")) j["caption"] = ex["caption"];
+    // WinFrame 持久化键为 title；旧工程可能只有 caption（固定区旧写路径）——导出兼容迁移。
+    if (m.props.type == "win-frame" && !ex.contains("title") &&
+        ex.contains("caption") && ex["caption"].is_string())
+        j["title"] = ex["caption"];
     // 字体：对象形态 {name,size} + 顶层 font-size 双发（各类型解析器覆盖面差异：
     // label/button/edit-box/combo-box 读 font 对象；list-view/status-bar/tab-control 读顶层）
     const bool wantFont = (ex.contains("font") && isSupported("font")) ||
                           (ex.contains("font-size") && isSupported("font-size"));
     if (wantFont) {
         nlohmann::json f = nlohmann::json::object();
-        if (ex.contains("font") && ex["font"].is_string() && isSupported("font"))
-            f["name"] = ex["font"];
+        if (ex.contains("font") && isSupported("font")) {
+            if (ex["font"].is_string()) {
+                f["name"] = normalizeFontName(ex["font"].get<std::string>());
+            } else if (ex["font"].is_object()) {
+                const auto& fo = ex["font"];
+                if (fo.contains("name") && fo["name"].is_string())
+                    f["name"] = normalizeFontName(fo["name"].get<std::string>());
+                if (fo.contains("size") && fo["size"].is_number())
+                    f["size"] = (int)fo["size"].get<float>();
+                if (fo.contains("style")) f["style"] = fo["style"];
+            }
+        }
         if (ex.contains("font-size") && ex["font-size"].is_number() && isSupported("font-size"))
             f["size"] = (int)ex["font-size"].get<float>();
         if (!f.empty()) j["font"] = std::move(f);
@@ -9703,17 +10091,38 @@ nlohmann::json CanvasPane::serializeLayoutJson(bool stripThemeDefaults) const {
             jj["tabs"] = std::move(tabsOut);
             return jj;   // 不输出 children（页 Panel 已入 tabs[i].page）
         }
-        nlohmann::json kids = nlohmann::json::array();
+        std::vector<const ControlModel*> childModels;
         for (const auto& it : m_items)
             if (it.parentId == m.props.id &&
                 !it.model->props.extended.contains("_compGhost"))
-                kids.push_back(node(*it.model));
+                childModels.push_back(it.model.get());
+        // 显式链接 Splitter 的解析依赖“两侧面板先出现”：普通容器里把带
+        // first-linked/second-linked 的 Splitter 稳定后移；flow 容器保持原顺序。
+        const bool flowParent = m.props.extended.value("layout", std::string()) == "h-flow" ||
+                                m.props.extended.value("layout", std::string()) == "v-flow";
+        if (!flowParent) {
+            std::stable_partition(childModels.begin(), childModels.end(),
+                                  [](const ControlModel* cm) {
+                return !(cm->props.type == "splitter" &&
+                         cm->props.extended.contains("first-linked") &&
+                         cm->props.extended.contains("second-linked"));
+            });
+        }
+        nlohmann::json kids = nlohmann::json::array();
+        for (const ControlModel* cm : childModels) kids.push_back(node(*cm));
         if (!kids.empty()) jj["children"] = std::move(kids);
         return jj;
     };
-    nlohmann::json arr = nlohmann::json::array();
+    std::vector<const ControlModel*> roots;
     for (const auto& it : m_items)
-        if (it.parentId.empty()) arr.push_back(node(*it.model));
+        if (it.parentId.empty()) roots.push_back(it.model.get());
+    std::stable_partition(roots.begin(), roots.end(), [](const ControlModel* cm) {
+        return !(cm->props.type == "splitter" &&
+                 cm->props.extended.contains("first-linked") &&
+                 cm->props.extended.contains("second-linked"));
+    });
+    nlohmann::json arr = nlohmann::json::array();
+    for (const ControlModel* cm : roots) arr.push_back(node(*cm));
     j["controls"] = std::move(arr);
     if (!m_components.empty()) j["components"] = m_components;   // 组件定义（引擎顶层键 ✗）
     if (!m_theme.empty()) j["theme"] = m_theme;                  // 项目全局主题（fonts/colors）
@@ -9765,6 +10174,12 @@ void CanvasPane::applyModelToEngine(PlacedControl& pc) {
     ControlModel& m = *pc.model;
     Control ctl = pc.ctl;
     auto& ex = m.props.extended;
+    if (m.props.type == "win-frame") {
+        // 旧工程固定区“文本”行写的是 caption；载入时迁移到 title。
+        if (!ex.contains("title") && ex.contains("caption") && ex["caption"].is_string())
+            ex["title"] = ex["caption"];
+        ex.erase("caption");
+    }
     // 导入归一：树/状态栏项 background-color 对象形态（{normal,hover}——引擎导出/外部
     // 布局口径）拆回独立键（编辑模型口径：background-color 串 + hover-background-color）
     if (m.props.type == "tree-view" || m.props.type == "status-bar") {
@@ -9803,8 +10218,12 @@ void CanvasPane::applyModelToEngine(PlacedControl& pc) {
             }
         }
     }
-    if (ex.contains("caption") && ex["caption"].is_string())
+    if (m.props.type == "win-frame") {
+        if (ex.contains("title") && ex["title"].is_string())
+            ctl.SetString(PropertyNames::kTitle, ex["title"].get<std::string>());
+    } else if (ex.contains("caption") && ex["caption"].is_string()) {
         applyCaptionTo(m.props.id, ex["caption"].get<std::string>());
+    }
     // P0-109/模板：阴影 {enabled,offset}（bool/字符串占位/对象）→ 引擎
     if (ex.contains("shadow")) {
         const auto& sv = ex["shadow"];
@@ -9898,8 +10317,21 @@ void CanvasPane::applyModelToEngine(PlacedControl& pc) {
         if (bs.contains("disabled")) applyShadowState("disabled", bs["disabled"]);
     }
     // 字体（运行时通用通道：kFont 字符串别名 + kFontSize）
-    if (ex.contains("font") && ex["font"].is_string())
-        ctl.SetString(PropertyNames::kFont, ex["font"].get<std::string>());
+    // 兼容布局/导出形态 font{name,size}：打开工程后 extended["font"] 是对象，
+    // 此前只处理 string 会丢失标题字体；顶层 font-size 仍优先。
+    if (ex.contains("font")) {
+        if (ex["font"].is_string()) {
+            ctl.SetString(PropertyNames::kFont,
+                          normalizeFontName(ex["font"].get<std::string>()));
+        } else if (ex["font"].is_object()) {
+            const auto& f = ex["font"];
+            if (f.contains("name") && f["name"].is_string())
+                ctl.SetString(PropertyNames::kFont,
+                              normalizeFontName(f["name"].get<std::string>()));
+            if (f.contains("size") && f["size"].is_number())
+                ctl.SetInt(PropertyNames::kFontSize, (int)f["size"].get<float>());
+        }
+    }
     if (ex.contains("font-size") && ex["font-size"].is_number())
         ctl.SetInt(PropertyNames::kFontSize, ex["font-size"].get<int>());
     // CR20261116001/CR20261127003：内嵌 Label 配置回放（Button/CheckBox caption-label）。
@@ -10037,9 +10469,42 @@ void CanvasPane::applyModelToEngine(PlacedControl& pc) {
         }
     }
 
+    // Dialog/ConfirmPopup：回放嵌套按钮对象（schema 用 confirm-button/cancel-button，
+    // 属性面板文本行写同一份模型；编辑画布需即时显示自定义文本）。
+    if (m.props.type == "dialog" || m.props.type == "confirm-popup") {
+        auto applyButton = [&](const char* key, const char* textProp,
+                               const char* visibleProp) {
+            const auto it = ex.find(key);
+            if (it == ex.end() || !it->is_object()) return;
+            if (it->contains("text") && (*it)["text"].is_string())
+                ctl.SetString(textProp, (*it)["text"].get<std::string>());
+            if (visibleProp && it->contains("visible") && (*it)["visible"].is_boolean())
+                ctl.SetBool(visibleProp, (*it)["visible"].get<bool>());
+        };
+        applyButton("confirm-button", PropertyNames::kConfirmText,
+                    PropertyNames::kConfirmVisible);
+        if (m.props.type == "dialog")
+            applyButton("cancel-button", PropertyNames::kCancelText, nullptr);
+    }
+
+    // Splitter 显式链接：编辑画布同样需要引擎指针（预览由 JSON 链接）。
+    if (m.props.type == "splitter") {
+        auto applyLink = [&](const char* key) {
+            const auto it = ex.find(key);
+            if (it == ex.end() || !it->is_string()) return;
+            const std::string target = it->get<std::string>();
+            if (PlacedControl* tp = placedById(target);
+                tp && tp->ctl.IsValid())
+                ctl.SetPtr(key, tp->ctl.Handle());
+        };
+        applyLink(PropertyNames::kFirstLinked);
+        applyLink(PropertyNames::kSecondLinked);
+    }
+
     // 设计器编辑态常显：这些控件运行时/模型可为隐藏，但编辑画布必须可见。
     if (m.props.type == "context-menu" || m.props.type == "popup" ||
-        m.props.type == "dialog" || m.props.type == "win-frame")
+        m.props.type == "dialog" || m.props.type == "confirm-popup" ||
+        m.props.type == "win-frame")
         ctl.SetBool(PropertyNames::kVisible, 1);
 }
 
@@ -10352,7 +10817,7 @@ bool CanvasPane::buildFromLayoutJson(const nlohmann::json& layout, bool useViewp
                                                 // Tab 属性/配色/引擎页挂载全部丢失）
         const std::string cap = isComp
             ? (u8"[组件] " + m_items[selfIdx].model->props.type)
-            : m_items[selfIdx].model->props.extended.value("caption", "");
+            : treeNodeCaptionOf(*m_items[selfIdx].model);
         syncTreeAdd(pid, id, cap + " " + id);
         ++count;
         for (auto& k : kids) walk(std::move(k), id);
@@ -10469,11 +10934,15 @@ bool CanvasPane::OpenProject(const std::string& path) {
 }
 
 // F4.4/F7.2：代码导出文本生成器（ExportLayout 事件侧车与 ExportCode 共用）
-std::string CanvasPane::buildEventsHeaderText() const {
+std::string CanvasPane::buildEventsHeaderText(bool cppBinding) const {
     std::string out = "// events.h - Auto-generated by CornerstoneDesigner\n"
                       "#pragma once\n"
                       "#include \"UICornerstoneAPI.h\"\n"
                       "#ifdef __cplusplus\nextern \"C\" {\n#endif\n";
+    if (!cppBinding) {
+        out += "/* C 导出工程：main 创建实例后赋值；handler 可直接 FindControl(g_inst, ...)。 */\n"
+               "extern UIInstance g_inst;\n\n";
+    }
     std::vector<std::string> seen;
     for (const auto& b : collectEventBindings())
         if (std::find(seen.begin(), seen.end(), b.handler) == seen.end()) {
@@ -10495,13 +10964,30 @@ std::string CanvasPane::buildEventsHeaderText() const {
         }
     }
     out += "#ifdef __cplusplus\n}\n#endif\n";
+    if (cppBinding) {
+        out += "\n#ifdef __cplusplus\n"
+               "namespace UICornerstone { class UICornerstone; }\n"
+               "/* C++ 导出工程：main 创建实例后赋值；handler 用 g_ui->FindControl(...)。 */\n"
+               "extern UICornerstone::UICornerstone* g_ui;\n"
+               "#endif\n";
+    }
     return out;
 }
 
-std::string CanvasPane::buildEventsSourceText() const {
+std::string CanvasPane::buildEventsSourceText(bool cppBinding) const {
     const bool hasTip = !collectTooltipCallbacks().empty();
-    std::string out = "// events.c - Auto-generated by CornerstoneDesigner\n"
-                      "#include \"events.h\"\n";
+    std::string out = cppBinding
+        ? "// events.cpp - Auto-generated by CornerstoneDesigner（C++ Binding）\n"
+          "#include \"events.h\"\n"
+          "#include \"UICornerstone.h\"\n"
+          "#include \"Control.h\"\n"
+          "#include \"PropertyNames.h\"\n"
+          "/* main 创建实例后赋值；handler 内可直接 g_ui->FindControl(\"...\")。 */\n"
+          "UICornerstone::UICornerstone* g_ui = nullptr;\n"
+        : "// events.c - Auto-generated by CornerstoneDesigner\n"
+          "#include \"events.h\"\n"
+          "/* main 创建实例后赋值；handler 内可直接 FindControl(g_inst, ...)。 */\n"
+          "UIInstance g_inst = 0;\n";
     if (hasTip) out += "#include <string.h>\n#include <stdlib.h>\n";
     std::string inc = m_handlerIncludes;
     while (!inc.empty() && (inc.back() == '\n' || inc.back() == ' ' || inc.back() == '\r'))
@@ -10524,6 +11010,8 @@ std::string CanvasPane::buildEventsSourceText() const {
                 out += "    (void)ctl;\n"
                        "    (void)user;\n"
                        "    // TODO: 实现 " + b.handler + "\n";
+                if (cppBinding)
+                    out += "    // 可用 g_ui->FindControl(\"控件id\") / g_ui->FromHandle(ctl)\n";
             }
             out += "}\n\n";
         }
@@ -10697,6 +11185,7 @@ int main(int argc, char** argv) {
 
     UIInstance inst = fnCreateInstanceFromPlugin("sdl3", &cfg);
     if (!inst) { fprintf(stderr, u8"创建引擎实例失败（详见引擎日志）\n"); FreeLibrary(core); return 1; }
+    g_inst = inst;   /* 导出事件 handler 的实例上下文（events.h 声明） */
 
     /* 事件回调注册（须先于布局解析：解析器在 LoadLayout 时按名查表绑定 onClick） */
 @REGS@
@@ -10839,7 +11328,7 @@ build\Release\app.exe --frames 120    # 跑 120 帧后自动退出（冒烟/CI�
 
 ## 结构
 - `main.cpp` — 宿主（C++ Binding：Create → LoadLayout → RegisterAction → 帧循环）
-- `events.h` / `events.c` — 事件回调声明与骨架（在 events.c 中实现业务逻辑）
+- `events.h` / `events.cpp` — 事件回调声明与骨架（在 events.cpp 中实现业务逻辑，用 `g_ui`）
 - `layout.json` — 引擎兼容布局（含控件扩展属性与 events 绑定）
 - `event_list.json` — 事件清单（机器可读）
 - `binding/` — UICornerstone C++ Binding 包（add_subdirectory 集成，纯动态加载，无需导入库）
@@ -10929,7 +11418,7 @@ std::string CanvasPane::buildBuildScriptText(bool release) const {
 }
 
 // F7.4：宿主 main.cpp——C++ Binding（Create → 读 layout.json 经 LoadLayout → RegisterAction
-// 包装 events.c 回调 → 帧循环）；--frames N 冒烟。
+// 包装 events.cpp 回调 → 帧循环）；--frames N 冒烟。
 std::string CanvasPane::buildMainCppText() const {
     std::string regs;
     std::vector<std::string> seen;
@@ -10960,7 +11449,7 @@ std::string CanvasPane::buildMainCppText() const {
     }
     std::string out = R"MAINCPP(// main.cpp — Auto-generated by CornerstoneDesigner（C++ Binding 工程）
 // 宿主：C++ Binding（纯动态加载——核心 DLL + 后端插件 DLL 运行时解析，无需导入库）
-// → Create → 读取 layout.json 经 LoadLayout 提交 → RegisterAction 注册 events.c 回调
+// → Create → 读取 layout.json 经 LoadLayout 提交 → RegisterAction 注册 events.cpp 回调
 // → 帧循环。
 //
 // 构建：cmake -S . -B build && cmake --build build --config Release
@@ -11011,6 +11500,7 @@ int main(int argc, char** argv) {
             .WithWindow(u8"@T@", @W@, @H@)
             .WithWindowFlags(UIWindowFlags::Resizable));
     if (!ui) { std::fprintf(stderr, u8"创建引擎实例失败\n"); return 1; }
+    g_ui = ui.get();   /* 导出 C++ 事件 handler 的 Binding 上下文（events.h 声明） */
 
     /* 事件回调注册（须先于 LoadLayout：解析器按名查表绑定 onClick） */
 @REGS@
@@ -11101,7 +11591,7 @@ set(UICORNERSTONE_CORE_OUTPUT "" CACHE PATH "核心库产物目录（导出工�
 # 引入 binding 包（纯动态加载静态包装库）
 add_subdirectory(binding UICornerstoneBinding)
 
-add_executable(app main.cpp events.c)
+add_executable(app main.cpp events.cpp)
 target_include_directories(app PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(app PRIVATE UICornerstoneBinding)
 
@@ -11343,8 +11833,8 @@ bool CanvasPane::exportProject(const std::string& dir, bool cpp) {
     };
     // 源码类文件带 BOM；JSON/CMake/README 不带（解析器/工具链按无 BOM UTF-8 读取）
     const bool ok = writeFile("layout.json", serializeLayoutJson(true).dump(2)) &&
-                    writeFile("events.h", kBom + buildEventsHeaderText()) &&
-                    writeFile("events.c", kBom + buildEventsSourceText()) &&
+                    writeFile("events.h", kBom + buildEventsHeaderText(cpp)) &&
+                    writeFile(cpp ? "events.cpp" : "events.c", kBom + buildEventsSourceText(cpp)) &&
                     writeFile("event_list.json", buildEventListText()) &&
                     (cpp ? writeFile("main.cpp", kBom + buildMainCppText())
                          : writeFile("main.c", kBom + buildMainCText())) &&
@@ -12038,6 +12528,116 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             }
             check(cm->props.rect.w > 0.0f && cm->props.rect.h > 0.0f,
                   "context-menu: auto-sized to menu panel");
+            {
+                std::string hitCtx;
+                const bool ctxHit =
+                    hitTest(cm->props.rect.x + cm->props.rect.w * 0.5f,
+                            cm->props.rect.y + cm->props.rect.h * 0.5f, hitCtx) &&
+                    hitCtx == ctxId;
+                check(ctxHit, "context-menu: canvas hit-test selectable");
+                const float ctxCx = cm->props.rect.x + cm->props.rect.w * 0.5f;
+                const float ctxCy = cm->props.rect.y + cm->props.rect.h * 0.5f;
+                float ctxSx = 0.0f, ctxSy = 0.0f;
+                check(CanvasToScreen(ctxCx, ctxCy, ctxSx, ctxSy) &&
+                          !pointInAnyVisiblePopup(ctxSx, ctxSy),
+                      "context-menu: design popup does not block canvas");
+            }
+            {
+                // 复现用户路径：先选其它控件，再回到 ContextMenu，属性行必须完整重建。
+                std::string other;
+                for (const auto& it : m_items) {
+                    if (it.model && it.model->props.id != ctxId &&
+                        it.model->props.type == "button") {
+                        other = it.model->props.id;
+                        break;
+                    }
+                }
+                if (!other.empty()) {
+                    // 按用户真实路径：选 Button → 展开“常规”组 → 再选 ContextMenu。
+                    selectItem(other);
+                    m_collapsedGroups.insert(u8"常规");
+                    m_rowsBuiltSig.clear();
+                    rebuildDynamicRows();          // Button + 常规收起
+                    m_collapsedGroups.erase(u8"常规");
+                    m_pendingTreeDeltas.insert("pg:常规");
+                    m_pendingPropRowsRebuild = true;   // 展开事件刚发生，尚未到 tick
+                    if (void* sh = m_propTree.GetPtr(PropertyNames::kScrollBarProp); sh) {
+                        Control sb = m_ui->FromHandle(sh);
+                        sb.SetFloat(PropertyNames::kRangeMax, 1000.0f);
+                        sb.SetFloat(PropertyNames::kValue, 1000.0f);
+                    }
+                    selectItem(ctxId);                 // 用户紧接着点 ContextMenu
+                    processPendingPropRowsRebuild();   // 下一 tick 的延迟重建
+                    auto row = m_rowPool.find("ctx:target");
+                    const bool rowOk = row != m_rowPool.end() &&
+                                       row->second.IsValid() &&
+                                       row->second.GetBool(PropertyNames::kVisible);
+                    auto itemsRow = m_rowPool.find("struct:items:context-menu");
+                    bool itemsOk = itemsRow != m_rowPool.end() &&
+                                   itemsRow->second.IsValid() &&
+                                   itemsRow->second.GetBool(PropertyNames::kVisible) &&
+                                   !m_propSync;
+                    auto treeRowOk = [this](const char* key) {
+                        auto it = m_rowPool.find(key);
+                        if (it == m_rowPool.end() || !it->second.IsValid()) return false;
+                        const UIRect rr = it->second.GetRect();
+                        return m_ui->DebugValidateHandle(it->second) != 0 &&
+                               rr.w > 0.0f && rr.h > 0.0f &&
+                               it->second.GetBool(PropertyNames::kVisible) &&
+                               m_treeAttachedHandles.count(it->second.Handle()) != 0;
+                    };
+                    itemsOk = treeRowOk("struct:items:context-menu") && !m_propSync;
+                    const bool commonRowsOk =
+                        treeRowOk("chk:close-on-click-outside") &&
+                        treeRowOk("chk:droppable");
+                    check(m_schemaType == "context-menu" && m_selIds.size() == 1 &&
+                              m_selIds[0] == ctxId && rowOk && itemsOk && commonRowsOk,
+                          "context-menu: rows rebuilt after selection switch");
+
+                    // 全量重建后 splitter 必须跟随新的标签列/最大层级；否则会停在上一
+                    // 控件的旧分界，压住顶层动态行（目标控件等）的编辑器。展开分组走
+                    // applyPropertyTreeDelta 会同步 splitter，故用户表现为“展开后正常”。
+                    selectItem(other);
+                    m_collapsedGroups.erase(u8"常规");
+                    m_rowsBuiltSig.clear();
+                    rebuildDynamicRows();
+                    m_collapsedGroups.insert(u8"常规");
+                    m_rowsBuiltSig.clear();
+                    selectItem(ctxId);
+                    processPendingPropRowsRebuild();
+                    auto splitRow = m_rowPool.find("ctx:target");
+                    check(m_propSplit.IsValid() &&
+                              m_propSplit.GetBool(PropertyNames::kVisible) &&
+                              splitRow != m_rowPool.end() && splitRow->second.IsValid(),
+                          "context-menu: splitter/target row valid after collapsed rebuild");
+                    check(m_propTreeMaxDepth == 0,
+                          "context-menu: collapsed groups do not inflate tree depth");
+                    if (m_propSplit.IsValid() && splitRow != m_rowPool.end() &&
+                        splitRow->second.IsValid()) {
+                        const UIRect sr = m_propSplit.GetRect();
+                        float th = m_propSplit.GetFloat(PropertyNames::kThickness);
+                        if (th <= 0.0f) th = 4.0f;
+                        const float boundary = sr.x + th * 0.5f;
+                        const float expect = propTreeLabelStartX() +
+                                             m_propTree.GetFloat(PropertyNames::kLabelWidth);
+                        check(std::fabs(boundary - expect) < 1.0f,
+                              "context-menu: splitter tracks label column after full rebuild");
+                        // 树编辑器列起点 = maxLabelStart + labelWidth + editorGap(6)；
+                        // 编辑器控件要等 TreeView 绘制时才重排，不能用其当前 flat rect。
+                        check(m_treeAttachedHandles.count(splitRow->second.Handle()) != 0,
+                              "context-menu: target editor attached to property tree");
+                        check(sr.x + sr.w <= expect + 6.0f - 0.5f,
+                              "context-menu: splitter leaves tree editor column clear");
+                    }
+                    // 恢复常规展开，保持后续状态
+                    m_collapsedGroups.erase(u8"常规");
+                    m_pendingTreeDeltas.insert("pg:常规");
+                    m_pendingPropRowsRebuild = true;
+                    processPendingPropRowsRebuild();
+                    check(m_propTreeMaxDepth == 1,
+                          "context-menu: expanded group reflected in tree depth");
+                }
+            }
             const float ctxW = cm->props.rect.w;
             selectItem("");
             check(std::fabs(cm->props.rect.w - ctxW) < 0.01f,
@@ -13527,11 +14127,15 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
         check(readText(codeDir + "/events.h").find(
                   "void onBtn1_Click(UIControlHandle ctl, void* user);") != std::string::npos,
               "code: events.h declaration");
+        check(readText(codeDir + "/events.h").find("extern UIInstance g_inst;") != std::string::npos,
+              "code: events.h g_inst declaration");
         {
             const std::string ec = readText(codeDir + "/events.c");
             check(ec.find("#include \"events.h\"") != std::string::npos &&
                   ec.find("void onBtn1_Click(UIControlHandle ctl, void* user) {") != std::string::npos,
                   "code: events.c skeleton");
+            check(ec.find("UIInstance g_inst = 0;") != std::string::npos,
+                  "code: events.c g_inst definition");
         }
         check(readText(codeDir + "/event_list.json").find("onBtn1_Click") != std::string::npos,
               "code: event_list.json written");
@@ -13539,7 +14143,8 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
         {
             const std::string mc = readText(codeDir + "/main.c");
             check(mc.find("#include \"events.h\"") != std::string::npos &&
-                  mc.find("fnRegisterAction(inst, \"onBtn1_Click\", onBtn1_Click, NULL);") != std::string::npos,
+                  mc.find("fnRegisterAction(inst, \"onBtn1_Click\", onBtn1_Click, NULL);") != std::string::npos &&
+                  mc.find("g_inst = inst;") != std::string::npos,
                   "code: main.c host + handler registration");
         }
         check(readText(codeDir + "/CMakeLists.txt").find("add_executable") != std::string::npos,
@@ -13567,10 +14172,19 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             check(ExportCodeCpp(cppDir), "codec++: export ok");
             const std::string mcp = readText(cppDir + "/main.cpp");
             check(mcp.find("#include \"UICornerstone.h\"") != std::string::npos &&
-                  mcp.find("ui->RegisterAction(\"onBtn1_Click\", [](Control c) {") != std::string::npos,
+                  mcp.find("ui->RegisterAction(\"onBtn1_Click\", [](Control c) {") != std::string::npos &&
+                  mcp.find("g_ui = ui.get();") != std::string::npos,
                   "codec++: main.cpp binding host + registration");
-            check(readText(cppDir + "/CMakeLists.txt").find("add_subdirectory(binding") != std::string::npos,
-                  "codec++: CMakeLists binding subdir");
+            {
+                const std::string ecpp = readText(cppDir + "/events.cpp");
+                check(ecpp.find("UICornerstone::UICornerstone* g_ui = nullptr;") != std::string::npos &&
+                      ecpp.find("#include \"UICornerstone.h\"") != std::string::npos &&
+                      ecpp.find("void onBtn1_Click(UIControlHandle ctl, void* user) {") != std::string::npos,
+                      "codec++: events.cpp binding context");
+            }
+            check(readText(cppDir + "/CMakeLists.txt").find("add_subdirectory(binding") != std::string::npos &&
+                  readText(cppDir + "/CMakeLists.txt").find("main.cpp events.cpp") != std::string::npos,
+                  "codec++: CMakeLists binding subdir + events.cpp");
             std::error_code ecB;
             check(std::filesystem::exists(utf8Path(cppDir + "/binding/CMakeLists.txt"), ecB) &&
                   std::filesystem::exists(utf8Path(cppDir + "/binding/src/UICornerstone.cpp"), ecB),
@@ -14420,9 +15034,11 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                 bool fsOk = false;
                 std::function<void(const nlohmann::json&)> scan = [&](const nlohmann::json& n) {
                     if (!n.is_object()) return;
-                    if (n.value("font-size", std::string()) == "{{fontSize}}") fsOk = true;
+                    if (n.contains("font-size") && n["font-size"].is_string() &&
+                        n["font-size"].get<std::string>() == "{{fontSize}}") fsOk = true;
                     if (n.contains("font") && n["font"].is_object() &&
-                        n["font"].value("size", std::string()) == "{{fontSize}}")
+                        n["font"].contains("size") && n["font"]["size"].is_string() &&
+                        n["font"]["size"].get<std::string>() == "{{fontSize}}")
                         fsOk = true;
                     if (n.contains("children") && n["children"].is_array())
                         for (auto& c : n["children"]) scan(c);
@@ -15318,6 +15934,193 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
         check(ExportCode(cdir), "tooltip-callback: export C project");
         check(ExportCodeCpp(cppDir), "tooltip-callback: export C++ project");
     }
+    // 放置目标回归：未选中且不在选中链上的置顶容器不得吞掉画布空白放置。
+    // 覆盖 WinFrame/Panel/Popup/Dialog；ContextMenu/ConfirmPopup 不是放置容器。
+    {
+        NewProject();
+        SetCanvasSize(1280.0f, 800.0f);
+        auto findTop = [&](const char* type) -> std::string {
+            std::string id;
+            for (auto& it : m_items)
+                if (it.model && it.model->props.type == type) id = it.model->props.id;
+            return id;
+        };
+        struct ContainerCase { const char* tb; const char* type; };
+        const ContainerCase cases[] = {
+            { "tWin", "win-frame" }, { "tPanel", "panel" },
+            { "tPopup", "popup" }, { "tDialog", "dialog" } };
+        float cx0 = 80.0f;
+        for (const auto& c : cases) {
+            placeControl(c.tb, cx0, 80.0f, true);
+            const std::string cid = findTop(c.type);
+            check(!cid.empty(), "place-target: container fixture");
+            // 未选中：容器内容区空白落点 → 画布根
+            selectBench();
+            placeControl("tBtn", cx0 + 20.0f, 120.0f, true);
+            check(m_items.back().parentId.empty(),
+                  "place-target: unselected container blank drop stays root");
+            // 选中容器：空白落点 → 子控件（避开上一步放到根上的按钮）
+            selectItem(cid);
+            placeControl("tBtn", cx0 + 20.0f, 160.0f, true);
+            check(m_items.back().parentId == cid,
+                  (std::string("place-target: selected container accepts drop (") + c.type + ")").c_str());
+            // 未选中容器时直接落在其已有子控件上 → 仍归属该容器。
+            // Popup/Dialog 的引擎 open 后 rect 居中，子控件全局域与模型不一致，
+            // 这里只对 WinFrame/Panel 做“落在子控件上”的几何断言。
+            if (std::string(c.type) == "win-frame" || std::string(c.type) == "panel") {
+                const std::string childId = m_items.back().model->props.id;
+                float cgx = 0.0f, cgy = 0.0f;
+                if (PlacedControl* cpc = placedById(childId)) globalOriginOf(*cpc, cgx, cgy);
+                selectBench();
+                placeControl("tBtn", cgx + 5.0f, cgy + 5.0f, true);
+                check(m_items.back().parentId == cid,
+                      (std::string("place-target: drop on child stays in container (") + c.type + ")").c_str());
+            }
+            // 旧目标清理：选中容器 → 画布空白取消选中 → 容器外落点 → 画布根
+            selectItem(cid);
+            selectBench();
+            placeControl("tBtn", 1150.0f, 700.0f, true);
+            check(m_items.back().parentId.empty(),
+                  "place-target: stale container target cleared on deselect");
+            cx0 += 300.0f;
+        }
+        placeControl("tCtx", 300.0f, 500.0f, true);
+        selectBench();
+        placeControl("tBtn", 320.0f, 520.0f, true);
+        check(m_items.back().parentId.empty(),
+              "place-target: context-menu is not a drop container");
+        placeControl("tConfirm", 700.0f, 500.0f, true);
+        selectBench();
+        placeControl("tBtn", 720.0f, 520.0f, true);
+        check(m_items.back().parentId.empty(),
+              "place-target: confirm-popup is not a drop container");
+    }
+
+    // WinFrame 标题：固定区“文本”行 / 动态 title 行 / 保存导出 / 旧 caption 迁移
+    {
+        NewProject();
+        placeControl("tWin", 120.0f, 120.0f, true);
+        const std::string winId = m_items.back().model->props.id;
+        check(!winId.empty(), "win-frame: title fixture");
+        applyCaptionTo(winId, u8"固定区标题");
+        ControlModel* wm = findModel(winId);
+        check(wm && wm->props.extended.value("title", "") == u8"固定区标题" &&
+              !wm->props.extended.contains("caption"),
+              "win-frame: fixed text row writes title");
+        auto titleLabelOf = [&](const std::string& id) -> std::string {
+            PlacedControl* p = placedById(id);
+            if (!p || !p->ctl.IsValid() || !m_ui) return std::string();
+            void* h = p->ctl.GetPtr(PropertyNames::kTitleLabel);
+            return h ? m_viewport->FromHandle(h).GetString(PropertyNames::kCaption)
+                     : std::string();
+        };
+        check(titleLabelOf(winId) == u8"固定区标题", "win-frame: title label synced");
+        auto winJsonOf = [](const nlohmann::json& lay) -> nlohmann::json {
+            if (lay.contains("controls") && lay["controls"].is_array())
+                for (const auto& c : lay["controls"])
+                    if (c.is_object() && c.value("type", "") == "win-frame") return c;
+            return nlohmann::json::object();
+        };
+        auto closeButtonOf = [&](const std::string& id) -> Control {
+            PlacedControl* p = placedById(id);
+            if (!p || !p->ctl.IsValid() || !m_ui) return Control();
+            void* h = p->ctl.GetPtr(PropertyNames::kCloseButton);
+            return h ? m_viewport->FromHandle(h) : Control();
+        };
+        // CR20261203004：关闭按钮色槽 → 内部 Button.background.* + 模型 colors.close-button
+        check(m_rowPool.count("color:close-button:close-button") > 0,
+              "win-frame: close-button color slot row");
+        writeColorSlotTo(winId, "close-button.hover", "close-button", UIColor{0x11, 0x22, 0x33, 0xFF});
+        Control cb = closeButtonOf(winId);
+        UIStateColor cbBg{};
+        if (cb.IsValid()) cbBg = cb.GetStateColor(PropertyNames::kBackground);
+        check(cb.IsValid() && cbBg.normal.r == 0x50 &&
+              cbBg.hover.r == 0x11 && cbBg.hover.g == 0x22 && cbBg.hover.b == 0x33,
+              "win-frame: close-button hover applied, normal default kept");
+        check(wm && wm->props.extended["colors"]["close-button"]["hover"] == "#112233FF",
+              "win-frame: close-button model persisted");
+        nlohmann::json wj2 = winJsonOf(serializeLayoutJson());
+        check(wj2.contains("colors") && wj2["colors"].contains("close-button") &&
+              wj2["colors"]["close-button"].value("hover", "") == "#112233FF",
+              "win-frame: close-button serialized");
+        nlohmann::json wj = winJsonOf(serializeLayoutJson());
+        check(wj.value("title", "") == u8"固定区标题", "win-frame: title serialized");
+        writeStringPropTo(winId, PropertyNames::kTitle, u8"动态标题");
+        wj = winJsonOf(serializeLayoutJson());
+        check(wm && wm->props.extended.value("title", "") == u8"动态标题" &&
+              wj.value("title", "") == u8"动态标题" &&
+              titleLabelOf(winId) == u8"动态标题",
+              "win-frame: title row writes title + label");
+        // CR20261203003：字体/字号/文字色设计器回放（打开/撤销路径）
+        PlacedControl* wp = placedById(winId);
+        wm->props.extended["font"] = "muyao-softbrush";
+        wm->props.extended["font-size"] = 33;
+        wm->props.extended["colors"]["text"]["normal"] = "#000000FF";
+        if (wp) applyModelToEngine(*wp);
+        {
+            void* th = wp && wp->ctl.IsValid() ? wp->ctl.GetPtr(PropertyNames::kTitleLabel) : nullptr;
+            Control tl = th ? m_viewport->FromHandle(th) : Control();
+            check(tl.IsValid() && tl.GetString(PropertyNames::kFont) == "muyao-softbrush" &&
+                  tl.GetInt(PropertyNames::kFontSize) == 33 &&
+                  tl.GetColor(PropertyNames::kText).r == 0x00 &&
+                  tl.GetColor(PropertyNames::kText).g == 0x00 &&
+                  tl.GetColor(PropertyNames::kText).b == 0x00,
+                  "win-frame: title font/size/text applied from model");
+        }
+        // CR20261203006：旧式下划线字体名回放/导出归一化为 kebab；font 对象重存不丢 name
+        wm->props.extended["font"] = { { "name", "Muyao_Softbrush" }, { "size", 33 } };
+        if (wp) applyModelToEngine(*wp);
+        {
+            void* th = wp && wp->ctl.IsValid() ? wp->ctl.GetPtr(PropertyNames::kTitleLabel) : nullptr;
+            Control tl = th ? m_viewport->FromHandle(th) : Control();
+            nlohmann::json wjLegacy = winJsonOf(serializeLayoutJson());
+            check(tl.IsValid() && tl.GetString(PropertyNames::kFont) == "muyao-softbrush" &&
+                  wjLegacy.contains("font") &&
+                  wjLegacy["font"].value("name", "") == "muyao-softbrush",
+                  "win-frame: legacy font name normalized");
+        }
+        // 旧工程只有 caption：载入后迁移到 title，再导出仍为 title
+        wm->props.extended.erase("title");
+        wm->props.extended["caption"] = u8"旧标题";
+        if (wp) applyModelToEngine(*wp);
+        wj = winJsonOf(serializeLayoutJson());
+        check(wm && wm->props.extended.value("title", "") == u8"旧标题" &&
+              !wm->props.extended.contains("caption") &&
+              titleLabelOf(winId) == u8"旧标题" &&
+              wj.value("title", "") == u8"旧标题",
+              "win-frame: legacy caption migrates to title");
+        // 保存 JSON → 重新加载：标题仍在
+        const nlohmann::json saved = serializeLayoutJson();
+        NewProject();
+        check(buildFromLayoutJson(saved, false), "win-frame: reload layout");
+        check(findModel(winId) &&
+              findModel(winId)->props.extended.value("title", "") == u8"旧标题" &&
+              titleLabelOf(winId) == u8"旧标题",
+              "win-frame: title survives reload");
+        {
+            PlacedControl* rp = placedById(winId);
+            void* th = rp && rp->ctl.IsValid() ? rp->ctl.GetPtr(PropertyNames::kTitleLabel) : nullptr;
+            Control tl = th ? m_viewport->FromHandle(th) : Control();
+            check(tl.IsValid() && tl.GetString(PropertyNames::kFont) == "muyao-softbrush" &&
+                  tl.GetInt(PropertyNames::kFontSize) == 33 &&
+                  tl.GetColor(PropertyNames::kText).r == 0x00 &&
+                  tl.GetColor(PropertyNames::kText).g == 0x00 &&
+                  tl.GetColor(PropertyNames::kText).b == 0x00,
+                  "win-frame: title style survives reload");
+            nlohmann::json wj3 = winJsonOf(serializeLayoutJson());
+            check(wj3.contains("font") && wj3["font"].value("name", "") == "muyao-softbrush" &&
+                  wj3["font"].value("size", 0) == 33 &&
+                  wj3.value("font-size", 0) == 33,
+                  "win-frame: font object survives resave");
+        }
+        Control cb2 = closeButtonOf(winId);
+        UIStateColor cbBg2{};
+        if (cb2.IsValid()) cbBg2 = cb2.GetStateColor(PropertyNames::kBackground);
+        check(cb2.IsValid() && cbBg2.normal.r == 0x50 &&
+              cbBg2.hover.r == 0x11 && cbBg2.hover.g == 0x22 && cbBg2.hover.b == 0x33,
+              "win-frame: close-button survives reload");
+    }
+
     std::printf("[SELFTEST-IO] pass=%d fail=%d\n", pass, fail);
     return fail == 0;
 }
@@ -15808,7 +16611,7 @@ bool CanvasPane::renameControlId(const std::string& oldId, std::string newId) {
         m_treeSync = true;
         m_ui->TreeViewRemoveNode(m_canvasTree, oldId);
         for (const PlacedControl* sp : sub) {
-            const std::string cap = sp->model->props.extended.value("caption", std::string());
+            const std::string cap = treeNodeCaptionOf(*sp->model);
             const std::string par = sp == pc ? rootParent : sp->parentId;
             m_ui->TreeViewAddNode(m_canvasTree, par.empty() ? kBenchTreeNode : par,
                                   sp->model->props.id, cap + " " + sp->model->props.id);
@@ -18531,7 +19334,25 @@ void TextEditorDialog::Drag(float x, float y, bool down) {
     m_dlg.SetRect(x - m_dragOffX, y - m_dragOffY, r.w, r.h);
 }
 
+bool CanvasPane::pointInDesignPopupControl(float x, float y) {
+    for (const auto& it : m_items) {
+        const std::string& tp = it.model ? it.model->props.type : std::string();
+        if (tp != "context-menu" && tp != "popup" &&
+            tp != "dialog" && tp != "confirm-popup") continue;
+        if (!effectivelyVisible(it)) continue;
+        float gx = 0.0f, gy = 0.0f;
+        globalOriginOf(it, gx, gy);
+        const SRect& r = it.model->props.rect;
+        if (x >= gx && x < gx + r.w && y >= gy && y < gy + r.h) return true;
+    }
+    return false;
+}
+
 bool CanvasPane::pointInAnyVisiblePopup(float x, float y) {
+    // x/y 是窗口坐标；项目控件 rect 是画布逻辑坐标，比较前必须换算。
+    float cx = 0.0f, cy = 0.0f;
+    if (ScreenToCanvas(x, y, cx, cy) && pointInDesignPopupControl(cx, cy))
+        return false;   // 设计期常显的项目 Popup 族不吞画布点击
     if (m_ui && m_ui->IsPointInVisiblePopup(x, y)) return true;
     if (m_viewport && m_viewport->IsPointInVisiblePopup(x, y)) return true;
     return false;

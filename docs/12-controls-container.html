@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
@@ -37,6 +37,14 @@
 <tr><td>注意</td><td>标题栏本身通常不作为普通内容区放置子控件；内容布局要扣除标题栏高度</td></tr>
 </table>
 
+<p>WinFrame 的 JSON 默认 <code>visible=false</code>；设计画布会以编辑态显示，预览/导出按模型可见性。属性面板“可见”现在回填模型值，也可用 C++ Binding 的 <code>SetBool(PropertyNames::kVisible, true)</code> 或 C ABI 的 <code>UICornerstone_SetBool(inst, wf, "visible", 1)</code> 显示。</p>
+
+<div class="tip">放置子控件时，未选中的 WinFrame 不会接收画布空白处的拖放：即使它位于控件树最下方/最顶层，空白落点仍创建为画布根控件。要放入 WinFrame，先在控件树或画布中选中它，或把新控件直接拖到其已有子控件上；点击画布空白会重置放置目标为“画布根”。</div>
+
+<div class="tip">属性面板“外观/文本”和“常规”组的 <code>title</code> 行编辑的是同一个标题字段；保存/导出的布局 JSON 写入 <code>title</code>。旧工程若只有 <code>caption</code>，打开时会自动迁移为 <code>title</code>，避免标题栏能显示但保存/导出丢失。</div>
+
+<div class="tip">标题字体/字号/文字色使用 <code>font</code>/<code>font-size</code>/<code>colors.text</code>，预览与导出一致。右上角关闭按钮背景色在“背景色”组的 <code>close-button</code> 四态槽编辑，保存为布局 JSON 的 <code>colors.close-button</code>；未设置的状态保持引擎默认。</div>
+
 <h2>14.3 分割条 Splitter</h2>
 
 <div class="shot">
@@ -69,6 +77,8 @@
 </table>
 
 <p>引擎还支持“邻居模式”：把 Splitter 放在 h-flow/v-flow 的兄弟面板之间，可省略 <code>first-linked/second-linked</code>，由前后邻居自动推导两侧区域。Designer 当前主界面布局仍显式保留这两个字段；用户工程两种方式都可使用。</p>
+
+<p>属性面板类型标识行下方现在提供“第一侧控件 id”“第二侧控件 id”，会写入模型并同步引擎指针。普通容器保存/导出时，带链接的 Splitter 会自动排到两侧 Panel 之后；h-flow/v-flow 容器保持原邻居顺序。若父 Panel 自带 layout（包括 anchor 等），Splitter 可能按 engine-managed 处理，显式链接不生效；此时请改用 h-flow/v-flow 邻居模式，或把三者放进无 layout 的普通容器。</p>
 
 <p>对应的布局片段示例：</p>
 

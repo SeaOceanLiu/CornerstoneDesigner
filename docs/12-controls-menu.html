@@ -131,11 +131,13 @@
 
 <ol class="steps">
   <li>放置 ContextMenu，在属性面板编辑 items。</li>
-  <li>选中 ContextMenu，在“目标控件”下拉中选择要响应右键的控件 ID；画布根也可选。</li>
+  <li>选中 ContextMenu，在动态区类型标识行下方的“目标控件 id”中选择要响应右键的控件；画布根也可选。</li>
   <li>给每个菜单项绑定点击事件；在事件页签展开 ContextMenu 条目树逐项设置。</li>
   <li>在预览中右键目标控件，确认菜单在该位置弹出。</li>
   <li>点击菜单项，确认 action 执行且菜单关闭。</li>
 </ol>
+
+<div class="note">ContextMenu 在设计画布中为编辑态常显；运行时默认隐藏，由右键触发。items 与锚定、droppable、close-on-click-outside 等属性都在“常规”组内，需要手动展开该组；选中 ContextMenu 时不会自动展开。当前版本已修复 Popup 族设计期命中。</div>
 
 <table>
 <tr><th>设置</th><th>说明</th></tr>
@@ -146,6 +148,8 @@
 </table>
 
 <div class="warn">如果右键没有弹出菜单，按顺序检查：目标 ID 是否存在且可见/启用、ContextMenu 是否绑定了目标、菜单 items 是否为空、当前是在预览/导出运行而非设计画布、引擎版本是否支持该目标类型。</div>
+
+<div class="note">已知运行态问题：首次弹出可能被普通控件遮挡、第二次恢复正常，属引擎 CR20261202001；关闭再开可验证后续 Z 序，待引擎修复后复测首次置顶。</div>
 
 <h2>16.4 弹窗 Dialog、Popup 与 ConfirmPopup</h2>
 
@@ -162,6 +166,31 @@
   <li>Dialog 的确认/取消结果与普通点击事件不同，导出后检查宿主注册的 handler。</li>
   <li>预览时先用一个按钮触发显示，再检查关闭后下层交互是否恢复。</li>
 </ul>
+
+<h3>16.4.1 设计器属性与代码显示</h3>
+
+<ul>
+  <li>Dialog 动态区新增“确认按钮文本”“取消按钮文本”“显示确认按钮”；修改会写回模型并立即更新设计画布。</li>
+  <li>ConfirmPopup 使用“确认按钮文本”和“显示确认按钮”，没有取消按钮行。</li>
+  <li>设计画布会对 Popup 族使用编辑态常显；预览/导出按模型 <code>visible</code>。属性面板“可见”现在回填模型值，可在预览前切换。</li>
+  <li>需要由代码打开时，C++ Binding 使用 <code>FindControl</code> + <code>SetBool(kVisible, true)</code>；C ABI 使用 <code>UICornerstone_FindControl</code> + <code>UICornerstone_SetBool(..., "visible", 1)</code>。</li>
+</ul>
+
+<pre><code>// 导出 C 工程 events.c（g_inst 由 main 赋值）
+void onBtnOpenDialog_Click(UIControlHandle ctl, void* user) {
+    (void)ctl; (void)user;
+    UIControlHandle dlg = UICornerstone_FindControl(g_inst, "dlgTest");
+    if (dlg) UICornerstone_SetBool(g_inst, dlg, "visible", 1);
+}
+
+// 导出 C++ 工程 events.cpp（g_ui 由 main 赋值）
+void onBtnOpenDialog_Click(UIControlHandle ctl, void* user) {
+    (void)ctl; (void)user;
+    auto dlg = g_ui->FindControl("dlgTest");
+    if (dlg.IsValid()) dlg.SetBool(PropertyNames::kVisible, true);
+}</code></pre>
+
+<div class="note">导出工程的事件注册由设计器生成，用户只需实现事件文件里的 handler：C 工程生成 <code>events.c</code> + <code>UIInstance g_inst</code>（C ABI）；C++ 工程生成 <code>events.cpp</code> + <code>UICornerstone::UICornerstone* g_ui</code>（Binding，只链接 Binding，不要调用 C ABI <code>UICornerstone_FindControl</code>，否则会 LNK2019）。两者都由 <code>main</code> 创建实例后自动赋值，无需修改注册代码。</div>
 
 <h2>16.5 复合控件自检</h2>
 

@@ -1395,6 +1395,7 @@ void App::openPreviewWindow() {
         closePreviewWindow();
         return;
     }
+    m_canvas->ApplyContextMenuTargets(m_previewUi.get());   // metadata 目标绑定不在布局 JSON 内
     if (auto pb = m_ui->FindControl("tb_preview"); pb.IsValid())
         pb.SetString(PropertyNames::kCaption, u8"刷新预览");
     m_canvas->SetStatusHint(u8"预览窗口已打开（再次点击刷新；关闭窗口退出）");
