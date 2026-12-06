@@ -272,12 +272,21 @@ leftPanel → splitter → rightPanel
 ### 视觉检查
 
 - [ ] `vertical` 为竖条、左右分栏；`horizontal` 为横条、上下分栏。
+- [ ] 设置 `first-linked`/`second-linked` 或切换 orientation 后，设计器按方向把 second 对齐到 first 右侧（vertical）或下方（horizontal），分割条落在两者之间；旧工程重开或重设方向后自动对齐。
+- [ ] 方向切换保持**新跨轴组尺寸**：竖→横组宽不变、横→竖组高不变；first/second 模型与 live 一致，second 右/下边界不超过 parent。
+- [ ] 正常链接/打开路径 second 的轴向尺寸由引擎 ratio 决定，不被 first-based align 钉回模型宽度（`second.right`/`bottom` 不越界）。
+- [ ] 第二面板右侧/下侧留白时，拖 Splitter/设 ratio 后 `second.right/bottom` 保持原组边界，不被拉到画布边缘（CR20261205001；DLL 8b0b 已实现）。
+- [ ] anchor 父容器：三者同 `stretch-y`（竖条）/`stretch-x`（横条）且跨轴 offset 一致 → 跨轴固定、轴向 linked 可调；9 宫格/stretch/fill/单侧/混合/offset 不一致 → 布局优先并提示；方向切换后重新判定（CR20261205001；`linked-layout-mode` 可读）。
+- [ ] 无 linked 手柄 Splitter（如属性面板标签列）：`SetFloat(ratio)`/拖拽触发 moved，label-width 1:1；单侧 half-link 只读回 ratio、不 moved（CR20261206001）。
+- [ ] 清空 linked：属性面板把 `first-linked`/`second-linked` 选为“（未设置）”后，`GetPtr` 立即为空，拖拽/设 ratio 不再联动旧面板；单侧清空保留另一侧；两侧清空回手柄模式；保存/重开不复活（CR20261203007）。
+- [ ] 事件面板：Splitter 选中后事件类型含 `onSplitterMoved`；绑定后设计期拖动/设 ratio 日志出现 handler；导出 `event_list.json` 含该事件（handler 内可用 ctl 的 `ratio` 读回）。CR20261206002 已复验：DLL `eb3c3472…`，导出 `Splitter testing.csd` 后拖动 split_3/split_7，ctl 非空，ratio **58.008%/63.017%**，`GetMovedPosition()` **0.630168**。
 - [ ] thickness、线条 normal/hover/drag 色正常。
 - [ ] 两侧面板初始比例符合 ratio，没有重叠/缝隙。
 - [ ] 属性面板两侧链接行显示当前目标 ID。
 
 ### 交互检查
 
+- [ ] 编辑画布拖动 Splitter：不触发智能对齐/网格吸附，两侧 Panel 不会因吸附错位；拖动释放后位置不回弹，保存重开保持。普通控件拖拽的对齐仍正常。
 - [ ] 预览中拖动分隔条：两侧面板实时改变尺寸。
 - [ ] 拖到极限受 first-min/second-min 限制，不把一侧拖没。
 - [ ] 悬停/拖动颜色和光标变化，移出后恢复。

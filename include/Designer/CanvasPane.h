@@ -207,6 +207,7 @@ public:
     std::string m_treeReorderSrc, m_treeReorderHintTarget;
     int m_treeReorderHintKind = 0;
     bool m_pendingPropRowsRebuild = false;   // Shape 图形类型切换：延迟重建属性行（回调内销毁本控件 ✗）
+    bool m_pendingPropRefresh = false;       // Splitter 方向切换：延迟回填属性面板/选中框（回调内回填 ✗）
     // P0-105：控件树右键动作
     void treeDelete();
     void treeMoveInParent(int delta);
@@ -715,6 +716,12 @@ private:
     void setShapePrimitiveRect(ControlModel& m, size_t idx, int slot, float value);
     void applyShapePrimitivePointsText(ControlModel& m, size_t idx, const std::string& text);
     void applyModelToEngine(PlacedControl& pc);     // 模型属性 → 引擎控件（加载应用）
+    void alignSplitterLinkedLayout(const std::string& id);  // linked 面板/分割条跨轴对齐
+    bool applySplitterDragRatio(const std::string& id, float x, float y);  // 拖拽目标 → linked ratio
+    bool isSplitterLinkedManual(const Control& ctl) const;  // linked-layout-mode == manual
+    void syncSplitterLinkedModels(const std::string& id);  // 方向 union 后回写 splitter+first/second 模型
+    bool normalizeSplitterUnionGeometry(const std::string& id);  // Manual 兜底：live union + ratio apply
+    bool applySplitterOrientation(const std::string& id, const std::string& orient);  // 方向行 SetBool+模型同步
     void ensureSelHandle(Control target);   // 引擎 HandleControl 附加（选中框+8向手柄+光标）
     void detachSelHandle();                 // 分离并隐藏
     static int rectFilterThunk(UIControlHandle target, float* x, float* y,

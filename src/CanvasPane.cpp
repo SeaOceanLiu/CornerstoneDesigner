@@ -1054,7 +1054,44 @@ Control CanvasPane::createViewportControl(const std::string& tb, float x, float 
     else if (tb == "tCombo")  ctl = m_viewport->CreateComboBox(x, y, w, h);
     else if (tb == "tList")   ctl = m_viewport->CreateListView(x, y, w, h);
     else if (tb == "tTree")   ctl = m_viewport->CreateTreeView(x, y, w, h);
-    else if (tb == "tSplit")  ctl = m_viewport->CreateSplitter(x, y, w, h, 0);
+    else if (tb == "tSplit") {
+        // CR20261203008：显式 linked Splitter 的初始 rect 直接由 first 推导。
+        // 不能先按 JSON 旧 rect 创建再 SetRect：linked 状态下的 live rect 可能被
+        // applySplitRatio/布局链覆盖，画布会出现 splitter 仍在旧 y 的现象。
+        SRect sr{ x, y, w, h };
+        const auto& ex = model.props.extended;
+        if (ex.contains(PropertyNames::kFirstLinked) &&
+            ex[PropertyNames::kFirstLinked].is_string() &&
+            ex.contains(PropertyNames::kSecondLinked) &&
+            ex[PropertyNames::kSecondLinked].is_string()) {
+            const std::string fid = ex[PropertyNames::kFirstLinked].get<std::string>();
+            const std::string sid = ex[PropertyNames::kSecondLinked].get<std::string>();
+            const ControlModel* fm = nullptr;
+            const ControlModel* sm = nullptr;
+            for (const auto& it : m_items) {
+                if (!it.model) continue;
+                if (it.model->props.id == fid) fm = it.model.get();
+                if (it.model->props.id == sid) sm = it.model.get();
+            }
+            if (fm && sm) {
+                float thick = ex.value(PropertyNames::kThickness, 6.0f);
+                const bool vertical =
+                    ex.value("orientation", std::string("vertical")) != "horizontal";
+                if (vertical)
+                    sr = SRect{ fm->props.rect.x + fm->props.rect.w, fm->props.rect.y,
+                                thick, fm->props.rect.h };
+                else
+                    sr = SRect{ fm->props.rect.x, fm->props.rect.y + fm->props.rect.h,
+                                fm->props.rect.w, thick };
+                model.props.rect = sr;   // 导出/预览也一致
+            }
+        }
+        {
+            const bool vertical = model.props.extended.value(
+                "orientation", std::string("vertical")) != "horizontal";
+            ctl = m_viewport->CreateSplitter(sr.x, sr.y, sr.w, sr.h, vertical ? 1 : 0);
+        }
+    }
     else if (tb == "tTabs")   ctl = m_viewport->CreateTabControl(x, y, w, h);
     else if (tb == "tCtx") {
         ctl = m_viewport->CreateContextMenu(x, y, w, h);
@@ -1260,6 +1297,8 @@ void CanvasPane::placeControl(const std::string& toolboxId, float cx, float cy, 
             model->props.extended["title"] = std::string(caption);   // 持久化/导出键
         model->props.extended.erase("caption");                     // 旧键清理
     }
+    if (model->props.type == "splitter" && !model->props.extended.contains("orientation"))
+        model->props.extended["orientation"] = "vertical";           // schema 默认值（引擎构造函数默认 horizontal）
 
     // 逻辑 rect 直建（bench scale=zoom 负责渲染缩放）
     Control ctl = isComp ? createComponentPlaceholder(toolboxId, x, y, w, h)
@@ -1494,9 +1533,13 @@ void CanvasPane::setSelection(std::vector<std::string> ids) {
     setPlaceTarget(std::string());
 
     PlacedControl* pc = m_selectedId.empty() ? nullptr : placedById(m_selectedId);
-    // Tab 页 Panel：几何由 TabControl 管理——不建手柄（锁死在 Tab 内，禁拖动/缩放）
-    if (pc && pc->ctl.IsValid() && !isSelectedTabPage()) ensureSelHandle(pc->ctl);
-    else detachSelHandle();
+    // Tab 页 Panel：几何由 TabControl 管理——不建手柄（锁死在 Tab 内，禁拖动/缩放）。
+    // Splitter 保留 HandleControl，但 filter 会把手柄移动同步为 linked ratio，
+    // 避免普通 setRect 按旧 ratio 弹回（见 filterRect）。
+    if (pc && pc->ctl.IsValid() && !isSelectedTabPage())
+        ensureSelHandle(pc->ctl);
+    else
+        detachSelHandle();
     updateSelOutlines();
     if (m_alignCombo.IsValid())
         m_alignCombo.SetBool(PropertyNames::kEnabled, m_selIds.size() >= 2);
@@ -1511,6 +1554,7 @@ void CanvasPane::setSelection(std::vector<std::string> ids) {
     m_treeDeltas.clear();
     m_pendingTreeDeltas.clear();
     m_pendingPropRowsRebuild = false;   // 丢弃上一控件/分组的延迟增量，选中切换全量重建
+    m_pendingPropRefresh = false;       // 新选中自身的 fill 已覆盖，丢弃上一选中延迟回填
     m_rowsBuiltSig.clear();
     rebuildDynamicRows();
     if (m_treePropsActive && m_propTree.IsValid()) {
@@ -1540,6 +1584,7 @@ void CanvasPane::selectBench() {
     m_treeDeltas.clear();
     m_pendingTreeDeltas.clear();
     m_pendingPropRowsRebuild = false;   // 丢弃上一控件/分组的延迟增量，选中切换全量重建
+    m_pendingPropRefresh = false;       // 新选中自身的 fill 已覆盖，丢弃上一选中延迟回填
     m_rowsBuiltSig.clear();
     rebuildDynamicRows();
     if (m_treePropsActive && m_propTree.IsValid()) {
@@ -4771,16 +4816,18 @@ static std::string listColumnsText(const ControlModel& m) {
     return out;
 }
 
-// P0-59：锚定 14 档（与 schema common.anchor enum 一致——含 fill 四边拉伸）
-static const char* const kAnchorValues[14] = {
+// P0-59：锚定 16 档（与 schema common.anchor enum 一致——含 fill 四边拉伸、
+// CR20261205001 的 stretch-x/stretch-y 跨轴-only 拉伸）
+static const char* const kAnchorValues[16] = {
     "top-left", "top-center", "top-right", "mid-left", "center", "mid-right",
     "bottom-left", "bottom-center", "bottom-right",
-    "top-stretch", "bottom-stretch", "left-stretch", "right-stretch", "fill",
+    "top-stretch", "bottom-stretch", "left-stretch", "right-stretch",
+    "stretch-x", "stretch-y", "fill",
 };
-static const char* const kAnchorLabels[14] = {
+static const char* const kAnchorLabels[16] = {
     u8"左上", u8"上中", u8"右上", u8"左中", u8"居中", u8"右中",
     u8"左下", u8"下中", u8"右下", u8"顶拉伸", u8"底拉伸", u8"左拉伸", u8"右拉伸",
-    u8"填充（四边）",
+    u8"横向拉伸（Y 自由）", u8"纵向拉伸（X 自由）", u8"填充（四边）",
 };
 // P0-59：布局模式 5 档
 static const char* const kLayoutValues[5] = { "absolute", "h-flow", "v-flow", "anchor", "grid" };
@@ -6003,14 +6050,20 @@ void CanvasPane::rebuildDynamicRows() {
                 if (!mm) return;
                 if (target.empty()) mm->props.extended.erase(key);
                 else mm->props.extended[key] = target;
-                if (!target.empty()) {
-                    if (PlacedControl* pc = placedById(m_selectedId);
-                        pc && pc->ctl.IsValid()) {
-                        if (PlacedControl* tp = placedById(target);
-                            tp && tp->ctl.IsValid())
-                            pc->ctl.SetPtr(key, tp->ctl.Handle());
+                // 先按模型对齐，再写 live 指针；反过来 SetPtr 会立即按旧比例重排。
+                alignSplitterLinkedLayout(m_selectedId);
+                if (PlacedControl* pc = placedById(m_selectedId);
+                    pc && pc->ctl.IsValid()) {
+                    if (target.empty()) {
+                        // CR20261203007：引擎 setPtrProperty(nullptr) 即时解除 linked；
+                        // 模型与 live 同步清空，拖拽/ratio 不再联动旧面板。
+                        pc->ctl.SetPtr(key, nullptr);
+                    } else if (PlacedControl* tp = placedById(target);
+                               tp && tp->ctl.IsValid()) {
+                        pc->ctl.SetPtr(key, tp->ctl.Handle());
                     }
                 }
+                alignSplitterLinkedLayout(m_selectedId);   // SetPtr 重排后再钉 second
                 commitUndo("split:" + std::string(key));
             };
             cb.SetCallback(PropertyNames::kEventSelectionChanged,
@@ -7263,14 +7316,14 @@ void CanvasPane::rebuildDynamicRows() {
                 makeLabel(u8"锚定（anchor）");
                 Control acb = takePoolRow("enum:anchor", [&] {
                     Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
-                    for (int i = 0; i < 14; ++i) m_ui->ComboBoxAddItem(c, kAnchorLabels[i], kAnchorValues[i]);
+                    for (int i = 0; i < 16; ++i) m_ui->ComboBoxAddItem(c, kAnchorLabels[i], kAnchorValues[i]);
                     return c;
                 });
                 acb.SetRect(kPropInsetX, y, rowW, ctlH);
                 par.SetString(PropertyNames::kChildTargetId, selfPc->model->props.id);
                 const std::string curA = par.GetEnum(PropertyNames::kChildAnchor);
                 int curI = -1;
-                for (int i = 0; i < 14; ++i) if (curA == kAnchorValues[i]) { curI = i; break; }
+                for (int i = 0; i < 16; ++i) if (curA == kAnchorValues[i]) { curI = i; break; }
                 acb.SetInt(PropertyNames::kSelectedIndex, curI);
                 m_rowRefreshers.push_back([this, acb]() mutable {
                     PlacedControl* s2 = placedById(m_selectedId);
@@ -7279,14 +7332,14 @@ void CanvasPane::rebuildDynamicRows() {
                     if (!p2.IsValid()) return;
                     p2.SetString(PropertyNames::kChildTargetId, s2->model->props.id);
                     const std::string rA = p2.GetEnum(PropertyNames::kChildAnchor);
-                    for (int i = 0; i < 14; ++i)
+                    for (int i = 0; i < 16; ++i)
                         if (rA == kAnchorValues[i]) { acb.SetInt(PropertyNames::kSelectedIndex, i); return; }
                     acb.SetInt(PropertyNames::kSelectedIndex, -1);
                 });
                 acb.SetCallback(PropertyNames::kEventSelectionChanged, [this, acb](const Event&) mutable {
                     if (m_propSync) return;
                     const int idx = acb.GetInt(PropertyNames::kSelectedIndex);
-                    if (idx < 0 || idx >= 14) return;
+                    if (idx < 0 || idx >= 16) return;
                     PlacedControl* s2 = placedById(m_selectedId);
                     if (!s2) return;
                     Control p2 = anchorParentOf(*s2);
@@ -7602,15 +7655,26 @@ void CanvasPane::rebuildDynamicRows() {
                     return c;
                 });
                 ecb.SetRect(kPropInsetX, y, rowW, ctlH);
+                // CR20261203008：Splitter 引擎只有 horizontal bool；schema/模型用
+                // orientation 枚举。属性行必须映射到 kHorizontal，不能 SetEnum("orientation")。
+                const bool splitterOrient =
+                    (m_schemaType == "splitter" && enumProp == PropertyNames::kOrientation);
+                auto enumNow = [this, enumProp, splitterOrient]() -> std::string {
+                    if (splitterOrient && m_schemaTarget.IsValid())
+                        // 引擎 kHorizontal=true 对应 parser 的 orientation:"vertical"（竖条）
+                        return m_schemaTarget.GetBool(PropertyNames::kHorizontal)
+                            ? "vertical" : "horizontal";
+                    return m_schemaTarget.GetEnum(enumProp.c_str());
+                };
                 auto indexOfEnum = [&]() -> int {
-                    const std::string cur = m_schemaTarget.GetEnum(enumProp.c_str());
+                    const std::string cur = enumNow();
                     for (int i = 0; i < (int)enumVals.size(); ++i)
                         if (ieqNoCase(cur, enumVals[i])) return i;
                     return 0;
                 };
                 ecb.SetInt(PropertyNames::kSelectedIndex, indexOfEnum());
-                m_rowRefreshers.push_back([this, ecb, enumProp, enumVals]() mutable {
-                    const std::string cur = m_schemaTarget.GetEnum(enumProp.c_str());
+                m_rowRefreshers.push_back([ecb, enumVals, enumNow]() mutable {
+                    const std::string cur = enumNow();
                     for (int i = 0; i < (int)enumVals.size(); ++i)
                         if (ieqNoCase(cur, enumVals[i])) {
                             ecb.SetInt(PropertyNames::kSelectedIndex, i);
@@ -7618,15 +7682,21 @@ void CanvasPane::rebuildDynamicRows() {
                         }
                 });
                 ecb.SetCallback(PropertyNames::kEventSelectionChanged,
-                                [this, ecb, enumProp, key, enumVals](const Event&) mutable {
+                                [this, ecb, enumProp, key, enumVals, splitterOrient](const Event&) mutable {
                     if (m_propSync) return;
                     const int idx = ecb.GetInt(PropertyNames::kSelectedIndex);
                     if (idx < 0 || idx >= (int)enumVals.size()) return;
                     for (const auto& id : m_selIds) {
                         PlacedControl* pc2 = placedById(id);
                         if (!pc2 || !pc2->ctl.IsValid()) continue;
-                        pc2->ctl.SetEnum(enumProp.c_str(), enumVals[idx].c_str());
-                        pc2->model->props.extended[key] = enumVals[idx];
+                        if (splitterOrient) {
+                            // CR20261203008 v7：SetBool 后引擎 union 归一，定向回写
+                            // splitter/first/second 模型；不再调用 first-based align。
+                            applySplitterOrientation(id, enumVals[idx]);
+                        } else {
+                            pc2->ctl.SetEnum(enumProp.c_str(), enumVals[idx].c_str());
+                            pc2->model->props.extended[key] = enumVals[idx];
+                        }
                     }
                     commitUndo("e:" + enumProp);
                     // Shape：图形类型决定可选属性集 → 延迟重建行（回调内不销毁本控件 ✗）
@@ -8654,6 +8724,17 @@ int CanvasPane::filterRect(float& x, float& y, float& w, float& h) {
     const float g = m_gridCell;
     const ControlModel* m = findModel(m_selectedId);
     if (!m) return 0;
+    // CR20261203008：Splitter 的 linked 重排已经由引擎按比例维护，不能再套用
+    // 画布智能对齐/网格吸附；否则 Splitter 被吸附后会连同两侧 Panel 一起错位。
+    // 但 HandleControl 的普通移动是 setRect，必须先把目标位置换算成 ratio，
+    // 否则 Splitter::setRect 仍按旧 ratio 把分割条弹回。
+    if (m->props.type == "splitter") {
+        if (std::fabs(w - m->props.rect.w) >= kResizeEpsilon ||
+            std::fabs(h - m->props.rect.h) >= kResizeEpsilon)
+            return 0;   // 缩放手柄不参与 ratio 推导
+        applySplitterDragRatio(m->props.id, x, y);
+        return 0;
+    }
     const SRect& p = m->props.rect;   // 上帧 filter 输出——锚定边推断基准
 
     // 纯移动（尺寸未变，Move 手柄/选框拖拽）：智能对齐优先（引擎拖动路径全覆盖），
@@ -8715,6 +8796,12 @@ void CanvasPane::tickInput() {
     processIdApply();   // id 改名确认结果（替换代码 + 改名一次撤销）
     // Shape 图形类型切换：延迟重建属性行（新类型的生效属性集不同）
     processPendingPropRowsRebuild();
+    // Splitter 方向切换：延迟回填属性面板/选中框（回调内回填会重入当前 ComboBox）
+    if (m_pendingPropRefresh) {
+        m_pendingPropRefresh = false;
+        if (!m_selectedId.empty()) fillPropertyPanel();
+        updateSelOutlines();
+    }
     // C2：菜单/按钮回调内不重建画布（引擎事件分发期间销毁控件会吞事件 ✗）——延迟到 tick
     if (!m_pendingEnterComponent.empty()) {
         const std::string name = m_pendingEnterComponent;
@@ -8986,10 +9073,15 @@ void CanvasPane::tickInput() {
     if (m_engineRectDirty && !down) {   // F2.5：松开 → 手柄拖拽/缩放一次撤销步
         m_engineRectDirty = false;
         if (!m_engineRectId.empty()) {
-            // StatusBar 允许手柄拖动/缩放，但释放后回吸到底部全宽（不保留半途位置）
-            if (PlacedControl* epc = placedById(m_engineRectId);
-                epc && epc->model && epc->model->props.type == "status-bar")
+            // Splitter 的引擎拖拽会同时改 Splitter 和两侧 Panel；结束拖拽时统一回写模型。
+            if (const ControlModel* em = findModel(m_engineRectId);
+                em && em->props.type == "splitter") {
+                syncModelsFromEngine();
+            } else if (PlacedControl* epc = placedById(m_engineRectId);
+                       epc && epc->model && epc->model->props.type == "status-bar") {
+                // StatusBar 允许手柄拖动/缩放，但释放后回吸到底部全宽（不保留半途位置）
                 snapStatusBarToDock(*epc);
+            }
             commitUndo("rect:" + m_engineRectId);
         }
         m_engineRectId.clear();
@@ -9003,7 +9095,8 @@ void CanvasPane::tickInput() {
             float nx = cx - m_dragOffX, ny = cy - m_dragOffY;   // 画布全局目标
             // 智能对齐吸附（优先于网格；独立开关 m_alignEnabled）：边缘/中心最小差；命中显示参考线
             float lineX = -1.0f, lineY = -1.0f;
-            if (m_alignEnabled) {
+            const bool splitterDrag = (m->props.type == "splitter");
+            if (m_alignEnabled && !splitterDrag) {
                 const float w = m->props.rect.w, h = m->props.rect.h;
                 const float dXs[3] = { nx, nx + w * 0.5f, nx + w };
                 const float dYs[3] = { ny, ny + h * 0.5f, ny + h };
@@ -9054,8 +9147,8 @@ void CanvasPane::tickInput() {
                     if (lineY >= 0) m_alignH.SetRect(0, lineY, cvW, 1);
                 }
             }
-            // 网格吸附：智能未命中的轴才回退网格（智能优先）
-            if (m_snapEnabled) {
+            // 网格吸附：智能未命中的轴才回退网格（智能优先）；Splitter 不吸附
+            if (m_snapEnabled && !splitterDrag) {
                 if (lineX < 0) nx = std::round(nx / m_gridCell) * m_gridCell;
                 if (lineY < 0) ny = std::round(ny / m_gridCell) * m_gridCell;
             }
@@ -9075,6 +9168,19 @@ void CanvasPane::tickInput() {
                     }
                     nx -= pgx; ny -= pgy;
                 }
+            }
+            // Splitter 条身拖动（HandleControl Move 命中区之外）：与过滤回调共用
+            // ratio 换算。引擎按新比例重排后回读 live rect；不能直接写模型 x/y，
+            // 否则旧 ratio 会把分割条拉回，两侧 Panel 模型也会与 live 脱节。
+            if (splitterDrag && applySplitterDragRatio(m->props.id, nx, ny)) {
+                if (m_dragCtl.IsValid()) {
+                    m_dragCtl.SetRect(nx, ny, m->props.rect.w, m->props.rect.h);
+                    const UIRect vr = m_dragCtl.GetRect();
+                    m->props.rect = SRect{ vr.x, vr.y, vr.w, vr.h };
+                }
+                fillPropertyPanel();
+                m_mouseWasDown = down;
+                return;
             }
             m->props.rect.x = nx;
             m->props.rect.y = ny;
@@ -9112,6 +9218,10 @@ void CanvasPane::tickInput() {
                     if (PlacedControl* sp = placedById(m_dragId))
                         snapStatusBarToDock(*sp);   // 释放后回吸底部全宽
                 }
+                // Splitter 条身拖动会经 linked 重排两侧 Panel；释放时统一回写模型。
+                if (ControlModel* dm = findModel(m_dragId);
+                    dm && dm->props.type == "splitter")
+                    syncModelsFromEngine();
                 if (ControlModel* dm = findModel(m_dragId))
                     if (dm->props.rect.x != m_dragOrigRect.x ||
                         dm->props.rect.y != m_dragOrigRect.y)
@@ -9993,6 +10103,11 @@ static nlohmann::json modelPropsJson(const ControlModel& m, const nlohmann::json
                  isSupported("font-size"))
             j["font-size"] = ex["font-size"];   // P109：模板占位符原样外发
     }
+    // CR20261203008：Splitter 的 orientation 必须外发；缺省按 schema = vertical。
+    if (m.props.type == "splitter" && isSupported("orientation")) {
+        j["orientation"] = (ex.contains("orientation") && ex["orientation"].is_string())
+            ? ex["orientation"].get<std::string>() : "vertical";
+    }
     // 阴影：模型 bool/字符串 → {enabled, offset}（P109 占位字符串原样）；对象原样
     if (ex.contains("shadow") && isSupported("shadow")) {
         if (ex["shadow"].is_boolean() || ex["shadow"].is_string()) {
@@ -10159,6 +10274,7 @@ static const EventSpec kEventSpecs[] = {
     { "onNodeEdited",       "node-edited",       "tree-view" },
     { "onNodeEditCancel",   "node-edit-cancel",   "tree-view" },
     { "onPositionChanged",  "position-changed",  "win-frame" },
+    { "onSplitterMoved",    "moved",             "splitter" },   // CR20261206001：事件面板可绑定
     { "onClose",            "close",             "win-frame" },
 };
 
@@ -10169,6 +10285,237 @@ static const EventSpec* findEventSpecByJson(const std::string& json) {
 }
 
 // 模型属性 → 引擎控件（加载/打开路径；复用设计期写回助手——颜色/文本特例一致）
+// CR20261203008：Splitter linked 模式只沿分割轴调整尺寸；跨轴位置需要设计器对齐。
+// 把 second 对齐到 first 的同一行/列，并把分割条放到两者之间。
+void CanvasPane::alignSplitterLinkedLayout(const std::string& id) {
+    PlacedControl* sp = placedById(id);
+    if (!sp || !sp->model || sp->model->props.type != "splitter") return;
+    if (!sp->ctl.IsValid() || !isSplitterLinkedManual(sp->ctl)) return;  // 布局优先
+    const auto& ex = sp->model->props.extended;
+    if (!ex.contains(PropertyNames::kFirstLinked) ||
+        !ex.contains(PropertyNames::kSecondLinked)) return;
+    if (!ex[PropertyNames::kFirstLinked].is_string() ||
+        !ex[PropertyNames::kSecondLinked].is_string()) return;
+    PlacedControl* a = placedById(ex[PropertyNames::kFirstLinked].get<std::string>());
+    PlacedControl* b = placedById(ex[PropertyNames::kSecondLinked].get<std::string>());
+    if (!a || !b || !a->model || !b->model) return;
+    if (a->parentId != sp->parentId || b->parentId != sp->parentId) return;
+    // flow 容器由引擎整链布局；linked 模式只用于普通/绝对父容器。
+    if (!sp->parentId.empty()) {
+        PlacedControl* pp = placedById(sp->parentId);
+        if (pp && pp->model) {
+            const std::string lay = pp->model->props.extended.value("layout", std::string());
+            if (lay == "h-flow" || lay == "v-flow") return;
+        }
+    }
+    const bool horizontal = (ex.contains("orientation") && ex["orientation"].is_string())
+        ? (ex["orientation"].get<std::string>() == "horizontal")
+        : (sp->ctl.IsValid() && !sp->ctl.GetBool(PropertyNames::kHorizontal));
+    float thickness = 6.0f;
+    if (ex.contains(PropertyNames::kThickness) && ex[PropertyNames::kThickness].is_number())
+        thickness = ex[PropertyNames::kThickness].get<float>();
+    else if (sp->ctl.IsValid())
+        thickness = sp->ctl.GetFloat(PropertyNames::kThickness);
+    if (thickness <= 0.0f) thickness = 6.0f;
+
+    SRect ar = a->model->props.rect;
+    SRect br = b->model->props.rect;
+    SRect sr = sp->model->props.rect;
+    if (!horizontal) {                 // vertical = 左右分栏
+        br.y = ar.y;                   // 只对齐跨轴，轴向尺寸交给引擎 ratio
+        br.h = ar.h;
+        sr = SRect{ ar.x + ar.w, ar.y, thickness, ar.h };
+    } else {                           // horizontal = 上下分栏
+        br.x = ar.x;
+        br.w = ar.w;
+        sr = SRect{ ar.x, ar.y + ar.h, ar.w, thickness };
+    }
+    b->model->props.rect = br;          // 跨轴模型（轴向待 live 同步）
+    sp->model->props.rect = sr;
+    if (sp->ctl.IsValid()) {
+        sp->ctl.SetRect(sr.x, sr.y, sr.w, sr.h);
+        // live linked：用 ratio 触发 apply（isEngineManaged 下 setRect 不联动），
+        // 再把 splitter/first/second 的轴向与跨轴模型统一回写为 live 值。
+        if (sp->ctl.GetPtr(PropertyNames::kFirstLinked) &&
+            sp->ctl.GetPtr(PropertyNames::kSecondLinked)) {
+            const float ratio = sp->ctl.GetFloat(PropertyNames::kRatio);
+            sp->ctl.SetFloat(PropertyNames::kRatio, ratio);
+            syncSplitterLinkedModels(id);
+        }
+    }
+}
+
+// CR20261205001：引擎只读属性 linked-layout-mode 的唯一判定入口。
+// 设计器不再复制 parent/anchor 矩阵，flow/priority 一律走布局优先。
+bool CanvasPane::isSplitterLinkedManual(const Control& ctl) const {
+    return ctl.IsValid() &&
+        ctl.GetEnum(PropertyNames::kLinkedLayoutMode) ==
+            PropertyNames::kLinkedLayoutManual;
+}
+
+// CR20261203008 v7：方向 union 后只回写 splitter/first/second 三个模型。
+// 不用全量 syncModelsFromEngine()：applyModelToEngine 可能在批量应用/加载中，
+// 全量回写会把尚未应用到 live 的其它模型 rect 覆盖。
+void CanvasPane::syncSplitterLinkedModels(const std::string& id) {
+    auto syncOne = [this](const std::string& cid) {
+        PlacedControl* pc = placedById(cid);
+        if (!pc || !pc->model || !pc->ctl.IsValid()) return;
+        const UIRect r = pc->ctl.GetRect();
+        pc->model->props.rect = SRect{ r.x, r.y, r.w, r.h };
+    };
+    syncOne(id);
+    ControlModel* m = findModel(id);
+    if (!m) return;
+    const auto& ex = m->props.extended;
+    if (const auto it = ex.find(PropertyNames::kFirstLinked);
+        it != ex.end() && it->is_string())
+        syncOne(it->get<std::string>());
+    if (const auto it = ex.find(PropertyNames::kSecondLinked);
+        it != ex.end() && it->is_string())
+        syncOne(it->get<std::string>());
+}
+
+// CR20261203008 v7：设计器画布根为 anchor 布局时，顶层 Splitter 被引擎判定
+// isEngineManaged()，setOrientation 的 union 会 early-out。这里用 first/second
+// live rect 做同样的 union，再用 SetFloat("ratio") 触发 applySplitRatio（该路径
+// 不受 isEngineManaged 拦截），最后定向回写三个模型。
+bool CanvasPane::normalizeSplitterUnionGeometry(const std::string& id) {
+    PlacedControl* sp = placedById(id);
+    if (!sp || !sp->model || !sp->ctl.IsValid()) return false;
+    if (!isSplitterLinkedManual(sp->ctl)) return false;  // flow/priority 由布局接管
+    const auto& ex = sp->model->props.extended;
+    if (!ex.contains(PropertyNames::kFirstLinked) ||
+        !ex[PropertyNames::kFirstLinked].is_string() ||
+        !ex.contains(PropertyNames::kSecondLinked) ||
+        !ex[PropertyNames::kSecondLinked].is_string())
+        return false;
+    PlacedControl* a = placedById(ex[PropertyNames::kFirstLinked].get<std::string>());
+    PlacedControl* b = placedById(ex[PropertyNames::kSecondLinked].get<std::string>());
+    if (!a || !b || !a->ctl.IsValid() || !b->ctl.IsValid()) return false;
+    if (a->parentId != sp->parentId || b->parentId != sp->parentId) return false;
+    // flow 容器由引擎整链布局；linked union 不参与（与 align/拖拽一致）。
+    if (!sp->parentId.empty()) {
+        PlacedControl* pp = placedById(sp->parentId);
+        if (pp && pp->model) {
+            const std::string lay = pp->model->props.extended.value("layout", std::string());
+            if (lay == "h-flow" || lay == "v-flow") return false;
+        }
+    }
+    const bool vertical = ex.value("orientation", std::string("vertical")) != "horizontal";
+    const UIRect ar = a->ctl.GetRect();
+    const UIRect br = b->ctl.GetRect();
+    UIRect sr = sp->ctl.GetRect();
+    float thick = sp->ctl.GetFloat(PropertyNames::kThickness);
+    if (thick <= 0.0f) thick = 6.0f;
+    // 与引擎 groupEdge 一致：无效退化（组边界 < thickness）不做 host union。
+    float parentW = m_designW, parentH = m_designH;
+    if (!sp->parentId.empty()) {
+        if (PlacedControl* pp = placedById(sp->parentId); pp && pp->model) {
+            parentW = pp->model->props.rect.w;
+            parentH = pp->model->props.rect.h;
+        }
+    }
+    const float firstEdge = vertical ? ar.x + ar.w : ar.y + ar.h;
+    const float secondEdge = vertical ? br.x + br.w : br.y + br.h;
+    const float parentEdge = vertical ? parentW : parentH;
+    const float groupEdge = std::max(0.0f,
+        std::min(parentEdge, std::max(firstEdge, secondEdge)));
+    if (groupEdge < thick) return false;
+    if (vertical) {
+        const float top = std::min(ar.y, br.y);
+        const float bottom = std::max(ar.y + ar.h, br.y + br.h);
+        sr.y = top;
+        sr.h = std::max(0.0f, bottom - top);
+        sr.w = thick;
+    } else {
+        const float left = std::min(ar.x, br.x);
+        const float right = std::max(ar.x + ar.w, br.x + br.w);
+        sr.x = left;
+        sr.w = std::max(0.0f, right - left);
+        sr.h = thick;
+    }
+    sp->ctl.SetRect(sr.x, sr.y, sr.w, sr.h);
+    const float ratio = sp->ctl.GetFloat(PropertyNames::kRatio);
+    sp->ctl.SetFloat(PropertyNames::kRatio, ratio);   // 触发 applySplitRatio（跨轴取 sr）
+    syncSplitterLinkedModels(id);
+    return true;
+}
+
+// CR20261203008 v7：方向属性行。SetBool 让引擎 union 归一（链接未齐则 pending），
+// 随后定向回写三个模型；属性面板/选中框延迟到 tick 回填，避免回调内重入 ComboBox。
+bool CanvasPane::applySplitterOrientation(const std::string& id, const std::string& orient) {
+    PlacedControl* pc = placedById(id);
+    if (!pc || !pc->model || pc->model->props.type != "splitter" || !pc->ctl.IsValid())
+        return false;
+    const bool vertical = (orient == "vertical");
+    pc->ctl.SetBool(PropertyNames::kHorizontal, vertical);
+    pc->model->props.extended[PropertyNames::kOrientation] = orient;
+    if (!normalizeSplitterUnionGeometry(id))
+        syncSplitterLinkedModels(id);
+    m_pendingPropRefresh = true;
+    return true;
+}
+
+// CR20261203008：linked Splitter 拖拽时把目标位置换算为 ratio。
+// HandleControl 的 Move 过滤与设计器条身拖动（m_dragId）共用：两条路径都必须
+// 先更新 ratio，再让引擎 setRect 按新比例重排，否则会按旧 ratio 弹回。
+bool CanvasPane::applySplitterDragRatio(const std::string& id, float x, float y) {
+    ControlModel* m = findModel(id);
+    if (!m || m->props.type != "splitter") return false;
+    const auto& ex = m->props.extended;
+    if (!ex.contains(PropertyNames::kFirstLinked) ||
+        !ex[PropertyNames::kFirstLinked].is_string() ||
+        !ex.contains(PropertyNames::kSecondLinked) ||
+        !ex[PropertyNames::kSecondLinked].is_string())
+        return false;
+    const std::string firstId = ex[PropertyNames::kFirstLinked].get<std::string>();
+    const std::string secondId = ex[PropertyNames::kSecondLinked].get<std::string>();
+    ControlModel* fm = findModel(firstId);
+    ControlModel* sm = findModel(secondId);
+    PlacedControl* sp = placedById(id);
+    PlacedControl* fp = placedById(firstId);
+    PlacedControl* bp = placedById(secondId);
+    if (!fm || !sm || !sp || !sp->ctl.IsValid()) return false;
+    if (!isSplitterLinkedManual(sp->ctl)) return false;  // flow/priority 不换算 ratio
+    // linked 只在同一父容器内成立（与 alignSplitterLinkedLayout 一致）。
+    if (!fp || !bp || fp->parentId != sp->parentId || bp->parentId != sp->parentId)
+        return false;
+    // flow 容器由引擎整链布局，linked 拖拽不参与。
+    if (!sp->parentId.empty()) {
+        PlacedControl* pp = placedById(sp->parentId);
+        if (pp && pp->model) {
+            const std::string lay = pp->model->props.extended.value("layout", std::string());
+            if (lay == "h-flow" || lay == "v-flow") return false;
+        }
+    }
+    const bool vertical = ex.value("orientation", std::string("vertical")) != "horizontal";
+    // 用 first 实宽 / 当前 ratio 反推引擎跨度：align 直接钉 second 后
+    // first+second 可能差 1px，而 first/ratio 始终等于引擎 apply 用的 total；
+    // 引擎 v3 改为 parent-first.left-thickness 后也无需同步公式。ratio 为 0
+    // 时退回两侧实宽之和 / 模型宽之和。
+    float firstPos = 0.0f, span = 0.0f;
+    const float curRatio = sp->ctl.GetFloat(PropertyNames::kRatio);
+    if (fp->ctl.IsValid()) {
+        const UIRect fr = fp->ctl.GetRect();
+        firstPos = vertical ? fr.x : fr.y;
+        if (curRatio > 1e-4f) {
+            span = (vertical ? fr.w : fr.h) / curRatio;
+        } else if (bp->ctl.IsValid()) {
+            const UIRect br = bp->ctl.GetRect();
+            span = vertical ? (fr.w + br.w) : (fr.h + br.h);
+        }
+    } else {
+        firstPos = vertical ? fm->props.rect.x : fm->props.rect.y;
+        span = vertical ? (fm->props.rect.w + sm->props.rect.w)
+                        : (fm->props.rect.h + sm->props.rect.h);
+    }
+    if (span <= 0.0f) return false;
+    float ratio = ((vertical ? x : y) - firstPos) / span;
+    ratio = std::max(0.0f, std::min(1.0f, ratio));
+    sp->ctl.SetFloat(PropertyNames::kRatio, ratio);
+    return true;
+}
+
 void CanvasPane::applyModelToEngine(PlacedControl& pc) {
     if (!pc.ctl.IsValid()) return;
     ControlModel& m = *pc.model;
@@ -10409,6 +10756,9 @@ void CanvasPane::applyModelToEngine(PlacedControl& pc) {
         if (m.props.type == "tree-view" && k == "items") continue;
         if (m.props.type == "shape" && (k == "points" || k == "primitives"))
             continue;   // 数组键：由 syncShapePoints/syncShapePrimitives 专用路径处理
+        if (m.props.type == "splitter" && k == PropertyNames::kOrientation)
+            continue;   // CR20261203008 v7：orientation 由 Splitter 专用分支处理，
+                        // 通用 enum 会先 SetEnum 掉方向，导致 old==new、union 不触发
         // schema 规格（类型 def → common 兜底）
         const nlohmann::json* spec = nullptr;
         if (defs.contains(m.props.type) && defs[m.props.type].contains("properties") &&
@@ -10489,6 +10839,14 @@ void CanvasPane::applyModelToEngine(PlacedControl& pc) {
 
     // Splitter 显式链接：编辑画布同样需要引擎指针（预览由 JSON 链接）。
     if (m.props.type == "splitter") {
+        // CR20261203008：engine Splitter 用 horizontal bool，schema 用 orientation enum。
+        const std::string orient =
+            (ex.contains("orientation") && ex["orientation"].is_string())
+                ? ex["orientation"].get<std::string>() : "vertical";
+        const bool newHorizontal = (orient == "vertical");
+        const bool oldHorizontal = ctl.GetBool(PropertyNames::kHorizontal);
+        const bool orientChanged = (oldHorizontal != newHorizontal);
+        ctl.SetBool(PropertyNames::kHorizontal, newHorizontal);
         auto applyLink = [&](const char* key) {
             const auto it = ex.find(key);
             if (it == ex.end() || !it->is_string()) return;
@@ -10497,8 +10855,22 @@ void CanvasPane::applyModelToEngine(PlacedControl& pc) {
                 tp && tp->ctl.IsValid())
                 ctl.SetPtr(key, tp->ctl.Handle());
         };
-        applyLink(PropertyNames::kFirstLinked);
-        applyLink(PropertyNames::kSecondLinked);
+        if (orientChanged) {
+            // CR20261203008 v7：isEngineManaged 根布局下 setOrientation union 会
+            // early-out。attach 前先按模型链接的 live first/second 归一 Splitter rect，
+            // 让 setSecondControl 的 apply 使用正确跨轴；attach 后再归一/回写。
+            normalizeSplitterUnionGeometry(m.props.id);
+            applyLink(PropertyNames::kFirstLinked);
+            applyLink(PropertyNames::kSecondLinked);
+            if (!normalizeSplitterUnionGeometry(m.props.id))
+                syncSplitterLinkedModels(m.props.id);
+            m_pendingPropRefresh = true;
+        } else {
+            alignSplitterLinkedLayout(m.props.id);
+            applyLink(PropertyNames::kFirstLinked);
+            applyLink(PropertyNames::kSecondLinked);
+            alignSplitterLinkedLayout(m.props.id);   // SetPtr 会按比例重排，再钉一次 second
+        }
     }
 
     // 设计器编辑态常显：这些控件运行时/模型可为隐藏，但编辑画布必须可见。
@@ -16119,6 +16491,369 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
         check(cb2.IsValid() && cbBg2.normal.r == 0x50 &&
               cbBg2.hover.r == 0x11 && cbBg2.hover.g == 0x22 && cbBg2.hover.b == 0x33,
               "win-frame: close-button survives reload");
+    }
+
+    // CR20261203008：Splitter orientation 枚举 ↔ 引擎 horizontal bool
+    {
+        NewProject();
+        placeControl("tSplit", 120.0f, 120.0f, true);
+        const std::string spId = m_items.back().model->props.id;
+        ControlModel* sm = findModel(spId);
+        PlacedControl* spp = placedById(spId);
+        check(sm && sm->props.extended.value("orientation", "") == "vertical",
+              "splitter: default orientation vertical in model");
+        check(spp && spp->ctl.IsValid() && spp->ctl.GetBool(PropertyNames::kHorizontal),
+              "splitter: default vertical in engine (horizontal:true)");
+        sm->props.extended["orientation"] = "horizontal";
+        if (spp) applyModelToEngine(*spp);
+        check(spp && spp->ctl.IsValid() && !spp->ctl.GetBool(PropertyNames::kHorizontal),
+              "splitter: horizontal applies (horizontal:false)");
+        sm->props.extended["orientation"] = "vertical";
+        if (spp) applyModelToEngine(*spp);
+        check(spp && spp->ctl.IsValid() && spp->ctl.GetBool(PropertyNames::kHorizontal),
+              "splitter: vertical applies (horizontal:true)");
+        const nlohmann::json saved = serializeLayoutJson();
+        auto splitterJsonOf = [](const nlohmann::json& lay) -> nlohmann::json {
+            if (lay.contains("controls") && lay["controls"].is_array())
+                for (const auto& c : lay["controls"])
+                    if (c.is_object() && c.value("type", "") == "splitter") return c;
+            return nlohmann::json::object();
+        };
+        check(splitterJsonOf(saved).value("orientation", "") == "vertical",
+              "splitter: orientation serialized");
+        NewProject();
+        check(buildFromLayoutJson(saved, false), "splitter: reload layout");
+        PlacedControl* rp = placedById(spId);
+        ControlModel* rm = findModel(spId);
+        check(rm && rm->props.extended.value("orientation", "") == "vertical" &&
+              rp && rp->ctl.IsValid() && rp->ctl.GetBool(PropertyNames::kHorizontal),
+              "splitter: orientation survives reload (horizontal:true)");
+
+        // linked 面板跨轴对齐：second 在画布上原本位于 first 下方，vertical 后应移到右侧
+        NewProject();
+        placeControl("tPanel", 80.0f, 160.0f, false);
+        const std::string p1 = m_items.back().model->props.id;
+        placeControl("tPanel", 80.0f, 563.0f, false);
+        const std::string p2 = m_items.back().model->props.id;
+        placeControl("tSplit", 718.0f, 557.0f, false);
+        const std::string sp2 = m_items.back().model->props.id;
+        ControlModel* sm2 = findModel(sp2);
+        PlacedControl* spp2 = placedById(sp2);
+        auto setSplitterTestRect = [&](const std::string& id, const SRect& r) {
+            if (ControlModel* pm = findModel(id)) pm->props.rect = r;
+            if (PlacedControl* pp = placedById(id); pp && pp->ctl.IsValid())
+                pp->ctl.SetRect(r.x, r.y, r.w, r.h);
+        };
+        setSplitterTestRect(p1, SRect{80.0f, 160.0f, 638.0f, 397.0f});
+        setSplitterTestRect(p2, SRect{724.0f, 563.0f, 556.0f, 397.0f});
+        setSplitterTestRect(sp2, SRect{718.0f, 557.0f, 6.0f, 397.0f});
+        sm2->props.extended[PropertyNames::kFirstLinked] = p1;
+        sm2->props.extended[PropertyNames::kSecondLinked] = p2;
+        sm2->props.extended["orientation"] = "vertical";
+        if (spp2) applyModelToEngine(*spp2);
+        ControlModel* a = findModel(p1);
+        ControlModel* b = findModel(p2);
+        PlacedControl* bp = placedById(p2);
+        UIRect lb{};
+        if (bp && bp->ctl.IsValid()) lb = bp->ctl.GetRect();
+        UIRect ls{};
+        if (spp2 && spp2->ctl.IsValid()) ls = spp2->ctl.GetRect();
+        const float gap = b ? (b->props.rect.x - (a->props.rect.x + a->props.rect.w)) : -1.0f;
+        check(a && b && std::fabs(a->props.rect.y - b->props.rect.y) < 0.1f &&
+              gap > 0.0f && gap <= 12.0f &&
+              std::fabs(lb.y - a->props.rect.y) < 0.1f &&
+              std::fabs(lb.x + lb.w - 1280.0f) < 0.1f &&
+              std::fabs(ls.y - a->props.rect.y) < 0.1f &&
+              std::fabs(ls.h - a->props.rect.h) < 0.1f,
+              "splitter: vertical aligns second/splitter to first row (model + live)");
+
+        // CR20261203008 v7：方向行 SetBool → 引擎 union → 定向回写三模型。
+        PlacedControl* ap = placedById(p1);
+        UIRect l1{}, l2{};
+        if (ap && ap->ctl.IsValid()) l1 = ap->ctl.GetRect();
+        if (bp && bp->ctl.IsValid()) l2 = bp->ctl.GetRect();
+        const float gL = std::min(l1.x, l2.x);
+        const float gR = std::max(l1.x + l1.w, l2.x + l2.w);
+        const float gW = gR - gL;
+        const bool orientOk = applySplitterOrientation(sp2, "horizontal");
+        UIRect hs{}, h1{}, h2{};
+        if (spp2 && spp2->ctl.IsValid()) hs = spp2->ctl.GetRect();
+        if (ap && ap->ctl.IsValid()) h1 = ap->ctl.GetRect();
+        if (bp && bp->ctl.IsValid()) h2 = bp->ctl.GetRect();
+        const float hTh = (spp2 && spp2->ctl.IsValid())
+            ? spp2->ctl.GetFloat(PropertyNames::kThickness) : 0.0f;
+        check(orientOk && gW > 0.0f &&
+              std::fabs(hs.x - gL) < 0.1f && std::fabs(hs.w - gW) < 0.1f &&
+              std::fabs(hs.h - hTh) < 0.1f &&
+              std::fabs(h1.x - gL) < 0.1f && std::fabs(h1.w - gW) < 0.1f &&
+              std::fabs(h2.x - gL) < 0.1f && std::fabs(h2.w - gW) < 0.1f,
+              "splitter: direction row union keeps group width (live)");
+        check(a && b && sm2 &&
+              std::fabs(a->props.rect.x - gL) < 0.1f &&
+              std::fabs(a->props.rect.w - gW) < 0.1f &&
+              std::fabs(b->props.rect.x - gL) < 0.1f &&
+              std::fabs(b->props.rect.w - gW) < 0.1f &&
+              std::fabs(sm2->props.rect.x - gL) < 0.1f &&
+              std::fabs(sm2->props.rect.w - gW) < 0.1f &&
+              std::fabs(sm2->props.rect.h - hTh) < 0.1f,
+              "splitter: direction row union syncs splitter/first/second models");
+
+        // 反向：applyModelToEngine 方向变化分支跳过 first-based align，union 保组高。
+        const float gT = std::min(h1.y, h2.y);
+        const float gB = std::max(h1.y + h1.h, h2.y + h2.h);
+        const float gH = gB - gT;
+        sm2->props.extended["orientation"] = "vertical";
+        if (spp2) applyModelToEngine(*spp2);
+        UIRect vs{}, v1{}, v2{};
+        if (spp2 && spp2->ctl.IsValid()) vs = spp2->ctl.GetRect();
+        if (ap && ap->ctl.IsValid()) v1 = ap->ctl.GetRect();
+        if (bp && bp->ctl.IsValid()) v2 = bp->ctl.GetRect();
+        const float vTh = (spp2 && spp2->ctl.IsValid())
+            ? spp2->ctl.GetFloat(PropertyNames::kThickness) : 0.0f;
+        check(gH > 0.0f &&
+              std::fabs(vs.y - gT) < 0.1f && std::fabs(vs.h - gH) < 0.1f &&
+              std::fabs(vs.w - vTh) < 0.1f &&
+              std::fabs(v1.y - gT) < 0.1f && std::fabs(v1.h - gH) < 0.1f &&
+              std::fabs(v2.y - gT) < 0.1f && std::fabs(v2.h - gH) < 0.1f,
+              "splitter: applyModel direction union keeps group height (live)");
+        check(a && b && sm2 &&
+              std::fabs(a->props.rect.y - gT) < 0.1f &&
+              std::fabs(a->props.rect.h - gH) < 0.1f &&
+              std::fabs(b->props.rect.y - gT) < 0.1f &&
+              std::fabs(b->props.rect.h - gH) < 0.1f &&
+              std::fabs(sm2->props.rect.y - gT) < 0.1f &&
+              std::fabs(sm2->props.rect.h - gH) < 0.1f &&
+              std::fabs(sm2->props.rect.w - vTh) < 0.1f,
+              "splitter: applyModel direction union syncs models");
+
+        // CR20261203008：条身拖动与 HandleControl 过滤共用 ratio 换算。直接调用
+        // helper，验证目标 x 经 ratio 交给引擎重排后分割条停在目标位、不回弹
+        // （second 非零 first.x 的右界仍由引擎 CR3008 v3 修复，不在此断言）。
+        const float targetX = 360.0f;
+        const bool ratioOk = applySplitterDragRatio(sp2, targetX, a->props.rect.y);
+        UIRect dragged{};
+        if (spp2 && spp2->ctl.IsValid()) {
+            // 复刻条身拖动：先 SetFloat(ratio)，随后 HandleControl/m_drag 还会
+            // SetRect 目标 rect；此处必须仍停在目标 x，不能被旧 ratio 拉回。
+            const UIRect before = spp2->ctl.GetRect();
+            spp2->ctl.SetRect(targetX, before.y, before.w, before.h);
+            dragged = spp2->ctl.GetRect();
+        }
+        check(ratioOk && std::fabs(dragged.x - targetX) < 0.1f,
+              "splitter: drag ratio applies without rebound");
+
+        // 打开布局路径：splitter 初始 rect 仍是旧 y，创建时直接由 first 推导
+        nlohmann::json lay = {
+            { "controls", {
+                { { "type", "panel" }, { "id", "sp_p1" },
+                  { "rect", { { "x", 80 }, { "y", 160 }, { "w", 638 }, { "h", 397 } } } },
+                { { "type", "panel" }, { "id", "sp_p2" },
+                  { "rect", { { "x", 724 }, { "y", 160 }, { "w", 638 }, { "h", 397 } } } },
+                { { "type", "splitter" }, { "id", "sp_open" },
+                  { "rect", { { "x", 718 }, { "y", 557 }, { "w", 6 }, { "h", 397 } } },
+                  { "orientation", "vertical" },
+                  { "first-linked", "sp_p1" }, { "second-linked", "sp_p2" } }
+            } }
+        };
+        NewProject();
+        check(buildFromLayoutJson(lay, false), "splitter: open layout");
+        PlacedControl* osp = placedById("sp_open");
+        PlacedControl* ob = placedById("sp_p2");
+        UIRect osr{}, obr{};
+        if (osp && osp->ctl.IsValid()) osr = osp->ctl.GetRect();
+        if (ob && ob->ctl.IsValid()) obr = ob->ctl.GetRect();
+        check(std::fabs(osr.y - 160.0f) < 0.1f && std::fabs(osr.h - 397.0f) < 0.1f &&
+              std::fabs(obr.y - 160.0f) < 0.1f,
+              "splitter: open derives splitter/second position from first");
+
+        // CR20261203008 v7：链接为空 → SetEnum(pending) → SetPtr attach union。
+        NewProject();
+        placeControl("tPanel", 80.0f, 160.0f, false);
+        const std::string ep1 = m_items.back().model->props.id;
+        placeControl("tPanel", 724.0f, 160.0f, false);
+        const std::string ep2 = m_items.back().model->props.id;
+        placeControl("tSplit", 718.0f, 160.0f, false);
+        const std::string esp = m_items.back().model->props.id;
+        auto setPanelRect = [&](const std::string& id, const SRect& r) {
+            if (ControlModel* pm = findModel(id)) pm->props.rect = r;
+            if (PlacedControl* pp = placedById(id); pp && pp->ctl.IsValid())
+                pp->ctl.SetRect(r.x, r.y, r.w, r.h);
+        };
+        setPanelRect(ep1, SRect{80.0f, 160.0f, 638.0f, 397.0f});
+        setPanelRect(ep2, SRect{724.0f, 160.0f, 556.0f, 397.0f});
+        ControlModel* esm = findModel(esp);
+        PlacedControl* espc = placedById(esp);
+        if (esm) {
+            esm->props.extended[PropertyNames::kFirstLinked] = ep1;
+            esm->props.extended[PropertyNames::kSecondLinked] = ep2;
+            esm->props.extended["orientation"] = "horizontal";
+        }
+        if (espc) applyModelToEngine(*espc);
+        UIRect esr{}, e1{}, e2{};
+        if (espc && espc->ctl.IsValid()) esr = espc->ctl.GetRect();
+        if (PlacedControl* ep = placedById(ep1); ep && ep->ctl.IsValid()) e1 = ep->ctl.GetRect();
+        if (PlacedControl* ep = placedById(ep2); ep && ep->ctl.IsValid()) e2 = ep->ctl.GetRect();
+        ControlModel* ea = findModel(ep1);
+        ControlModel* eb = findModel(ep2);
+        check(std::fabs(esr.x - 80.0f) < 0.1f && std::fabs(esr.w - 1200.0f) < 0.1f &&
+              std::fabs(e1.x - 80.0f) < 0.1f && std::fabs(e1.w - 1200.0f) < 0.1f &&
+              std::fabs(e2.x - 80.0f) < 0.1f && std::fabs(e2.w - 1200.0f) < 0.1f,
+              "splitter: empty links SetEnum->SetPtr union keeps group width");
+        check(esm && ea && eb &&
+              std::fabs(ea->props.rect.w - 1200.0f) < 0.1f &&
+              std::fabs(eb->props.rect.w - 1200.0f) < 0.1f &&
+              std::fabs(esm->props.rect.w - 1200.0f) < 0.1f,
+              "splitter: empty links union syncs models");
+
+        // CR20261203007：属性面板把 linked 选为“（未设置）”后，模型与 live
+        // 指针即时清除；单侧清空保持另一侧，两侧清空回手柄模式，保存/重开不复活。
+        selectItem(esp);
+        auto linkRow1 = m_rowPool.find(std::string("split:") + PropertyNames::kFirstLinked);
+        auto linkRow2 = m_rowPool.find(std::string("split:") + PropertyNames::kSecondLinked);
+        check(linkRow1 != m_rowPool.end() && linkRow1->second.IsValid() &&
+              linkRow2 != m_rowPool.end() && linkRow2->second.IsValid(),
+              "splitter: linked rows built");
+        void* liveFirst = espc->ctl.GetPtr(PropertyNames::kFirstLinked);
+        void* liveSecond = espc->ctl.GetPtr(PropertyNames::kSecondLinked);
+        check(liveFirst != nullptr && liveSecond != nullptr,
+              "splitter: linked live pointers before clear");
+        if (linkRow2 != m_rowPool.end())
+            linkRow2->second.SetInt(PropertyNames::kSelectedIndex, 0);
+        // 回调不重建行池；重新查找以防未来实现插入行导致迭代器失效。
+        linkRow1 = m_rowPool.find(std::string("split:") + PropertyNames::kFirstLinked);
+        check(esm->props.extended.find(PropertyNames::kSecondLinked) ==
+                  esm->props.extended.end(),
+              "splitter: clear second removes model link");
+        check(espc->ctl.GetPtr(PropertyNames::kSecondLinked) == nullptr,
+              "splitter: clear second releases live pointer");
+        check(espc->ctl.GetPtr(PropertyNames::kFirstLinked) == liveFirst,
+              "splitter: clear second keeps first link");
+        UIRect p2Before{};
+        if (PlacedControl* ep = placedById(ep2); ep && ep->ctl.IsValid())
+            p2Before = ep->ctl.GetRect();
+        espc->ctl.SetFloat(PropertyNames::kRatio, 0.4f);
+        UIRect p2After{};
+        if (PlacedControl* ep = placedById(ep2); ep && ep->ctl.IsValid())
+            p2After = ep->ctl.GetRect();
+        check(std::fabs(p2Before.x - p2After.x) < 0.1f &&
+              std::fabs(p2Before.y - p2After.y) < 0.1f &&
+              std::fabs(p2Before.w - p2After.w) < 0.1f &&
+              std::fabs(p2Before.h - p2After.h) < 0.1f,
+              "splitter: cleared second no longer follows ratio");
+        if (linkRow1 != m_rowPool.end())
+            linkRow1->second.SetInt(PropertyNames::kSelectedIndex, 0);
+        check(esm->props.extended.find(PropertyNames::kFirstLinked) ==
+                  esm->props.extended.end(),
+              "splitter: clear first removes model link");
+        check(espc->ctl.GetPtr(PropertyNames::kFirstLinked) == nullptr &&
+              espc->ctl.GetPtr(PropertyNames::kSecondLinked) == nullptr,
+              "splitter: both links cleared -> handle mode");
+        const std::string clearPath = dir + "/selftest_splitter_clear_links.csd";
+        check(SaveProject(clearPath), "splitter: clear links save");
+        NewProject();
+        check(OpenProject(clearPath), "splitter: clear links reopen");
+        ControlModel* rsm = findModel(esp);
+        PlacedControl* rsp = placedById(esp);
+        check(rsm &&
+              rsm->props.extended.find(PropertyNames::kFirstLinked) ==
+                  rsm->props.extended.end() &&
+              rsm->props.extended.find(PropertyNames::kSecondLinked) ==
+                  rsm->props.extended.end() &&
+              rsp && rsp->ctl.IsValid() &&
+              rsp->ctl.GetPtr(PropertyNames::kFirstLinked) == nullptr &&
+              rsp->ctl.GetPtr(PropertyNames::kSecondLinked) == nullptr,
+              "splitter: cleared links stay cleared after reopen");
+    }
+
+    // CR20261205001：设计器 host 路径按引擎 groupEdge，第二面板右侧留白保持 1000
+    {
+        NewProject();
+        placeControl("tPanel", 80.0f, 160.0f, false);
+        const std::string gp1 = m_items.back().model->props.id;
+        placeControl("tPanel", 724.0f, 160.0f, false);
+        const std::string gp2 = m_items.back().model->props.id;
+        placeControl("tSplit", 280.0f, 160.0f, false);
+        const std::string gsp = m_items.back().model->props.id;
+        auto setGroupRect = [&](const std::string& id, const SRect& r) {
+            if (ControlModel* pm = findModel(id)) pm->props.rect = r;
+            if (PlacedControl* pp = placedById(id); pp && pp->ctl.IsValid())
+                pp->ctl.SetRect(r.x, r.y, r.w, r.h);
+        };
+        setGroupRect(gp1, SRect{80.0f, 160.0f, 200.0f, 397.0f});
+        setGroupRect(gp2, SRect{724.0f, 160.0f, 276.0f, 397.0f});
+        setGroupRect(gsp, SRect{280.0f, 160.0f, 6.0f, 397.0f});
+        ControlModel* gsm = findModel(gsp);
+        PlacedControl* gspp = placedById(gsp);
+        if (gsm) {
+            gsm->props.extended[PropertyNames::kFirstLinked] = gp1;
+            gsm->props.extended[PropertyNames::kSecondLinked] = gp2;
+            gsm->props.extended["orientation"] = "vertical";
+        }
+        if (gspp) applyModelToEngine(*gspp);
+        UIRect gb1{}, gb2{};
+        if (PlacedControl* p = placedById(gp1); p && p->ctl.IsValid()) gb1 = p->ctl.GetRect();
+        if (PlacedControl* p = placedById(gp2); p && p->ctl.IsValid()) gb2 = p->ctl.GetRect();
+        check(std::fabs(gb1.x - 80.0f) < 0.1f &&
+              std::fabs(gb2.x + gb2.w - 1000.0f) < 0.1f,
+              "splitter: designer group edge keeps second right 1000");
+        const float targetX = 400.0f;
+        const bool ratioOk = applySplitterDragRatio(gsp, targetX, 160.0f);
+        if (gspp && gspp->ctl.IsValid()) {
+            const UIRect before = gspp->ctl.GetRect();
+            gspp->ctl.SetRect(targetX, before.y, before.w, before.h);
+            gb2 = placedById(gp2)->ctl.GetRect();
+        }
+        check(ratioOk && std::fabs(gb2.x + gb2.w - 1000.0f) < 0.1f,
+              "splitter: designer drag keeps group edge 1000");
+
+        // 模式 gate：Priority 下 host union/方向切换不改几何
+        Control root = m_viewport ? m_viewport->Root() : Control();
+        if (root.IsValid() && gspp && gspp->ctl.IsValid()) {
+            root.SetEnum(PropertyNames::kLayout, "anchor");
+            root.SetString(PropertyNames::kChildTargetId, gsp);
+            root.SetEnum(PropertyNames::kChildAnchor, "top-left");
+            const UIRect b1 = placedById(gp1)->ctl.GetRect();
+            const UIRect b2 = placedById(gp2)->ctl.GetRect();
+            const UIRect bs = gspp->ctl.GetRect();
+            const bool priority =
+                gspp->ctl.GetEnum(PropertyNames::kLinkedLayoutMode) ==
+                PropertyNames::kLinkedLayoutPriority;
+            const bool noHostUnion = !normalizeSplitterUnionGeometry(gsp);
+            const bool unchanged = std::fabs(placedById(gp1)->ctl.GetRect().x - b1.x) < 0.1f &&
+                std::fabs(placedById(gp2)->ctl.GetRect().x - b2.x) < 0.1f &&
+                std::fabs(gspp->ctl.GetRect().x - bs.x) < 0.1f &&
+                std::fabs(gspp->ctl.GetRect().y - bs.y) < 0.1f;
+            applySplitterOrientation(gsp, "horizontal");
+            const bool unchangedAfterOrient =
+                std::fabs(placedById(gp1)->ctl.GetRect().x - b1.x) < 0.1f &&
+                std::fabs(placedById(gp2)->ctl.GetRect().x - b2.x) < 0.1f &&
+                std::fabs(gspp->ctl.GetRect().x - bs.x) < 0.1f &&
+                std::fabs(gspp->ctl.GetRect().y - bs.y) < 0.1f;
+            check(priority && noHostUnion && unchanged && unchangedAfterOrient,
+                  "splitter: priority mode gates host union/orientation");
+            root.SetEnum(PropertyNames::kLayout, "absolute");
+        }
+
+        // CR20261206001：事件面板注册 onSplitterMoved（binding=moved）
+        const bool movedSpec = findEventSpecByJson("onSplitterMoved") != nullptr;
+        const bool movedBound =
+            addEventBinding(gsp, "onSplitterMoved", "onSplitterMovedSelftest");
+        ControlModel* gem = findModel(gsp);
+        check(movedSpec && movedBound && gem &&
+              gem->props.extended.contains("events") &&
+              gem->props.extended["events"].value("onSplitterMoved", "") ==
+                  "onSplitterMovedSelftest",
+              "event: splitter onSplitterMoved bindable");
+    }
+
+    // CR20261205001：设计器 anchor 列表包含 stretch-x/stretch-y
+    {
+        bool hasX = false, hasY = false;
+        for (const char* v : kAnchorValues) {
+            if (std::strcmp(v, "stretch-x") == 0) hasX = true;
+            if (std::strcmp(v, "stretch-y") == 0) hasY = true;
+        }
+        check(hasX && hasY, "designer: anchor list has stretch-x/stretch-y");
     }
 
     std::printf("[SELFTEST-IO] pass=%d fail=%d\n", pass, fail);
