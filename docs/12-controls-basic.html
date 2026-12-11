@@ -83,6 +83,7 @@
 <ul>
   <li>用于让用户选择颜色，常用于主题编辑、绘图和样式配置界面。</li>
   <li>属性面板可设置初始颜色；运行时通过颜色变化事件读取新值。</li>
+  <li>收起态显示色块 + Hex；展开态是 5×4 预设色 + 预览/Hex + R/G/B/A 滑块 + 确定/取消，没有 HSV 色轮。</li>
   <li>颜色统一使用 <code>#RRGGBBAA</code> 或设计器提供的 RGBA 控件；导出到代码时注意颜色类型转换。</li>
   <li>取色器弹出面板的尺寸/定位由控件内部处理；给它留出足够的父容器空间。</li>
 </ul>
@@ -101,6 +102,7 @@
   <li>用于在连续范围内选择数值，例如音量、缩放、透明度。</li>
   <li>常用字段：最小值、最大值、当前值、步长、方向。</li>
   <li>滑动事件的触发频率可能很高；handler 中避免做重资源加载或同步导出。</li>
+  <li>支持 <code>thumb-shape=square</code>（默认）/ <code>circle</code>；圆形取短边保持正圆，非等比缩放不变椭圆，命中仍为包围盒；无独立 thumb-pressed，按压沿用 hover。</li>
 </ul>
 
 <h2>13.10 滚动条 ScrollBar</h2>
@@ -108,6 +110,7 @@
 <ul>
   <li>通常作为滚动容器或自定义滚动区域的组成部分，不建议单独用来表达数值。</li>
   <li>配置方向、范围、页面步长和当前值；与可滚动内容联动时需要宿主逻辑。</li>
+  <li>位置变化事件是 <code>onPositionChanged</code>（引擎 <code>position-changed</code>），handler 读取 <code>value</code>；不要再用 <code>onValueChanged</code>。</li>
   <li>如果只是滚动 ListView/TextArea，优先使用控件自带的滚动条，不要重复叠加。</li>
 </ul>
 

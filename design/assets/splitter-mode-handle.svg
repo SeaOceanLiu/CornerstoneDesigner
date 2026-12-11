@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="280" viewBox="0 0 760 280" font-family="HarmonyOS Sans SC, Microsoft YaHei, PingFang SC, sans-serif">
+  <defs>
+    <marker id="hd-arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+      <path d="M0,0 L8,4 L0,8 Z" fill="#B45309"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="760" height="280" rx="8" fill="#FFFFFF"/>
+  <text x="24" y="30" font-size="16" font-weight="bold" fill="#1F2937">Handle（无 linked，纯手柄）</text>
+  <text x="24" y="52" font-size="12" fill="#6B7280">Splitter 只移动自身并上报 ratio；开发者按回调 ratio 维护两侧布局</text>
+
+  <rect x="40" y="78" width="520" height="160" rx="6" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1.5"/>
+  <text x="54" y="100" font-size="12" fill="#334155">handle_group（普通父容器，400×200）</text>
+
+  <rect x="58" y="114" width="220" height="108" rx="4" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1" stroke-dasharray="5 4"/>
+  <text x="168" y="162" font-size="12" fill="#64748B" text-anchor="middle">无 linked 面板</text>
+  <text x="168" y="182" font-size="11" fill="#94A3B8" text-anchor="middle">（应用布局）</text>
+
+  <line x1="250" y1="168" x2="328" y2="168" stroke="#B45309" stroke-width="1.5" marker-start="url(#hd-arrow)" marker-end="url(#hd-arrow)"/>
+  <rect x="286" y="114" width="14" height="108" rx="2" fill="#F4B740" stroke="#B7791F" stroke-width="1"/>
+  <text x="293" y="170" font-size="11" fill="#7C4A03" text-anchor="middle">s</text>
+
+  <rect x="308" y="114" width="220" height="108" rx="4" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1" stroke-dasharray="5 4"/>
+  <text x="418" y="162" font-size="12" fill="#64748B" text-anchor="middle">无 linked 面板</text>
+  <text x="418" y="182" font-size="11" fill="#94A3B8" text-anchor="middle">（应用布局）</text>
+
+  <rect x="585" y="92" width="155" height="126" rx="6" fill="#FFFBEB" stroke="#B45309" stroke-width="1"/>
+  <text x="600" y="116" font-size="12" font-weight="bold" fill="#92400E">拖拽 s</text>
+  <text x="600" y="138" font-size="11" fill="#334155">只移动 s 自身</text>
+  <text x="600" y="158" font-size="11" fill="#334155">持续上报 ratio</text>
+  <text x="600" y="188" font-size="11" fill="#64748B">属性面板标签列</text>
+  <text x="600" y="204" font-size="11" fill="#64748B">应用自定义布局</text>
+</svg>

@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="276" height="176" viewBox="22 254 276 176" font-family="HarmonyOS Sans SC, Microsoft YaHei, PingFang SC, sans-serif">
+
+  <rect x="0" y="0" width="900" height="520" rx="8" fill="#FFFFFF"/>
+  <text x="24" y="30" font-size="16" font-weight="bold" fill="#1F2937">基础控件结构速查</text>
+  <text x="24" y="52" font-size="12" fill="#6B7280">Button / Label / Image / CheckBox / EditBox / TextArea</text>
+  <rect x="30" y="78" width="260" height="160" rx="6" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1.2"/>
+  <text x="44" y="100" font-size="13" font-weight="bold" fill="#1F2937">Button</text>
+  <rect x="44" y="114" width="120" height="34" rx="5" fill="#DCE8F7" stroke="#4A6FA5"/>
+  <text x="104" y="136" font-size="11" fill="#1F2937" text-anchor="middle">按钮</text>
+  <text x="44" y="188" font-size="10" fill="#64748B">caption / font-size</text>
+  <text x="44" y="204" font-size="10" fill="#64748B">visible / enabled</text>
+  <text x="44" y="220" font-size="10" fill="#64748B">onClick（click）</text>
+  <rect x="310" y="78" width="260" height="160" rx="6" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1.2"/>
+  <text x="324" y="100" font-size="13" font-weight="bold" fill="#1F2937">Label</text>
+  <text x="324" y="140" font-size="16" fill="#1F2937">标签文本</text>
+  <text x="324" y="188" font-size="10" fill="#64748B">caption</text>
+  <text x="324" y="204" font-size="10" fill="#64748B">font / font-size</text>
+  <text x="324" y="220" font-size="10" fill="#64748B">clickable + onClick</text>
+  <rect x="590" y="78" width="280" height="160" rx="6" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1.2"/>
+  <text x="604" y="100" font-size="13" font-weight="bold" fill="#1F2937">Image（Actor）</text>
+  <rect x="604" y="114" width="120" height="46" rx="4" fill="#EEF2FF" stroke="#4A6FA5"/>
+  <path d="M614,156 L642,128 L668,146 L694,124 L716,156 Z" fill="#9DB7D8"/>
+  <text x="604" y="188" font-size="10" fill="#64748B">image 相对 resourceRoot</text>
+  <text x="604" y="204" font-size="10" fill="#64748B">image-resource/provider</text>
+  <text x="604" y="220" font-size="10" fill="#64748B">scale-type；无事件</text>
+  <rect x="30" y="262" width="260" height="160" rx="6" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1.2"/>
+  <text x="44" y="284" font-size="13" font-weight="bold" fill="#1F2937">CheckBox</text>
+  <rect x="44" y="302" width="20" height="20" rx="3" fill="#DCE8F7" stroke="#4A6FA5"/>
+  <path d="M48,312 L53,317 L61,307" stroke="#1D4ED8" stroke-width="2" fill="none"/>
+  <text x="74" y="317" font-size="11" fill="#334155">已选中</text>
+  <text x="44" y="372" font-size="10" fill="#64748B">check-state 枚举</text>
+  <text x="44" y="388" font-size="10" fill="#64748B">layout 文本左右</text>
+  <text x="44" y="404" font-size="10" fill="#64748B">onCheckChanged</text>
+  <rect x="310" y="262" width="260" height="160" rx="6" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1.2"/>
+  <text x="324" y="284" font-size="13" font-weight="bold" fill="#1F2937">EditBox</text>
+  <rect x="324" y="300" width="150" height="30" rx="4" fill="#FFFFFF" stroke="#4A6FA5"/>
+  <text x="334" y="320" font-size="11" fill="#334155">hello</text>
+  <line x1="374" y1="305" x2="374" y2="325" stroke="#1D4ED8"/>
+  <text x="324" y="372" font-size="10" fill="#64748B">text / read-only</text>
+  <text x="324" y="388" font-size="10" fill="#64748B">font / font-size</text>
+  <text x="324" y="404" font-size="10" fill="#64748B">onTextChanged / onEnter</text>
+  <rect x="590" y="262" width="280" height="160" rx="6" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1.2"/>
+  <text x="604" y="284" font-size="13" font-weight="bold" fill="#1F2937">TextArea</text>
+  <rect x="604" y="298" width="150" height="62" rx="4" fill="#FFFFFF" stroke="#4A6FA5"/>
+  <line x1="616" y1="314" x2="730" y2="314" stroke="#CBD5E1"/>
+  <line x1="616" y1="328" x2="716" y2="328" stroke="#CBD5E1"/>
+  <line x1="616" y1="342" x2="728" y2="342" stroke="#CBD5E1"/>
+  <text x="604" y="372" font-size="10" fill="#64748B">text（多行）</text>
+  <text x="604" y="388" font-size="10" fill="#64748B">auto-scroll</text>
+  <text x="604" y="404" font-size="10" fill="#64748B">onTextChanged / onEnter</text>
+  <text x="24" y="502" font-size="11" fill="#64748B">基础控件以“文本 + 字体 + 通用状态色”为主；Image 只显示资源，Label 默认不参与点击。</text>
+
+</svg>

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="320" viewBox="0 0 760 320" font-family="HarmonyOS Sans SC, Microsoft YaHei, PingFang SC, sans-serif">
+  <rect x="0" y="0" width="760" height="320" rx="8" fill="#FFFFFF"/>
+  <text x="24" y="30" font-size="16" font-weight="bold" fill="#1F2937">ContextMenu 结构与触发</text>
+  <text x="24" y="52" font-size="12" fill="#6B7280">目标控件右键 → 弹出菜单；items 决定菜单项与快捷键</text>
+
+  <rect x="40" y="100" width="210" height="90" rx="6" fill="#EEF2FF" stroke="#4A6FA5" stroke-width="1.4"/>
+  <text x="145" y="137" font-size="13" fill="#1F2937" text-anchor="middle">btn_ctx_box</text>
+  <text x="145" y="158" font-size="11" fill="#4B5563" text-anchor="middle">目标控件（右键）</text>
+
+  <line x1="252" y1="145" x2="320" y2="145" stroke="#4A6FA5" stroke-width="1.5"/>
+  <path d="M312,140 L324,145 L312,150 Z" fill="#4A6FA5"/>
+  <text x="286" y="135" font-size="11" fill="#4A6FA5" text-anchor="middle">右键</text>
+
+  <rect x="330" y="70" width="200" height="180" rx="6" fill="#FFFFFF" stroke="#5B7A9D" stroke-width="1.5"/>
+  <text x="346" y="94" font-size="11" fill="#64748B">ContextMenu</text>
+  <text x="348" y="124" font-size="13" fill="#1F2937">复制</text>
+  <text x="506" y="124" font-size="11" fill="#64748B" text-anchor="end">Ctrl+C</text>
+  <line x1="344" y1="140" x2="516" y2="140" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="348" y="166" font-size="13" fill="#1F2937">删除</text>
+  <text x="348" y="232" font-size="10" fill="#94A3B8">点击条目后自动关闭</text>
+
+  <rect x="565" y="78" width="165" height="158" rx="6" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1"/>
+  <text x="580" y="101" font-size="12" font-weight="bold" fill="#334155">绑定与关闭</text>
+  <text x="580" y="124" font-size="11" fill="#334155">目标 id 绑定</text>
+  <text x="580" y="144" font-size="11" fill="#334155">items 文本</text>
+  <text x="580" y="164" font-size="11" fill="#334155">Esc / 外部点击</text>
+  <text x="580" y="184" font-size="11" fill="#334155">点项后自动关闭</text>
+  <text x="580" y="212" font-size="10" fill="#64748B">菜单项事件：</text>
+  <text x="580" y="226" font-size="10" fill="#64748B">items[].events.onClick</text>
+
+  <text x="40" y="290" font-size="11" fill="#64748B">items：每行“标题@快捷键”；单独一行 -- 表示分隔线；子菜单由后续版本能力承载。</text>
+</svg>

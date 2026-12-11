@@ -157,7 +157,7 @@
 <tr><th>控件</th><th>用途</th><th>设计期注意</th></tr>
 <tr><td>Dialog</td><td>带确认/取消按钮的模态或非模态对话框</td><td>设计器通常显示占位/编辑态；内容区可以放子控件</td></tr>
 <tr><td>Popup</td><td>自定义浮层，例如下拉面板、提示层</td><td>检查可见性、叠放顺序和关闭策略</td></tr>
-<tr><td>ConfirmPopup</td><td>确认/取消两按钮浮层</td><td>设置确认/取消文本并绑定结果事件</td></tr>
+<tr><td>ConfirmPopup</td><td>只有确认按钮的浮层</td><td>设置确认文本并绑定确认/关闭事件</td></tr>
 </table>
 
 <ul>
@@ -167,12 +167,25 @@
   <li>预览时先用一个按钮触发显示，再检查关闭后下层交互是否恢复。</li>
 </ul>
 
-<h3>16.4.1 设计器属性与代码显示</h3>
+<h3>16.4.1 事件</h3>
+
+<table>
+<tr><th>控件</th><th>事件页选项</th><th>引擎事件名</th><th>触发</th></tr>
+<tr><td>Dialog</td><td><code>onConfirm</code> / <code>onCancel</code> / <code>onClose</code></td><td><code>confirm</code> / <code>cancel</code> / <code>close</code></td><td>确定 / 取消或 Esc、外部点击 / 关闭</td></tr>
+<tr><td>Popup</td><td><code>onClose</code></td><td><code>close</code></td><td>关闭</td></tr>
+<tr><td>ConfirmPopup</td><td><code>onConfirm</code> / <code>onClose</code></td><td><code>confirm</code> / <code>close</code></td><td>确认 / 关闭</td></tr>
+</table>
+
+<p>导出时事件页绑定会写入 <code>layout.json</code> 的 <code>events.onConfirm</code> / <code>onCancel</code> / <code>onClose</code>，并生成对应 handler；handler 的 <code>ctl</code> 是触发的弹窗控件。</p>
+
+<h3>16.4.2 设计器属性与代码显示</h3>
 
 <ul>
-  <li>Dialog 动态区新增“确认按钮文本”“取消按钮文本”“显示确认按钮”；修改会写回模型并立即更新设计画布。</li>
-  <li>ConfirmPopup 使用“确认按钮文本”和“显示确认按钮”，没有取消按钮行。</li>
+  <li>Dialog 动态区新增“确认按钮文本”“取消按钮文本”“显示确认按钮”“按钮顺序”；修改会写回模型并立即更新设计画布。</li>
+  <li>“按钮顺序”（<code>button-order</code>）可选 <code>cancel-confirm</code>（默认，取消左 / 确认右）或 <code>confirm-cancel</code>（确认左 / 取消右，Windows/KDE 风格）；仅在两个按钮都未显式设置 rect 时生效，默认保持旧工程外观。</li>
+  <li>ConfirmPopup 使用“确认按钮文本”和“显示确认按钮”，没有取消按钮行，也没有“按钮顺序”行。</li>
   <li>设计画布会对 Popup 族使用编辑态常显；预览/导出按模型 <code>visible</code>。属性面板“可见”现在回填模型值，可在预览前切换。</li>
+  <li>导出运行：根级 Dialog/Popup/ConfirmPopup 写入 <code>layout.json</code> 的顶层 <code>dialogs</code> 数组，关闭后实例保留，可再次打开；不要把它们手工放回 <code>controls</code>（CR20261211001）。</li>
   <li>需要由代码打开时，C++ Binding 使用 <code>FindControl</code> + <code>SetBool(kVisible, true)</code>；C ABI 使用 <code>UICornerstone_FindControl</code> + <code>UICornerstone_SetBool(..., "visible", 1)</code>。</li>
 </ul>
 

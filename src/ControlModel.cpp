@@ -47,6 +47,33 @@ std::unique_ptr<ControlModel> ControlModel::fromJson(const nlohmann::json& j) {
     for (auto& [k, v] : j.items()) {
         if (k == "type" || k == "id" || k == "rect" || k == "visible" || k == "children")
             continue;
+        // 引擎 JSON 的 layout 是 { "type": "h-flow" }，设计器模型用字符串。
+        // 打开/撤销回放时归一化，避免后续序列化按 string 读取触发类型异常。
+        if (k == "layout" && v.is_object()) {
+            const auto t = v.find("type");
+            if (t != v.end() && t->is_string()) {
+                node->props.extended[k] = t->get<std::string>();
+                continue;
+            }
+        }
+        // 引擎 JSON 的 anchorOffset 是 {left,top,...}，设计器模型用 anchor-offset-x/y；
+        // 打开/撤销回放时归一化，避免锚定偏移丢失。
+        if (k == "anchorOffset" && v.is_object()) {
+            bool mapped = false;
+            const auto l = v.find("left");
+            if (l != v.end() && l->is_number() &&
+                !node->props.extended.contains("anchor-offset-x")) {
+                node->props.extended["anchor-offset-x"] = l->get<float>();
+                mapped = true;
+            }
+            const auto t = v.find("top");
+            if (t != v.end() && t->is_number() &&
+                !node->props.extended.contains("anchor-offset-y")) {
+                node->props.extended["anchor-offset-y"] = t->get<float>();
+                mapped = true;
+            }
+            if (mapped) continue;
+        }
         node->props.extended[k] = v;
     }
     // extended 恒为对象（无额外键时默认 null——读取 .value() 会抛异常，加载路径不安全）

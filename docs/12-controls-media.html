@@ -81,6 +81,15 @@
 <tr><td>尺寸</td><td>空路径时可能使用 JSONC overview 的画布尺寸；建议显式设置控件 rect</td></tr>
 </table>
 
+<h3>17.2.3 事件</h3>
+
+<table>
+<tr><th>事件</th><th>触发</th><th>读取</th></tr>
+<tr><td><code>onAnimationEnded</code>（引擎 <code>animation-ended</code>）</td><td>非循环播放到最后一帧后触发一次；循环播放不触发</td><td>Binding <code>Event::GetAnimationEndedId()</code>；C ABI <code>data.intVal</code> 为动画 id</td></tr>
+</table>
+
+<p>设计器事件页已可选择 <code>onAnimationEnded</code>，预览通过 <code>SetCallback("animation-ended", ...)</code> 可触发。导出工程的 <code>events.onAnimationEnded</code> 已由 <code>LayoutParser::parseAnimation</code> 绑定（CR20261209001 已交付），可直接验证导出 handler。</p>
+
 <div class="warn">路径指向的是 JSONC 描述文件，不是图片文件本身。若动画只显示第一帧或空白，先检查 JSONC 中的 src 图片路径是否能从同一资源提供者解析。</div>
 
 <h2>17.3 图形 Shape</h2>

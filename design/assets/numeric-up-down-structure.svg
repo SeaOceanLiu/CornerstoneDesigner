@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="300" viewBox="0 0 760 300" font-family="HarmonyOS Sans SC, Microsoft YaHei, PingFang SC, sans-serif">
+  <rect x="0" y="0" width="760" height="300" rx="8" fill="#FFFFFF"/>
+  <text x="24" y="30" font-size="16" font-weight="bold" fill="#1F2937">NumericUpDown 结构</text>
+  <text x="24" y="52" font-size="12" fill="#6B7280">数值输入 + 上/下箭头按钮；箭头是独立命中区</text>
+
+  <rect x="60" y="96" width="220" height="36" rx="5" fill="#FFFFFF" stroke="#4A6FA5"/>
+  <text x="74" y="120" font-size="14" fill="#1F2937">42</text>
+  <rect x="280" y="96" width="32" height="18" rx="3" fill="#DCE8F7" stroke="#94A3B8"/>
+  <path d="M290,109 L296,101 L302,109 Z" fill="#475569"/>
+  <rect x="280" y="114" width="32" height="18" rx="3" fill="#DCE8F7" stroke="#94A3B8"/>
+  <path d="M290,117 L296,125 L302,117 Z" fill="#475569"/>
+  <text x="60" y="160" font-size="10" fill="#64748B">value 42 / range 0..100 / step 1 / decimals 0</text>
+  <text x="60" y="180" font-size="10" fill="#64748B">点击/长按上箭头递增；下箭头递减；PageUp/Down 用 page-step</text>
+
+  <rect x="500" y="78" width="220" height="150" rx="6" fill="#F8FAFC" stroke="#5B7A9D"/>
+  <text x="514" y="101" font-size="12" font-weight="bold" fill="#334155">关键点</text>
+  <text x="514" y="124" font-size="11" fill="#334155">value / range / step</text>
+  <text x="514" y="144" font-size="11" fill="#334155">decimals / page-step</text>
+  <text x="514" y="164" font-size="11" fill="#334155">read-only</text>
+  <text x="514" y="184" font-size="11" fill="#334155">onValueChanged（提交时）</text>
+  <text x="514" y="212" font-size="10" fill="#64748B">min==max 时步进不触发</text>
+
+  <text x="24" y="280" font-size="11" fill="#64748B">箭头必须可见且可点击；只读只禁输入，按钮是否可用按引擎实现验证。</text>
+</svg>

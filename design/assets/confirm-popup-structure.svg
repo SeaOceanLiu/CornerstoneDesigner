@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="300" viewBox="0 0 760 300" font-family="HarmonyOS Sans SC, Microsoft YaHei, PingFang SC, sans-serif">
+  <rect x="0" y="0" width="760" height="300" rx="8" fill="#FFFFFF"/>
+  <text x="24" y="30" font-size="16" font-weight="bold" fill="#1F2937">ConfirmPopup 结构</text>
+  <text x="24" y="52" font-size="12" fill="#6B7280">只有一个确认按钮；Enter 或点击确认关闭</text>
+
+  <rect x="168" y="68" width="380" height="176" rx="8" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1.6"/>
+  <text x="184" y="90" font-size="11" fill="#64748B">ConfirmPopup</text>
+  <rect x="194" y="104" width="328" height="74" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="5 4"/>
+  <text x="358" y="146" font-size="13" fill="#334155" text-anchor="middle">内容子控件</text>
+
+  <rect x="400" y="194" width="100" height="32" rx="5" fill="#DCE8F7" stroke="#4A6FA5"/>
+  <text x="450" y="215" font-size="12" fill="#1F2937" text-anchor="middle">知道了</text>
+
+  <path d="M120,190 L168,190" stroke="#B91C1C" stroke-width="1.4"/>
+  <path d="M160,185 L172,190 L160,195 Z" fill="#B91C1C"/>
+  <text x="112" y="182" font-size="11" fill="#B91C1C" text-anchor="end">点击外部 = close</text>
+
+  <path d="M450,274 L450,246" stroke="#3F8F5A" stroke-width="1.4"/>
+  <path d="M445,252 L450,240 L455,252 Z" fill="#3F8F5A"/>
+  <text x="342" y="276" font-size="11" fill="#166534">Enter / 点击确认 = confirm</text>
+
+
+  <rect x="575" y="78" width="158" height="152" rx="6" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1"/>
+  <text x="589" y="101" font-size="12" font-weight="bold" fill="#334155">属性/事件</text>
+  <text x="589" y="124" font-size="11" fill="#334155">confirm-text</text>
+  <text x="589" y="144" font-size="11" fill="#334155">confirm-visible</text>
+  <text x="589" y="164" font-size="11" fill="#334155">close-on-esc</text>
+  <text x="589" y="192" font-size="10" fill="#64748B">事件：confirm / close</text>
+  <text x="589" y="206" font-size="10" fill="#64748B">无 cancel</text>
+</svg>

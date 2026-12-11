@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="320" viewBox="0 0 760 320" font-family="HarmonyOS Sans SC, Microsoft YaHei, PingFang SC, sans-serif">
+  <rect x="0" y="0" width="760" height="320" rx="8" fill="#FFFFFF"/>
+  <text x="24" y="30" font-size="16" font-weight="bold" fill="#1F2937">ProgressBar 结构（水平 / 垂直）</text>
+  <text x="24" y="52" font-size="12" fill="#6B7280">同一个控件通过 style 切换方向；value/range/text-mode 共用</text>
+
+  <text x="60" y="86" font-size="11" fill="#64748B">style = horizontal</text>
+  <rect x="60" y="96" width="300" height="24" rx="5" fill="#E2E8F0" stroke="#94A3B8"/>
+  <rect x="60" y="96" width="182" height="24" rx="5" fill="#3F8F5A"/>
+  <text x="200" y="113" font-size="11" fill="#FFFFFF" text-anchor="middle">60%</text>
+  <text x="60" y="142" font-size="10" fill="#64748B">value=60 / range=0..100</text>
+
+  <text x="430" y="86" font-size="11" fill="#64748B">style = vertical</text>
+  <rect x="430" y="96" width="24" height="180" rx="5" fill="#E2E8F0" stroke="#94A3B8"/>
+  <rect x="430" y="168" width="24" height="108" rx="5" fill="#3F8F5A"/>
+  <text x="466" y="180" font-size="10" fill="#64748B">60%</text>
+  <text x="466" y="198" font-size="10" fill="#64748B">从底部填充</text>
+
+  <rect x="565" y="80" width="165" height="154" rx="6" fill="#F8FAFC" stroke="#5B7A9D"/>
+  <text x="579" y="103" font-size="12" font-weight="bold" fill="#334155">关键点</text>
+  <text x="579" y="126" font-size="11" fill="#334155">value / range</text>
+  <text x="579" y="146" font-size="11" fill="#334155">style 方向</text>
+  <text x="579" y="166" font-size="11" fill="#334155">text-mode</text>
+  <text x="579" y="186" font-size="11" fill="#334155">onValueChanged</text>
+  <text x="579" y="214" font-size="10" fill="#64748B">value-changed：setValue</text>
+
+  <text x="24" y="300" font-size="11" fill="#64748B">垂直模式要单独检查填充方向、百分比文本方向与 rect 短边/thickness 关系。</text>
+</svg>

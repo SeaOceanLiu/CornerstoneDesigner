@@ -34,6 +34,9 @@ saveBtn.SetCallback(PropertyNames::kEventClick, [this](const Event&amp; e) {
 <tr><td>选择变化</td><td><code>selection-changed</code></td><td><code>GetSelectedIndex()</code> / <code>GetSelectedValue()</code></td></tr>
 <tr><td>勾选变化</td><td><code>check-changed</code></td><td><code>GetCheckState()</code></td></tr>
 <tr><td>页签切换</td><td><code>tab-changed</code></td><td><code>GetTabChangedIndex()</code></td></tr>
+<tr><td>弹窗确认/取消/关闭</td><td><code>confirm</code> / <code>cancel</code> / <code>close</code></td><td><code>IsConfirm()</code> / <code>IsCancel()</code> / <code>GetCloseResult()</code></td></tr>
+<tr><td>滚动位置变化</td><td><code>position-changed</code></td><td><code>GetPositionChanged()</code></td></tr>
+<tr><td>动画结束</td><td><code>animation-ended</code></td><td><code>GetAnimationEndedId()</code></td></tr>
 <tr><td>树节点选择</td><td><code>select</code></td><td><code>GetNodeId()</code></td></tr>
 <tr><td>列表选中</td><td><code>list-selection-changed</code></td><td><code>GetGridRow()</code> / <code>GetGridCol()</code></td></tr>
 <tr><td>列表行点击</td><td><code>item-click</code></td><td><code>GetGridRow()</code> / <code>GetGridCol()</code></td></tr>
@@ -105,6 +108,10 @@ UICornerstone_SetCallback(inst, listView, "list-selection-changed", on_control_e
 <tr><td><code>selection-changed</code></td><td><code>data.selection.idx</code> / <code>data.selection.val</code></td></tr>
 <tr><td><code>check-changed</code></td><td><code>data.intVal</code></td></tr>
 <tr><td><code>tab-changed</code></td><td><code>data.intVal</code></td></tr>
+<tr><td><code>confirm</code> / <code>cancel</code></td><td>无</td></tr>
+<tr><td><code>close</code></td><td><code>data.intVal</code> = DialogResult</td></tr>
+<tr><td><code>position-changed</code></td><td><code>data.floatVal</code></td></tr>
+<tr><td><code>animation-ended</code></td><td><code>data.intVal</code> = 动画 id</td></tr>
 <tr><td><code>select</code></td><td><code>data.treeNode.id</code> / <code>data.treeNode.userData</code></td></tr>
 <tr><td><code>list-selection-changed</code></td><td><code>data.grid.row</code> / <code>data.grid.col</code></td></tr>
 <tr><td><code>cell-edited</code></td><td><code>data.grid.row/col/newText</code></td></tr>

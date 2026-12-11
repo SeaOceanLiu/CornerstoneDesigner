@@ -1,6 +1,6 @@
 ﻿# 控件视觉与交互测试参考
 
-适用控件：`ContextMenu`、`WinFrame`、`Dialog`、`Popup`、`ConfirmPopup`、`Splitter`、`ScrollBar`。
+适用控件：工具箱 26 个标准控件（基础控件、容器、列表/树、高级控件）。
 
 测试分三层：
 
@@ -10,121 +10,298 @@
 
 > 设计画布会对 `ContextMenu`、`WinFrame`、`Dialog`、`Popup` 等使用编辑态强制显示；不能只凭画布可见判断运行时行为。预览/导出以模型 `visible` 为准。
 >
-> 代码示例中的 `ui` / `inst` 不是全局变量：设计器导出 C 工程生成 `UIInstance g_inst`（C ABI），导出 C++ 工程生成 `UICornerstone::UICornerstone* g_ui`（Binding）；二者都由 `main` 创建实例后赋值。自写 C++ Binding 宿主才需要 lambda 捕获实例。
+> 代码示例中的 `ui` / `inst` 不是全局变量：设计器导出 C 工程生成 `UIInstance g_inst`（C ABI），导出 C++ 工程生成 `UICornerstone::UICornerstone* g_ui`（Binding）；二者都由 `main` 创建实例后赋值。自写 C++ Binding 宿主才需要 lambda 捕获实例。以下代码块只展示 handler 主体/关键片段，公共 include 与 `main` 初始化由导出工程提供。
+
+## 控件索引
+
+| 节 | 控件 | 类型 |
+|---|---|---|
+| 1 | ContextMenu | `context-menu` |
+| 2 | WinFrame | `win-frame` |
+| 3 | Dialog | `dialog` |
+| 4 | Popup | `popup` |
+| 5 | ConfirmPopup | `confirm-popup` |
+| 6 | Splitter | `splitter` |
+| 7 | ScrollBar | `scroll-bar` |
+| 8 | Button | `button` |
+| 9 | Label | `label` |
+| 10 | Image | `image` |
+| 11 | CheckBox | `check-box` |
+| 12 | EditBox | `edit-box` |
+| 13 | TextArea | `text-area` |
+| 14 | ProgressBar | `progress-bar` |
+| 15 | Slider | `slider` |
+| 16 | Shape | `shape` |
+| 17 | Panel | `panel` |
+| 18 | TabControl | `tab-control` |
+| 19 | ComboBox | `combo-box` |
+| 20 | ListView | `list-view` |
+| 21 | TreeView | `tree-view` |
+| 22 | NumericUpDown | `numeric-up-down` |
+| 23 | ColorPicker | `color-picker` |
+| 24 | MenuBar | `menu-bar` |
+| 25 | StatusBar | `status-bar` |
+| 26 | Animation | `animation` |
 
 ## 0. 通用准备
 
 - 新建一个空白工程，画布建议 1280×800。
 - 放置一个辅助 Button：`btnOpen`，用于后续代码打开弹窗/窗体。
-- 需要事件验证时，在事件页签绑定 handler；预览看 `[Events]` 日志，完整业务代码在导出工程验证。
+- 需要事件验证时，优先用事件页签；事件页未列出的自定义/引擎扩展事件，再按各节的直接 Binding 示例注册。直接 Binding 示例都应在 `LoadLayout` 之后执行（此时控件已创建）。预览看 `[Events]` 日志，完整业务代码在导出工程验证。
 - 每个用例结束保存 `.csd`，重新打开再预览一次，确认模型往返。
 
 ## 1. ContextMenu
 
-### 视觉检查
+### 1.1 用途与结构速查
 
-- [ ] 属性面板类型标识行下方能看到“目标控件 id”，可选画布根或任意控件。
-- [ ] 普通控件属性面板统一使用 TreeView；ContextMenu 的 `items` 位于“常规”组内。
-- [ ] 选中 ContextMenu 不自动展开“常规”组；手动展开后，items、锚定、droppable、close-on-click-outside 等组内行可见。
-- [ ] `items` 输入框在“常规”组内，格式为 `复制@Ctrl+C`、分隔线单独 `--`。
-- [ ] 切换控件后，标签列/编辑器列之间的 splitter 跟随新的标签列宽；不得压住类型、目标控件、Dialog 按钮文本等顶层动态行的编辑器；展开分组后仍不覆盖。
-- [ ] 菜单自动宽高贴合内容，长文本不溢出；靠近窗口边缘时位置被钳制。
+ContextMenu 是右键菜单浮层：独立的 `context-menu` 控件通过“目标控件 id”绑定到目标控件，目标上右键时弹出。菜单项由 `items` 维护，支持快捷键和分隔线。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `context-menu`（Popup → Panel 浮层） |
+| 目标绑定 | 属性面板“目标控件 id”；可选画布根或任意控件 |
+| 菜单项 | `items` 文本：每行 `标题@快捷键`，分隔线单独 `--` |
+| 关闭方式 | Esc / 点击外部 / 点击菜单项后自动关闭 |
+| 事件 | 菜单项 `onClick`（`items[].events.onClick`） |
+| 设计期 | 画布强制显示；运行时由目标右键或代码 `ContextMenuShow` 弹出 |
+
+### 1.2 结构图
+
+![ContextMenu 结构](../assets/context-menu-structure.svg)
+
+### 1.3 新建示例
+
+| 控件 | id | rect | 关键属性 |
+|---|---|---|---|
+| 目标控件 | `btn_ctx_box` | `x=120, y=120, w=180, h=36` | Button，caption `右键目标` |
+| 菜单 | `ctx_menu` | `x=200, y=180, w=160, h=100` | type `context-menu`；目标 id=`btn_ctx_box`；items 见下方 |
+
+`ctx_menu` 的 items 文本：
+
+```text
+复制@Ctrl+C
+--
+删除
+```
+
+操作：
+
+1. 放目标 Button 和 `context-menu`。
+2. 选中 `ctx_menu`，在“目标控件 id”行选择 `btn_ctx_box`。
+3. 在“常规 → items”填上面的文本；确认属性面板显示三项（含分隔线）。
+4. 选中 `ctx_menu`，事件页菜单树选中“复制”，事件类型 `onClick`，handler 填 `onCtxCopy`，添加绑定；对“删除”绑定 `onCtxDelete`。
+5. 保存/重开，预览中在 `btn_ctx_box` 上右键。
+6. 预期：菜单出现在鼠标附近；点“复制/删除”日志出现对应 handler，菜单关闭；Esc/外部点击关闭。
+
+### 1.4 属性/语义检查
+
+- [ ] 目标 id 为空：右键不弹出；删除目标后绑定清理。
+- [ ] items 为空：不弹出或保持空菜单（按当前实现），不崩溃。
+- [ ] items 的 `@快捷键`、`--` 分隔线、增删/重排后事件路径仍正确。
+- [ ] 目标隐藏/禁用：不弹出。
+- [ ] `close-on-esc` / `close-on-click-outside` 生效。
+- [ ] 菜单宽高贴合内容；靠近窗口边缘时被钳制。
+- [ ] 保存/重开后目标 id、items、事件都保留。
+
+### 1.5 视觉检查
+
 - [ ] 菜单层级高于普通控件；设计画布只用于编辑。
+- [ ] 切换控件后，属性面板标签列/编辑器列 splitter 跟随新标签列宽，不压住类型/目标控件等顶层动态行。
+- [ ] 菜单自动宽高贴合内容，长文本不溢出；边框/阴影来自 MenuPanel。
+- [ ] 快捷键列对齐；分隔线不响应点击。
 
-### 交互检查
+### 1.6 交互检查
 
-- [ ] 预览中在目标控件上右键，菜单出现在鼠标附近（预览已在 LoadLayout 后补 metadata 目标绑定）。
-- [ ] 点击条目：菜单关闭，`[Events]` 打印对应控件/handler。
+- [ ] 预览中在目标控件上右键，菜单出现在鼠标附近。
+- [ ] 点击条目：菜单关闭，`[Events]` 打印对应 handler。
 - [ ] 按 Esc 或点击菜单外：菜单关闭。
 - [ ] 目标控件隐藏/禁用时：不弹出。
-- [ ] 目标 ID 不存在、菜单 items 为空：不弹出或给出明确提示。
+- [ ] 目标 ID 不存在、items 为空：不弹出或给出明确提示。
 - [ ] 删除目标控件后：目标绑定被清理或不再生效。
 - [ ] 条目增删/重排后，事件树仍对应正确条目。
 - [ ] 保存重开后目标 ID、items、事件都保留。
 
-### 失败排查
+### 1.7 事件与导出检查
 
+- [ ] 事件页菜单树能显示条目路径；`event_list.json` 含对应 `menuPath`。
+- [ ] 导出 C++ handler 的 `ctl` 非空，能读取菜单项 caption/id。
+- [ ] 导出 C handler 的 `ctl` 非空；C 用 `g_inst`，C++ 用 `g_ui`。
+- [ ] 代码打开菜单（`ContextMenuShow`）和右键目标两条路径都可弹出。
+
+### 1.8 事件绑定与代码打开示例
+
+**设计器事件页**
+
+选中 `ctx_menu` → 事件页 → 菜单树选中条目 → 事件类型 `onClick` → 填 handler 名 → 添加绑定。
+
+**导出 C++ 工程**
+
+```cpp
+void onCtxCopy_Click(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+    Control item = g_ui->FromHandle(ctl);
+    printf("menu item: %s\n", item.GetString(PropertyNames::kCaption).c_str());
+}
+```
+
+**导出 C 工程**
+
+```c
+void onCtxCopy_Click(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+    char caption[128] = {0};
+    int len = 0;
+    UICornerstone_GetString(g_inst, ctl, "caption", caption, sizeof caption, &len);
+    printf("menu item: %s\n", caption);
+}
+```
+
+**代码打开菜单**
+
+```cpp
+Control menu = g_ui->FindControl("ctx_menu");
+if (menu.IsValid())
+    g_ui->ContextMenuShow(menu, 240, 160);
+```
+
+```c
+UIControlHandle menu = UICornerstone_FindControl(g_inst, "ctx_menu");
+if (menu)
+    UICornerstone_ContextMenuShow(g_inst, menu, 240, 160);
+```
+
+> 目标右键由“目标控件 id”绑定自动触发；`ContextMenuShow` 使用屏幕坐标，并会按视口钳制。
+
+### 1.9 已知限制 / 失败排查
+
+- 第一次弹出被普通控件遮挡、第二次正常：CR20261202001（首次挂 bench 的 Popup 未重排到末尾）；关闭再开可验证，等引擎修复后复测首次置顶。
 - 右键无菜单：先确认当前是预览/导出运行，不是设计画布；再查目标 ID、items、控件 visible/enabled。
-- 点不中 ContextMenu：优先用控件树；设计器现已修复 Popup 族命中与设计期浮层拦截，若仍失败记录复现步骤。
-- items 行不能输入：先确认右下角/控件树中只选中了 ContextMenu 本体；多选时专用行按多选规则隐藏或只读，这是预期。items 位于“常规”组，需手动展开该组；若展开后仍空白，检查属性树编辑器是否被全量重建销毁，并记录复现步骤。
-- 画布点击选不中：已修正窗口坐标→画布坐标换算；若仍出现，记录鼠标位置、缩放档位和控件 rect。
-- 运行态第一次弹出被普通控件遮挡、第二次正常：引擎 CR20261202001（首次已挂 bench 的 Popup 未重排到末尾）；关闭再开可验证，等引擎修复后复测首次置顶。
+- 点不中或选不中：优先用控件树；设计画布点击选不中时记录鼠标位置、缩放档位和控件 rect（窗口坐标→画布坐标换算）。
+- 菜单项事件不触发：确认事件页菜单树绑定的是条目而不是 ContextMenu 本体；`event_list.json` 应带 `menuPath`。
+- items 行不能输入：先确认只选中 ContextMenu 本体；多选时专用行按多选规则隐藏或只读，这是预期；items 位于“常规”组，需手动展开。
 
 ## 2. WinFrame
 
-### 视觉检查
+### 2.1 用途与结构速查
+
+WinFrame 是应用内窗口容器：标题栏拖动、边缘八方向缩放、点击置顶、关闭按钮和内容区。业务子控件必须挂在 ClientPanel 下。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `win-frame` |
+| 结构 | WinFrame → title-bar / title-label / close-button / client-panel |
+| 子控件父级 | `client-panel`，不是 WinFrame 本体 |
+| 主要事件 | `onClose`（点击关闭按钮，默认 hide） |
+| 打开方式 | `visible=1`；`resizable=false` 禁止缩放 |
+| 设计期 | 画布可见；运行时按模型 `visible` |
+
+### 2.2 结构图
+
+![WinFrame 结构](../assets/win-frame-structure.svg)
+
+### 2.3 新建示例
+
+| 控件 | id | rect | 关键属性 |
+|---|---|---|---|
+| 打开按钮 | `btn_win_open` | `x=120, y=520, w=120, h=36` | Button，caption `打开窗口` |
+| 窗口 | `win_test` | `x=260, y=140, w=360, h=240` | title `测试窗口`、`edge-margin=4`、`resizable=true` |
+| 内容 Label | `win_label` | `x=20, y=20, w=220, h=28` | caption `WinFrame 内容` |
+
+操作：
+
+1. 放 `btn_win_open` 和 `win_test`；把 `win_label` 挂到 `win_test` 的 client-panel。
+2. 选中 `win_test`，设置 title、edge-margin、resizable=1。
+3. 选中 `btn_win_open`，事件页绑定 `onClick` → `onBtnWinOpen`。
+4. 选中 `win_test`，事件页绑定 `onClose` → `onWinClosed`。
+5. 保存/重开，预览中点击“打开窗口”，再拖标题栏/缩放/点关闭。
+6. 预期：窗口显示；拖动/缩放正常；关闭后隐藏，`onClose` 日志出现。
+
+### 2.4 属性/语义检查
+
+- [ ] `title`、`edge-margin`、`resizable`、`visible` 修改后设计画布/预览一致。
+- [ ] 标题字体/字号/文字色在画布、预览、导出一致；重开不丢失（CR20261203003）。
+- [ ] 关闭按钮 `close-button` 四态色可编辑；只改 normal 时其余状态保持默认（CR20261203004）。
+- [ ] 子控件坐标相对 client-panel，不进入标题栏。
+- [ ] 内容超出窗口时按预期裁剪，不溢出窗口外。
+- [ ] 最小尺寸约 `100×60`；标题栏拖动/缩放不破坏布局。
+
+### 2.5 视觉检查
 
 - [ ] 标题栏、边框、背景、阴影显示正常。
-- [ ] 标题字体/字号/文字色在属性面板修改后，设计画布、预览、导出运行一致；重开工程不丢失（CR20261203003）。
-- [ ] 右上角关闭按钮背景色在“背景色”组的 `close-button` 四态槽可编辑；只改 normal 时 hover/pressed/disabled 保持默认；透明色不遮挡图标/点击（CR20261203004）。
-- [ ] 子控件落在内容区，不进入标题栏；坐标相对内容区。
-- [ ] `edge-margin` 改变后，边缘命中热区随之变化。
-- [ ] 内容超出窗口时按预期裁剪，不溢出窗口外。
-- [ ] 最小尺寸约 `100×60`，标题栏拖拽/缩放不破坏布局。
+- [ ] 关闭按钮图标/悬停/按下状态正常，不被透明色遮挡。
+- [ ] 缩放边缘命中热区与 `edge-margin` 一致。
+- [ ] 窗口层级高于普通控件。
 
-### 交互检查
+### 2.6 交互检查
 
 - [ ] 拖标题栏：窗口移动。
-- [ ] 拖四边/四角：八方向缩放；边缘出现对应光标，移出后恢复。
+- [ ] 拖四边/四角：八方向缩放；边缘光标正确，移出恢复。
 - [ ] `resizable=false`：不能缩放。
 - [ ] 点击窗口：置顶到同级控件前面。
 - [ ] 点击关闭按钮：窗口隐藏，`onClose` 触发。
 - [ ] 缩放后子控件位置/尺寸符合锚点或绝对坐标预期。
-- [ ] 设计画布“可见”复选框可控制模型 `visible`；预览按该值显示/隐藏。
+- [ ] 设计画布“可见”复选框控制模型 `visible`；预览按该值显示/隐藏。
 - [ ] 保存重开后标题、可见性、子控件层级保留。
 
-### 代码显示示例（导出工程）
+### 2.7 事件绑定与打开/关闭示例
 
-> 事件注册由设计器完成：在事件页给 `btnOpen` 的 `onClick` 绑定 `onBtnOpen_Click`，导出工程的 `main.c`/`main.cpp` 会自动注册。用户只实现事件文件里的 handler。
->
-> - **导出 C 工程**：生成 `events.c` 与 `UIInstance g_inst`（C ABI）。
-> - **导出 C++ 工程**：生成 `events.cpp` 与 `UICornerstone::UICornerstone* g_ui`（C++ Binding；只链接 Binding，不要调用 C ABI `UICornerstone_FindControl`，否则 LNK2019）。
+设计器事件页：选中 `win_test` → 事件类型 `onClose` → handler `onWinClosed` → 添加绑定；导出时自动注册。
 
-```c
-// 导出 C 工程 events.c
-void onBtnOpen_Click(UIControlHandle ctl, void* user) {
-    (void)ctl; (void)user;
-    UIControlHandle wf = UICornerstone_FindControl(g_inst, "winFrameTest");
-    if (wf) UICornerstone_SetBool(g_inst, wf, "visible", 1);
-}
-```
+**导出 C++ 工程**
 
 ```cpp
-// 导出 C++ 工程 events.cpp
-void onBtnOpen_Click(UIControlHandle ctl, void* user) {
+void onBtnWinOpen_Click(UIControlHandle ctl, void* user) {
     (void)ctl; (void)user;
-    auto wf = g_ui->FindControl("winFrameTest");
+    auto wf = g_ui->FindControl("win_test");
     if (wf.IsValid())
         wf.SetBool(PropertyNames::kVisible, true);
 }
+
+void onWinClosed(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+    const bool visible = g_ui->FromHandle(ctl).GetBool(PropertyNames::kVisible);
+    printf("win-frame visible=%d\n", visible ? 1 : 0);
+}
 ```
 
-- `g_inst` / `g_ui` 都由设计器生成、`main` 创建实例后自动赋值，不要改注册代码。
-- 只有在**自写 C++ Binding 宿主**、手动 `SetCallback` 注册控件事件时，才需要自己捕获实例：
+**导出 C 工程**
 
-```cpp
-// 仅用于自写 C++ Binding 宿主；设计器导出工程不需要这样改注册
-btn.SetCallback(PropertyNames::kEventClick, [ui = ui.get()](const Event&) {
-    auto wf = ui->FindControl("winFrameTest");
-    if (wf.IsValid()) wf.SetBool(PropertyNames::kVisible, true);
-});
+```c
+void onBtnWinOpen_Click(UIControlHandle ctl, void* user) {
+    (void)ctl; (void)user;
+    UIControlHandle wf = UICornerstone_FindControl(g_inst, "win_test");
+    if (wf) UICornerstone_SetBool(g_inst, wf, "visible", 1);
+}
+
+void onWinClosed(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+    int visible = 0;
+    UICornerstone_GetBool(g_inst, ctl, "visible", &visible);
+    printf("win-frame visible=%d\n", visible);
+}
 ```
 
-### 获取 WinFrame 内部控件实例
+> 导出工程由设计器完成注册；用户只实现 handler。C 用 `g_inst` + C ABI，C++ 用 `g_ui` + Binding，混用会编译失败。
+
+### 2.8 获取 WinFrame 内部控件实例
 
 WinFrame 是复合控件，业务子控件挂在 **ClientPanel** 下。分两类获取：
 
-1. **有 id 的业务子控件**（例如 JSON 中 `id:"edit_5"`）：直接 `FindControl("edit_5")`。`FindControl` 查的是实例级 id 表，WinFrame/容器内的子控件也会注册，不是只查顶层。
+1. **有 id 的业务子控件**（例如 JSON 中 `id:"edit_5"`）：直接 `FindControl("edit_5")`。`FindControl` 查实例级 id 表，WinFrame/容器内的子控件也会注册。
 2. **WinFrame 固定内部件**（`title-bar` / `title-label` / `close-button` / `client-panel`）：它们没有用户 id，必须用 `GetPtr`。
 
 C++ Binding：
 
 ```cpp
-auto wf = g_ui->FindControl("win_2");
+auto wf = g_ui->FindControl("win_test");
 if (!wf.IsValid()) return;
 
-// 1) WinFrame 内的业务子控件：按 id 直接查
-auto edit = g_ui->FindControl("edit_5");
+// 1) 业务子控件：按 id 直接查
+auto edit = g_ui->FindControl("win_edit");
 if (edit.IsValid())
     edit.SetString(PropertyNames::kTextContent, "hello");
 
@@ -140,97 +317,303 @@ if (ch) {
 C ABI：
 
 ```c
-UIControlHandle wf = UICornerstone_FindControl(inst, "win_2");
-UIControlHandle edit = UICornerstone_FindControl(inst, "edit_5");   // 业务子控件
+UIControlHandle wf = UICornerstone_FindControl(g_inst, "win_test");
+UIControlHandle edit = UICornerstone_FindControl(g_inst, "win_edit");
 
 void* ch = NULL;
-if (wf && UICornerstone_GetPtr(inst, wf, "client-panel", &ch) && ch) {
+if (wf && UICornerstone_GetPtr(g_inst, wf, "client-panel", &ch) && ch) {
     UIControlHandle client = (UIControlHandle)ch;
-    // UICornerstone_AddChildControl(inst, client, child);
+    // UICornerstone_AddChildControl(g_inst, client, child);
 }
 ```
 
 注意事项：
 
 - `FindControl` 返回空/无效表示 id 不存在或未注册；使用前必须 `IsValid()`（C ABI 判 `NULL`）。
-- **没有 `WinFrame::FindControl()` / 子树作用域版本**：C++ Binding 和 C ABI 的 `FindControl` 都是实例级平铺 id 表，也不提供公开的子控件枚举。设计器工程要求 id 全局唯一，因此按 id 直接查即可；如果多个实例可能复用同名 id，建议用前缀 id（如 `win_2.edit_5`）并在创建时 `SetControlId`，或自己维护 `id -> Control` 映射。
-- 业务子控件有 id 才能被 `FindControl` 找到；编程式 `CreateXxx` 默认不注册 id，需要时调用 `SetControlId`，或保留创建返回的 `Control`/句柄。
-- **向 WinFrame 添加子控件时，父级必须是 `client-panel`**，不能用 WinFrame 本体；标题栏/框架不是内容区。
-- 标题建议用 `wf.SetString(PropertyNames::kTitle, "...")`（C ABI `UICornerstone_SetString(inst, wf, "title", ...)`），这样宿主 `m_title` 与 title-label 同步；不要只改 `title-label` 的 caption。
-- 事件回调里的 `ctl` 是触发事件的控件句柄；如果它是 WinFrame 子控件，按 id `FindControl` 查找其他兄弟/子控件即可。
+- **没有 `WinFrame::FindControl()` / 子树作用域版本**：两个 `FindControl` 都是实例级平铺 id 表，也不提供公开的子控件枚举。设计器工程要求 id 全局唯一，按 id 直接查即可。
+- 业务子控件有 id 才能被 `FindControl` 找到；编程式 `CreateXxx` 默认不注册 id，需要时调用 `SetControlId`，或保留创建返回的 Control/句柄。
+- **向 WinFrame 添加子控件时，父级必须是 `client-panel`**，不能用 WinFrame 本体。
+- 标题建议用 `wf.SetString(PropertyNames::kTitle, "...")`（C ABI `UICornerstone_SetString(g_inst, wf, "title", ...)`），不要只改 `title-label` 的 caption。
+- 事件回调里的 `ctl` 是触发事件的控件句柄；其它兄弟/子控件按 id `FindControl` 查找。
+
+### 2.9 已知限制 / 失败排查
+
+- 窗口首次打开层级不对：先确认预览/导出运行，再检查窗口是否在弹层池中；记录首次/第二次差异。
+- 子控件看不见/被裁剪：确认父级是 `client-panel`，且 rect 在内容区内。
+- 标题字体/颜色重开丢失：确认使用 `title`/`colors.title-text`，不要只改内部 `title-label` 的 caption。
+- 关闭按钮颜色/命中异常：检查 `close-button` 四态色与透明色；透明色仍应保留图标命中。
+- 设计画布看到的可见性与运行不一致：画布是编辑态强制显示；以模型 `visible` 为准。
 
 ## 3. Dialog
 
-### 视觉检查
+### 3.1 用途与结构速查
 
-- [ ] 属性面板有“确认按钮文本”“取消按钮文本”行，修改后设计画布立即更新。
-- [ ] “显示确认按钮”可隐藏确认按钮。
-- [ ] 内容子控件在内容区正确布局，按钮不遮挡内容。
-- [ ] 居中/尺寸/背景/边框/阴影符合设置；层级在普通控件之上。
+Dialog 是带“确定/取消”的弹窗：Popup + ConfirmPopup + 取消按钮。非模态，事件驱动，不阻塞主循环。
 
-### 交互检查
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `dialog` |
+| 结构 | Popup 容器 + 内容区 + confirm-button / cancel-button |
+| 打开 | `visible=1`（`open()` 语义） |
+| 关闭 | 确定/取消/ESC/点击外部（按配置） |
+| 事件 | 引擎 `confirm` / `cancel` / `close` |
+| 关键属性 | `confirm-text`、`cancel-text`、`confirm-visible`、`close-on-esc`、`close-on-click-outside` |
 
-- [ ] 预览中通过“可见”复选框或代码打开。
+### 3.2 结构图
+
+![Dialog 结构](../assets/dialog-structure.svg)
+
+### 3.3 新建示例
+
+| 控件 | id | rect | 关键属性 |
+|---|---|---|---|
+| 打开按钮 | `btn_dlg_open` | `x=120, y=520, w=120, h=36` | Button，caption `打开 Dialog` |
+| 弹窗 | `dlg_test` | `x=420, y=200, w=360, h=220` | type `dialog`；`centered=true`；确认文本 `确定`、取消文本 `取消` |
+| 内容 Label | `dlg_label` | `x=20, y=20, w=280, h=28` | caption `Dialog 内容` |
+
+操作：
+
+1. 放 `btn_dlg_open` 和 `dlg_test`；把 `dlg_label` 放进 Dialog 内容区。
+2. 设置 `confirm-text=确定`、`cancel-text=取消`、`close-on-esc=1`、`close-on-click-outside=1`。
+3. 选中 `btn_dlg_open`，事件页绑定 `onClick` → `onBtnDlgOpen`。
+4. 保存/重开，预览中点“打开 Dialog”，分别点确定、取消、Esc、外部。
+5. 预期：弹窗显示/关闭正常；确定/取消/关闭事件按引擎语义触发；下层控件不穿透。
+
+### 3.4 属性/语义检查
+
+- [ ] 确认/取消按钮文本修改后设计画布立即更新。
+- [ ] `confirm-visible=false` 时确定按钮隐藏。
+- [ ] `close-on-esc` / `close-on-click-outside` 按配置生效。
+- [ ] 内容子控件在内容区布局，按钮不遮挡内容。
+- [ ] `centered` / rect / 尺寸符合设置；层级高于普通控件。
+- [ ] 保存重开按钮文本、可见性、内容、事件保留。
+
+### 3.5 视觉检查
+
+- [ ] 居中/尺寸/背景/边框/阴影正常。
+- [ ] 内容区与按钮区间距合理；长内容不溢出。
+- [ ] 弹窗打开时下层控件不可交互；是否绘制遮罩按主题实现。
+- [ ] 两个按钮对齐、文本不截断。
+
+### 3.6 交互检查
+
+- [ ] 通过 `visible=1` 或代码打开。
 - [ ] 点确定：`onConfirm` 触发，弹窗关闭。
 - [ ] 点取消：`onCancel` 触发，弹窗关闭。
-- [ ] Esc/点击外部：按 `close-on-esc`、`close-on-click-outside` 关闭。
-- [ ] `confirm-visible=false` 时确定按钮隐藏。
+- [ ] Esc / 点击外部：按配置关闭。
 - [ ] 弹窗打开时点击下层控件不穿透；关闭后恢复。
 - [ ] 一次只打开一个 Dialog；重复打开无残留。
 - [ ] 保存重开后按钮文本、可见性、内容、事件保留。
 
-### 代码打开示例（导出工程）
+### 3.7 事件绑定与值读取示例
 
-> 同样由设计器注册事件；在 `btnOpenDialog` 的 `onClick` 绑定 handler。C 工程用 `g_inst` + C ABI，C++ 工程用 `g_ui` + Binding。
+> 设计器事件页已支持 Dialog 的 `onConfirm` / `onCancel` / `onClose`，导出链路按 `events.onConfirm` / `onCancel` / `onClose` 注册；下面的直接 Binding 仅用于自写宿主。
 
-```c
-// 导出 C 工程 events.c
-void onBtnOpenDialog_Click(UIControlHandle ctl, void* user) {
-    (void)ctl; (void)user;
-    UIControlHandle dlg = UICornerstone_FindControl(g_inst, "dlgTest");
-    if (dlg) UICornerstone_SetBool(g_inst, dlg, "visible", 1);
-}
-```
+**直接 Binding（C++）**
 
 ```cpp
-// 导出 C++ 工程 events.cpp
-void onBtnOpenDialog_Click(UIControlHandle ctl, void* user) {
-    (void)ctl; (void)user;
-    auto dlg = g_ui->FindControl("dlgTest");
-    if (dlg.IsValid())
-        dlg.SetBool(PropertyNames::kVisible, true);
+#include "Event.h"
+
+Control dlg = g_ui->FindControl("dlg_test");
+if (dlg.IsValid()) {
+    dlg.SetCallback("confirm", [](const Event& e) {
+        if (e.IsConfirm()) { /* 确定 */ }
+    });
+    dlg.SetCallback("cancel", [](const Event& e) {
+        if (e.IsCancel()) { /* 取消 */ }
+    });
+    dlg.SetCallback("close", [](const Event& e) {
+        if (!e.IsClose()) return;
+        const int result = e.GetCloseResult();   // DialogResult
+        (void)result;
+    });
 }
 ```
+
+**打开/关闭**
+
+```cpp
+dlg.SetBool(PropertyNames::kVisible, true);    // open
+dlg.SetBool(PropertyNames::kVisible, false);   // close
+```
+
+```c
+UIControlHandle dlg = UICornerstone_FindControl(g_inst, "dlg_test");
+if (dlg) UICornerstone_SetBool(g_inst, dlg, "visible", 1);
+```
+
+**C ABI 事件**
+
+```c
+static void onDlgConfirm(UIControlHandle ctl, const UIEventData* event, void* user) {
+    (void)ctl; (void)event; (void)user;
+}
+
+UICornerstone_SetCallback(g_inst, dlg, "confirm", onDlgConfirm, NULL);
+UICornerstone_SetCallback(g_inst, dlg, "cancel",  onDlgConfirm, NULL);
+UICornerstone_SetCallback(g_inst, dlg, "close",   onDlgConfirm, NULL);
+```
+
+> 导出 C/C++ 工程的 handler 不要混用 `g_inst`/`g_ui`；若用设计器事件页绑定，先确认导出 `layout.json` 的 `events` 键与引擎事件名一致。
+
+### 3.8 已知限制 / 失败排查
+
+- 事件页已支持 Dialog 的确认/取消/关闭；若自写宿主直接注册，使用 `SetCallback("confirm"/"cancel"/"close", ...)`。
+- 点确定/取消没反应：检查按钮是否被内容控件遮挡、`confirm-visible`、弹窗 `visible`，以及是否注册了对应回调。
+- 点击外部不关闭：检查 `close-on-click-outside`，并确认点击位置不在子控件上。
+- 弹窗打开时下层仍响应：检查是否走了非模态弹窗池、弹窗 rect 是否覆盖点击区域。
+- 重复打开有残留：先关闭旧实例，再打开；记录重复打开次数和 `visible` 状态。导出工程若报 `control handle ... NOT owned by instance`，先检查 `layout.json` 的根级 Dialog/Popup/ConfirmPopup 是否在顶层 `dialogs` 数组（CR20261211001）。
+- `button-order`（`cancel-confirm`/`confirm-cancel`）**CR20261210001 已修复并交付**：Dialog 动态区“按钮顺序”行、模型写回、导出、保存重开均已接通；`auto=2` 658/0 覆盖属性行/选中值/导出/重开，引擎 D12/D12b 覆盖 `removeAllControls()+recreateButtons()` 与 ColorPicker 打开态。默认 `cancel-confirm` 保持旧工程外观；仅在两个按钮都未显式 rect 时由 order 自动布局。
+- 按钮顺序复测：在属性面板切换两种值，画布按钮左右互换；保存重开/导出 JSON 保留 `button-order`；显式 rect 时 order 不覆盖；`confirm-visible=false` 时取消落右下且内容区保留按钮行高度。
 
 ## 4. Popup
 
-### 视觉检查
+### 4.1 用途与结构速查
 
-- [ ] 浮层位置/居中、宽高、背景、边框、阴影正常。
+Popup 是无按钮浮层：用于“关于/帮助”、自定义浮层、下拉容器等。非模态，内容由子控件组成。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `popup` |
+| 结构 | Popup 容器 + 内容子控件 |
+| 打开 | `visible=1` |
+| 关闭 | 点击外部 / Esc（按配置）/ 代码 |
+| 事件 | 引擎 `close` |
+| 关键属性 | `close-on-esc`、`close-on-click-outside`、`centered`、`visible` |
+
+### 4.2 结构图
+
+![Popup 结构](../assets/popup-structure.svg)
+
+### 4.3 新建示例
+
+| 控件 | id | rect | 关键属性 |
+|---|---|---|---|
+| 打开按钮 | `btn_popup_open` | `x=120, y=520, w=120, h=36` | Button，caption `打开 Popup` |
+| 浮层 | `popup_test` | `x=420, y=200, w=320, h=180` | type `popup`；`centered=true`；`close-on-esc=1`、`close-on-click-outside=1` |
+| 内容 Label | `popup_label` | `x=20, y=20, w=240, h=28` | caption `Popup 内容` |
+
+操作：
+
+1. 放 `btn_popup_open` 和 `popup_test`；把 `popup_label` 放进内容区。
+2. 设置关闭策略；保存/重开。
+3. 预览中点“打开 Popup”，点击浮层空白、外部、按 Esc。
+4. 预期：浮层显示/关闭正常；空白区吸收点击，不穿透；关闭后下层恢复交互。
+
+### 4.4 属性/语义检查
+
+- [ ] `close-on-esc` / `close-on-click-outside` 按配置生效。
+- [ ] `centered` / rect / 尺寸符合设置。
 - [ ] 内容子控件不被裁剪；靠近边缘时被钳制。
-- [ ] 层级高于普通控件；设计画布为编辑态显示。
+- [ ] `visible` 保存/重开保持。
+- [ ] 浮层层级高于普通控件。
 
-### 交互检查
+### 4.5 视觉检查
 
-- [ ] 预览中通过“可见”复选框或代码打开。
+- [ ] 位置/居中、宽高、背景、边框、阴影正常。
+- [ ] 内容不被裁剪；长文本不溢出。
+- [ ] 关闭后无残留 hover/焦点框（已知 220：hover 可能保留到鼠标再次移动，不属于穿透）。
+
+### 4.6 交互检查
+
+- [ ] 通过 `visible=1` 或代码打开。
 - [ ] 点击浮层空白区：事件被吸收，不穿透下层。
 - [ ] 点击外部/按 Esc：按配置关闭。
 - [ ] 关闭后下层控件恢复交互。
 - [ ] 调整窗口大小后居中浮层重新居中。
-- [ ] 已知视觉残留：浮层关闭后底层 hover 可能保留到鼠标再次移动，不属于穿透。
+- [ ] 重复打开/关闭无残留。
 
-### 代码打开示例
+### 4.7 事件绑定与值读取示例
 
-同 Dialog，把 id 换成 Popup 的 id。主界面“帮助 → 关于”本身就是一个 Popup，可先用来验证打开/关闭/外部点击。
+> 设计器事件页已支持 Popup 的 `onClose`（引擎事件名 `close`），导出链路按 `events.onClose` 注册；下面的直接 Binding 仅用于自写宿主。
+
+```cpp
+#include "Event.h"
+
+Control popup = g_ui->FindControl("popup_test");
+if (popup.IsValid()) {
+    popup.SetCallback("close", [](const Event& e) {
+        if (e.IsClose()) {
+            const int result = e.GetCloseResult();
+            (void)result;
+        }
+    });
+}
+```
+
+```c
+static void onPopupClose(UIControlHandle ctl, const UIEventData* event, void* user) {
+    (void)event; (void)user;
+    if (!ctl) return;
+    int visible = 0;
+    UICornerstone_GetBool(g_inst, ctl, "visible", &visible);
+    (void)visible;
+}
+
+UIControlHandle popup = UICornerstone_FindControl(g_inst, "popup_test");
+if (popup) {
+    UICornerstone_SetBool(g_inst, popup, "visible", 1);
+    UICornerstone_SetCallback(g_inst, popup, "close", onPopupClose, NULL);
+}
+```
+
+### 4.8 已知限制 / 失败排查
+
+- 事件页已支持 Popup 的 `onClose`；若自写宿主直接注册，使用 `SetCallback("close", ...)`。
+- 点击浮层空白仍穿透：确认浮层可见且 rect 命中；空白区应吸收 MouseDown/Up/Move/Wheel。
+- 点击外部不关闭：检查 `close-on-click-outside` 和点击位置是否在子控件上。
+- 关闭后 hover 残留：已知视觉残留，鼠标再次移动后恢复，不属于穿透。
+- 浮层居中偏移：确认 `centered` 与窗口尺寸；resize 后重新居中。
 
 ## 5. ConfirmPopup
 
-### 视觉检查
+### 5.1 用途与结构速查
 
-- [ ] 只有确认按钮，没有取消按钮；确认按钮文本/可见性正确。
+ConfirmPopup 是带单个确认按钮的浮层：用于“知道了/确认”提示。非模态，Enter 或点击确认关闭。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `confirm-popup` |
+| 结构 | Popup 容器 + 内容区 + confirm-button |
+| 打开 | `visible=1` |
+| 关闭 | 确认 / Esc / 点击外部（按配置） |
+| 事件 | 引擎 `confirm` / `close` |
+| 关键属性 | `confirm-text`、`confirm-visible`、`close-on-esc`、`close-on-click-outside` |
+
+### 5.2 结构图
+
+![ConfirmPopup 结构](../assets/confirm-popup-structure.svg)
+
+### 5.3 新建示例
+
+| 控件 | id | rect | 关键属性 |
+|---|---|---|---|
+| 打开按钮 | `btn_confirm_open` | `x=120, y=520, w=140, h=36` | Button，caption `打开 ConfirmPopup` |
+| 浮层 | `confirm_test` | `x=420, y=200, w=320, h=160` | type `confirm-popup`；确认文本 `知道了`；`confirm-visible=1` |
+| 内容 Label | `confirm_label` | `x=20, y=20, w=240, h=28` | caption `操作完成` |
+
+操作：
+
+1. 放 `btn_confirm_open` 和 `confirm_test`；把 `confirm_label` 放进内容区。
+2. 设置确认文本/可见性和关闭策略；保存/重开。
+3. 预览中打开，点确认、按 Enter、按 Esc、点击外部。
+4. 预期：只有一个确认按钮；确认/关闭事件触发；空白区吸收点击。
+
+### 5.4 属性/语义检查
+
+- [ ] 只有确认按钮，没有取消按钮；按钮文本/可见性正确。
+- [ ] `confirm-visible=false` 时确认按钮隐藏。
+- [ ] `close-on-esc` / `close-on-click-outside` 按配置生效。
 - [ ] 内容区布局、居中、层级正常。
+- [ ] 保存/重开确认文本、可见性、内容、事件保留。
 
-### 交互检查
+### 5.5 视觉检查
+
+- [ ] 位置/居中、尺寸、背景、边框、阴影正常。
+- [ ] 内容不被按钮遮挡；长文本不溢出。
+- [ ] 确认按钮对齐、文本不截断。
+
+### 5.6 交互检查
 
 - [ ] 点击确认或按 Enter：`onConfirm` 触发，浮层关闭。
 - [ ] 按 Esc/点击外部：按配置关闭。
@@ -238,93 +621,2201 @@ void onBtnOpenDialog_Click(UIControlHandle ctl, void* user) {
 - [ ] 空白区吸收点击，不穿透。
 - [ ] 重复打开/关闭无残留。
 
-### 代码打开示例
+### 5.7 事件绑定与值读取示例
 
-同 Dialog/Popup，把 id 换成 ConfirmPopup 的 id。
+> 设计器事件页已支持 ConfirmPopup 的 `onConfirm` / `onClose`（引擎事件名 `confirm` / `close`），导出链路按 `events.onConfirm` / `onClose` 注册；下面的直接 Binding 仅用于自写宿主。
+
+```cpp
+#include "Event.h"
+
+Control cp = g_ui->FindControl("confirm_test");
+if (cp.IsValid()) {
+    cp.SetCallback("confirm", [](const Event& e) {
+        if (e.IsConfirm()) { /* 确认 */ }
+    });
+    cp.SetCallback("close", [](const Event& e) {
+        if (e.IsClose()) {
+            const int result = e.GetCloseResult();
+            (void)result;
+        }
+    });
+}
+```
+
+```c
+static void onConfirmPopupEvent(UIControlHandle ctl, const UIEventData* event, void* user) {
+    (void)event; (void)user;
+    if (!ctl) return;
+    int visible = 0;
+    UICornerstone_GetBool(g_inst, ctl, "visible", &visible);
+    (void)visible;
+}
+
+UIControlHandle cp = UICornerstone_FindControl(g_inst, "confirm_test");
+if (cp) {
+    UICornerstone_SetBool(g_inst, cp, "visible", 1);
+    UICornerstone_SetCallback(g_inst, cp, "confirm", onConfirmPopupEvent, NULL);
+    UICornerstone_SetCallback(g_inst, cp, "close", onConfirmPopupEvent, NULL);
+}
+```
+
+### 5.8 已知限制 / 失败排查
+
+- 事件页已支持 ConfirmPopup 的 `onConfirm` / `onClose`；若自写宿主直接注册，使用 `SetCallback("confirm"/"close", ...)`。
+- 确认按钮不可见：检查 `confirm-visible`、按钮 rect 和内容遮挡。
+- Enter 不确认：确认弹窗有焦点、`confirm-visible=1`，且没有被其他控件截获键盘。
+- 点击外部不关闭：检查 `close-on-click-outside`；点击位置在子控件上时属正常。
 
 ## 6. Splitter
 
-### 设置方式
+### 6.1 五种模式速查
 
-**方式 A：普通父容器 + 显式链接**
+`linked-layout-mode` 是只读属性，返回引擎判定的链接布局类别（`manual` / `flow` / `priority`）。结合是否有 links 与 anchor 配置，可区分下列五种用法：
 
-两个 Panel 和 Splitter 必须是直接兄弟，Splitter 排在 Panel 之后：
+| 模式 | 父容器 | 子控件关系 | 拖拽行为 | `moved` | 典型场景 |
+|---|---|---|---|---|---|
+| **Manual linked** | 普通/绝对父容器（无布局引擎） | Splitter + first/second 直接兄弟，写 `first-linked`/`second-linked` | 沿分割轴改两侧尺寸；组位置/尺寸固定 | 拖动中实际比例变化即触发，松开同值不重复 | 固定画布、固定尺寸弹窗、游戏 HUD 内的左右/上下分栏 |
+| **Flow** | h-flow / v-flow | Splitter 作为流内邻居；不写 linked；至少一侧邻居 `flow-weight > 0` | 引擎按流权重/固定宽重排整链 | 同上（可能多次） | 主窗口自适应、多面板共享剩余空间、多级分栏 |
+| **Anchor 跨轴-only（Manual）** | anchor | Splitter + first/second 三者同 `stretch-y`（竖条）或 `stretch-x`（横条），跨轴 offset 一致 | 跨轴跟随父容器；分割轴由 ratio 改两侧尺寸 | 同上（可能多次） | 高度跟随窗口的左右分栏；宽度跟随窗口的上下分栏 |
+| **Handle** | 普通/绝对父容器；或 anchor 父容器但 Splitter 未设 anchor | 无 first/second linked | 只移动 Splitter 自身；开发者在 `onSplitterMoved` 回调中按 ratio 维护两侧布局 | 拖动中实际比例变化即触发 | 属性面板标签列、应用自定义布局、纯拖拽手柄 |
+| **Priority** | anchor/grid 等布局引擎 | links 可缺席；有 links 但 anchor 组合/方向不满足 Manual | 布局优先；linked 几何不改 | **0** | 9 宫格/固定网格中只作分隔视觉，或明确禁用 linked 拖拽 |
 
-```json
-{ "type": "panel", "id": "leftPanel", "rect": { "w": 300, "h": 600 } },
-{ "type": "panel", "id": "rightPanel", "rect": { "w": 500, "h": 600 } },
-{ "type": "splitter", "id": "splitTest",
-  "orientation": "vertical",
-  "first-linked": "leftPanel",
-  "second-linked": "rightPanel" }
+统一说明：
+
+- `linked-layout-mode` 只有 `manual` / `flow` / `priority` 三个值；上表的 **Anchor 跨轴-only** 与 **Handle** 都返回 `manual`，靠“三者 anchor 是否同跨轴”与“是否有 linked”区分。
+- **Manual linked / Anchor 跨轴-only / Flow / Handle** 的 `moved` 频率已统一为“拖动中每次实际 ratio 变化触发；松开最终值不同补一次、同值不重复”。
+- **Priority** 拖动/程序化 setter 都不触发 linked moved。
+- 程序化 `setSplitRatio`：Manual linked（两侧齐全）与 Handle（无 linked）在实际 ratio 变化时触发；半链接、Flow、Priority 只读回、不 moved。
+- 竖条（`orientation:"vertical"`）是左右分栏；横条（`orientation:"horizontal"`）是上下分栏。
+
+### 6.2 图例
+
+以下结构图按五种用法绘制，用于说明布局关系与拖拽时各边的变化。
+
+**Manual linked（固定组）**
+
+![Manual linked](../assets/splitter-mode-manual.svg)
+
+**Flow（流布局，至少一侧弹性）**
+
+![Flow](../assets/splitter-mode-flow.svg)
+
+**Anchor 跨轴-only：竖条（左右分栏）**
+
+![Anchor 竖条](../assets/splitter-mode-anchor-vertical.svg)
+
+**Anchor 跨轴-only：横条（上下分栏）**
+
+![Anchor 横条](../assets/splitter-mode-anchor-horizontal.svg)
+
+**Handle（无 linked，纯手柄）**
+
+![Handle](../assets/splitter-mode-handle.svg)
+
+**Priority（布局优先，不可 linked 拖拽）**
+
+![Priority](../assets/splitter-mode-priority.svg)
+
+### 6.3 Manual linked
+
+在画布左侧空白区新建 4 个控件（示例按 1280×800 画布两列三行排布，位于左上；全新 ID）：
+
+| 控件 | id | rect（父内局部） | 关键属性 |
+|---|---|---|---|
+| 父容器 | `manual_group` | `x=80, y=84, w=400, h=200` | 普通 Panel，layout 保持 `absolute`/无布局 |
+| 第一侧 | `manual_first` | `x=0, y=0, w=197, h=200` | 无 anchor |
+| 分割条 | `manual_split` | `x=197, y=0, w=6, h=200` | `orientation=vertical`、`thickness=6`、`first-linked=manual_first`、`second-linked=manual_second` |
+| 第二侧 | `manual_second` | `x=203, y=0, w=197, h=200` | 无 anchor |
+
+操作：
+
+1. 放 `manual_group`，布局模式保持普通/绝对。
+2. 以 `manual_group` 为放置目标，放三个子控件，设置上表 rect。
+3. `manual_split` 设置链接、方向、厚度。
+4. 保存/重开，选中 `manual_split` 左右拖动。
+5. 预期：`linked-layout-mode=manual`；两侧宽度变化；组整体位置/尺寸不变。
+
+### 6.4 Flow
+
+在右上空白区新建（与 6.3 同一排布）：
+
+| 控件 | id | rect（父内局部） | 关键属性 |
+|---|---|---|---|
+| 父容器 | `flow_group` | `x=700, y=84, w=400, h=200` | `layout={type:"h-flow"}` |
+| 第一侧 | `flow_first` | `x=0, y=0, w=197, h=200` | 固定段；不写 flow-weight |
+| 分割条 | `flow_split` | `x=197, y=0, w=6, h=200` | `orientation=vertical`、`thickness=6`；**不写 linked** |
+| 第二侧 | `flow_second` | `x=203, y=0, w=197, h=200` | `flow-weight=1`（弹性段） |
+
+操作：
+
+1. `flow_group` 布局模式选 `h-flow`。
+2. 以 `flow_group` 为目标放三个子控件；`flow_split` 不设置 `first-linked`/`second-linked`。
+3. `flow_second` 的 `flow-weight` 设为 `1`；至少一侧弹性，否则两侧固定时拖动只改前段固定宽，容易溢出。
+4. 保存/重开，拖动 `flow_split`。
+5. 预期：`linked-layout-mode=flow`；前段/后段按流布局重排；`moved` 可能多次。
+
+### 6.5 Anchor 跨轴-only（竖条）
+
+| 控件 | id | rect（父内局部） | 关键属性 |
+|---|---|---|---|
+| 父容器 | `anchor_group` | `x=80, y=334, w=400, h=200` | `layout={type:"anchor"}` |
+| 第一侧 | `anchor_first` | `x=0, y=0, w=197, h=200` | `anchor=stretch-y`、`anchorOffset` left/top/right/bottom 全 0 |
+| 分割条 | `anchor_split` | `x=197, y=0, w=6, h=200` | `orientation=vertical`、`thickness=6`、`first-linked=anchor_first`、`second-linked=anchor_second`、`anchor=stretch-y`、offset 全 0 |
+| 第二侧 | `anchor_second` | `x=203, y=0, w=197, h=200` | `anchor=stretch-y`、offset 全 0 |
+
+操作：
+
+1. `anchor_group` 布局模式选 `anchor`。
+2. 以 `anchor_group` 为目标放三个子控件。
+3. 三个子控件都设置 `anchor=stretch-y`（属性面板显示“纵向拉伸（X 自由）”），偏移 X/Y 都设 0；`anchor_split` 不能漏。
+4. `anchor_split` 设置链接、方向、厚度。
+5. 保存/重开后，用探针确认 `linked-layout-mode=manual`。
+6. 左右拖动 `anchor_split`：父容器尺寸不变时，三者 y=0、height=200 保持不变；两侧宽度按 ratio 变化，第二侧右边界保持组边界 400。把 `anchor_group` 拉高（如 260）后，三者 height 同步变为 260，宽度不变。
+
+> 关键：父容器 anchor + 三者同 `stretch-y` + top/bottom offset 一致。少一个 anchor、anchor 不同或 offset 不同都会变成 priority。
+
+### 6.6 Anchor 跨轴-only（横条）
+
+| 控件 | id | rect（父内局部） | 关键属性 |
+|---|---|---|---|
+| 父容器 | `anchor_h_group` | `x=700, y=334, w=400, h=200` | `layout={type:"anchor"}` |
+| 第一侧 | `anchor_h_first` | `x=0, y=0, w=400, h=97` | `anchor=stretch-x`、offset 全 0 |
+| 分割条 | `anchor_h_split` | `x=0, y=97, w=400, h=6` | `orientation=horizontal`、`thickness=6`、`first-linked=anchor_h_first`、`second-linked=anchor_h_second`、`anchor=stretch-x`、offset 全 0 |
+| 第二侧 | `anchor_h_second` | `x=0, y=103, w=400, h=97` | `anchor=stretch-x`、offset 全 0 |
+
+操作：
+
+1. `anchor_h_group` 布局模式选 `anchor`。
+2. 三者 `anchor=stretch-x`（属性面板显示“横向拉伸（Y 自由）”），偏移 X/Y 设 0。
+3. `anchor_h_split` 设置 horizontal、链接、厚度。
+4. 保存/重开，确认 `linked-layout-mode=manual`。
+5. 上下拖动：父容器尺寸不变时，三者 x=0、width=400 保持不变，高度按 ratio 变化；第二侧下边界保持 200。把 `anchor_h_group` 拉宽（如 520）后，三者 width 同步变为 520，高度不变。
+
+> 竖条不要配 `stretch-x`，横条不要配 `stretch-y`；方向与 anchor 必须匹配。
+
+### 6.7 Handle
+
+| 控件 | id | rect（父内局部） | 关键属性 |
+|---|---|---|---|
+| 父容器 | `handle_group` | `x=80, y=584, w=400, h=200` | 普通 Panel，无布局引擎 |
+| 分割条 | `handle_split` | `x=197, y=0, w=6, h=200` | `orientation=vertical`、`thickness=6`；**无 first/second-linked** |
+
+操作：
+
+1. 放 `handle_group`，再放 `handle_split`；不设置任何链接。
+2. 左右拖动：Splitter 自身移动，`onSplitterMoved` 上报 ratio；两侧布局由开发者在回调中按 ratio 维护。
+3. 预期：`linked-layout-mode=manual`（无 linked 时走手柄），拖动中比例变化即 moved。
+4. 真实例子：属性面板标签列 Splitter；应用在 `onSplitterMoved` 中按 ratio 更新 label-width。绑定与读取示例见 6.15。
+
+### 6.8 Priority（负向/布局优先）
+
+| 控件 | id | rect（父内局部） | 关键属性 |
+|---|---|---|---|
+| 父容器 | `priority_group` | `x=700, y=584, w=400, h=200` | `layout={type:"anchor"}` |
+| 第一侧 | `priority_first` | `x=0, y=0, w=197, h=200` | `anchor=mid-left` |
+| 分割条 | `priority_split` | `x=197, y=0, w=6, h=200` | `orientation=vertical`、链接 first/second、**无 anchor 或 anchor 不同** |
+| 第二侧 | `priority_second` | `x=203, y=0, w=197, h=200` | `anchor=mid-right` |
+
+操作：
+
+1. 按上表建组；`priority_split` 设置链接但不要设 `stretch-y`，或让三者 anchor 不同。
+2. 预期：`linked-layout-mode=priority`；拖 `priority_split` 不会改变两侧 linked 尺寸。
+3. 该模式只用于“布局引擎决定几何、Splitter 仅作分隔视觉/禁用”的场景；不要指望它做可拖分栏。
+4. 反向测试完成后，把 anchor 改回三者一致的 `stretch-y`，确认恢复 manual。
+
+### 6.9 如何判断当前模式
+
+设计器属性面板不显示 `linked-layout-mode`，用导出工程或探针：
+
+```cpp
+auto sp = ui->FindControl("anchor_split");
+printf("mode=%s\n", sp.GetEnum(PropertyNames::kLinkedLayoutMode).c_str());
 ```
 
-属性面板类型标识行下方的“第一侧控件 id”“第二侧控件 id”会写入同一份模型并同步引擎指针。
+C ABI：
 
-**方式 B：h-flow / v-flow 邻居模式**
-
-不要写链接，按顺序放：
-
-```text
-leftPanel → splitter → rightPanel
+```c
+UIControlHandle sp = UICornerstone_FindControl(g_inst, "anchor_split");
+char mode[16];
+UICornerstone_GetEnum(g_inst, sp, "linked-layout-mode", mode, sizeof mode);
 ```
 
-### 视觉检查
+预期值：
+
+- `manual`：Manual linked / Anchor 跨轴-only / Handle；
+- `flow`：h-flow / v-flow；
+- `priority`：anchor 组合不满足、grid 等布局优先。
+
+若 `anchor_group` 的探针返回 `priority`，按顺序检查：
+
+1. `anchor_split` 是否漏设 `stretch-y`；
+2. 三个成员 anchor 是否完全相同；
+3. 三个成员 top/bottom offset 是否完全相同；
+4. 竖条是否误用 `stretch-x`（或横条误用 `stretch-y`）；
+5. 父容器是否真的是 `anchor`，而不是 h-flow/v-flow；
+6. 三者是否直接兄弟。
+
+### 6.10 场景选择
+
+![Splitter 模式选择](../assets/splitter-mode-decision.svg)
+
+| 需求 | 选择 |
+|---|---|
+| 固定画布/固定尺寸弹窗/游戏 HUD，组位置和尺寸都不变 | Manual linked |
+| 主窗口自适应；Splitter 与兄弟控件共享剩余空间；多级分栏 | Flow（h-flow/v-flow + `flow-weight`） |
+| 竖条左右分栏，高度跟随窗口/父容器，宽度仍可拖 | Anchor 跨轴-only + `stretch-y` |
+| 横条上下分栏，宽度跟随窗口/父容器，高度仍可拖 | Anchor 跨轴-only + `stretch-x` |
+| 只想要一个拖拽手柄，由开发者在 `onSplitterMoved` 回调中按 ratio 维护两侧布局 | Handle（无 linked，且无布局约束） |
+| anchor/grid 已决定几何，只做视觉分隔 | Priority（不要期待 linked 拖拽） |
+
+更直白的判断顺序：
+
+1. 父容器是 h-flow/v-flow？→ Flow。
+2. 没有 first/second linked，且父容器没有布局约束？→ Handle。
+3. anchor/grid 布局约束了分割轴？→ Priority。
+4. 需要跨轴跟父容器、分割轴仍可拖？→ Anchor 跨轴-only。
+5. 其余固定组 → Manual linked。
+
+> “无布局约束”指父容器没有布局引擎，或 anchor 父容器但 Splitter 未设 anchor；grid/flow 均视为有约束。
+
+### 6.11 属性/语义检查
+
+- [ ] `orientation:"vertical"` = 竖条/左右分栏；`horizontal` = 横条/上下分栏。
+- [ ] `ratio` 0~1；拖拽/`SetFloat` 后读回与实际分割一致。
+- [ ] 显式 `thickness` 切换方向后保持；未显式设置时按方向默认（vertical=4、horizontal=6）。
+- [ ] `first-min`/`second-min` 生效，拖到极限不把一侧拖没。
+- [ ] `linked-layout-mode` 与配置一致：Manual linked / Anchor 跨轴-only / Handle = `manual`；h-flow/v-flow = `flow`；其他 anchor/grid = `priority`。
+- [ ] Anchor 组：三者同 `stretch-y`/`stretch-x` 且跨轴 offset 一致；缺一个或方向不匹配会落 priority。
+- [ ] Flow 组：至少一侧 `flow-weight > 0`；两侧都固定时拖动只改前段固定宽，后段不补偿。
+
+### 6.12 视觉/交互检查
 
 - [ ] `vertical` 为竖条、左右分栏；`horizontal` 为横条、上下分栏。
-- [ ] 设置 `first-linked`/`second-linked` 或切换 orientation 后，设计器按方向把 second 对齐到 first 右侧（vertical）或下方（horizontal），分割条落在两者之间；旧工程重开或重设方向后自动对齐。
-- [ ] 方向切换保持**新跨轴组尺寸**：竖→横组宽不变、横→竖组高不变；first/second 模型与 live 一致，second 右/下边界不超过 parent。
-- [ ] 正常链接/打开路径 second 的轴向尺寸由引擎 ratio 决定，不被 first-based align 钉回模型宽度（`second.right`/`bottom` 不越界）。
-- [ ] 第二面板右侧/下侧留白时，拖 Splitter/设 ratio 后 `second.right/bottom` 保持原组边界，不被拉到画布边缘（CR20261205001；DLL 8b0b 已实现）。
-- [ ] anchor 父容器：三者同 `stretch-y`（竖条）/`stretch-x`（横条）且跨轴 offset 一致 → 跨轴固定、轴向 linked 可调；9 宫格/stretch/fill/单侧/混合/offset 不一致 → 布局优先并提示；方向切换后重新判定（CR20261205001；`linked-layout-mode` 可读）。
-- [ ] 无 linked 手柄 Splitter（如属性面板标签列）：`SetFloat(ratio)`/拖拽触发 moved，label-width 1:1；单侧 half-link 只读回 ratio、不 moved（CR20261206001）。
-- [ ] 清空 linked：属性面板把 `first-linked`/`second-linked` 选为“（未设置）”后，`GetPtr` 立即为空，拖拽/设 ratio 不再联动旧面板；单侧清空保留另一侧；两侧清空回手柄模式；保存/重开不复活（CR20261203007）。
-- [ ] 事件面板：Splitter 选中后事件类型含 `onSplitterMoved`；绑定后设计期拖动/设 ratio 日志出现 handler；导出 `event_list.json` 含该事件（handler 内可用 ctl 的 `ratio` 读回）。CR20261206002 已复验：DLL `eb3c3472…`，导出 `Splitter testing.csd` 后拖动 split_3/split_7，ctl 非空，ratio **58.008%/63.017%**，`GetMovedPosition()` **0.630168**。
+- [ ] 设置链接或切换方向后，second 按方向对齐到 first 右侧/下方；分割条落在两者之间；旧工程重开自动对齐。
+- [ ] 方向切换保持新跨轴组尺寸：竖→横组宽不变、横→竖组高不变。
+- [ ] 正常链接/打开路径 second 的轴向尺寸由 ratio 决定，不被 first-based align 钉回模型宽度。
+- [ ] Manual 组位置/尺寸固定；Anchor 跨轴组只在跨轴跟随父容器；Flow 组与兄弟控件共享空间。
+- [ ] 第二面板右侧/下侧留白时，拖 Splitter/设 ratio 后 second.right/bottom 保持原组边界，不被拉到画布边缘。
+- [ ] 无 linked 手柄：`SetFloat(ratio)`/拖拽触发 moved；单侧 half-link 只读回 ratio、不 moved。
+- [ ] 清空 linked：属性面板把 `first-linked`/`second-linked` 选为“（未设置）”后，`GetPtr` 立即为空；单侧清空保留另一侧；两侧清空回手柄模式；保存/重开不复活。
 - [ ] thickness、线条 normal/hover/drag 色正常。
-- [ ] 两侧面板初始比例符合 ratio，没有重叠/缝隙。
 - [ ] 属性面板两侧链接行显示当前目标 ID。
 
-### 交互检查
+### 6.13 拖动与撤销
 
-- [ ] 编辑画布拖动 Splitter：不触发智能对齐/网格吸附，两侧 Panel 不会因吸附错位；拖动释放后位置不回弹，保存重开保持。普通控件拖拽的对齐仍正常。
-- [ ] 预览中拖动分隔条：两侧面板实时改变尺寸。
-- [ ] 拖到极限受 first-min/second-min 限制，不把一侧拖没。
-- [ ] 悬停/拖动颜色和光标变化，移出后恢复。
-- [ ] 松开触发 `onSplitterMoved`，日志出现比例。
-- [ ] 外层窗口缩放宽高：分栏链重新布局，不重叠/越界。
-- [ ] 链接 ID 无效、两个 Panel 不同父容器：拖动不联动，不崩溃。
+- [ ] 编辑画布拖动 Splitter：不触发智能对齐/网格吸附，两侧 Panel 不因吸附错位；释放不回弹；保存重开保持。
+- [ ] Manual linked：两侧面板实时变化，组边界保持；Flow：按引擎权重链重排；Priority：不自动改 linked 几何。
+- [ ] Preview/导出中拖动：两侧面板实时变化。
+- [ ] 拖到极限受 first-min/second-min 限制。
+- [ ] 悬停/拖动颜色和光标变化，移出恢复。
+- [ ] 松开最终值不同时补一次 moved；同值不重复。
+- [ ] 方向切换后新跨轴组尺寸保持，轴向按父容器可用空间重算。
+- [ ] 外层窗口缩放宽高：Manual 组保持，Anchor 跨轴组跨轴跟随，Flow 按流布局重排。
+- [ ] 链接 ID 无效、两侧不同父：拖动不联动、不崩溃。
 - [ ] 保存重开后链接、orientation、ratio、min size 保留。
+- [ ] 撤销/重做：Splitter 的 rect/ratio/anchor/flow-weight 与两侧模型一致。
 
-### 已知限制
+### 6.14 事件与导出检查
 
-- 父容器是带 layout 引擎的 Panel（包括 anchor 等）时，Splitter 可能进入 engine-managed 模式，显式 `first-linked/second-linked` 不生效。请改用 h-flow/v-flow 邻居模式，或把三者放进无 layout 的普通容器。
-- 普通容器保存/导出时，设计器会把带 `first-linked/second-linked` 的 Splitter 稳定排到两侧 Panel 之后；h-flow/v-flow 容器保持原邻居顺序。
-- 如果导出 `layout.json` 中链接存在但预览仍不联动，保留最小布局用于定位。
+事件绑定和 ratio 读取的完整代码示例见 6.15；本节只列检查项。
+
+- [ ] 事件面板：Splitter 选中后事件类型含 `onSplitterMoved`；绑定后设计期拖动/设 ratio 日志出现 handler；`event_list.json` 含该事件，保存/重开不丢。
+- [ ] 导出 C++ 工程：handler 的 `ctl` 非空；用 `g_ui->FromHandle(ctl).GetFloat(PropertyNames::kRatio)` 读回 0~1。直接用 Binding `SetCallback("moved", ...)` 时，`Event::GetMovedPosition()` 返回同一比例。
+- [ ] 导出 C 工程：handler 的 `ctl` 非空；用 `UICornerstone_GetFloat(g_inst, ctl, "ratio", &r)` 读回。
+- [ ] handler 体按语言原样导出：C 用 `g_inst`，C++ 用 `g_ui`，不要混用。
+- [ ] moved 频率：Manual linked / Anchor 跨轴-only / Flow / Handle 拖动中实际 ratio 变化可多次触发；Priority 0；程序化 `setSplitRatio` 仅 Manual linked / Anchor（两侧齐全）与 Handle 实际变化触发，半链接/Flow/Priority 只读回。
+- [ ] handler 可能高频调用：保持轻量/幂等，必要时按最终 ratio 去抖/节流。
+- [ ] 复验样本：同一 5 次 Move 轨迹，Manual linked / Anchor 跨轴-only / Flow / Handle 都应按实际 ratio 变化收到多次回调，松开不重复。
+
+### 6.15 事件绑定与 ratio 读取
+
+`onSplitterMoved` 上报的是本次拖动的实际 ratio（0~1，第一侧占可用跨度的比例）。Manual linked / Flow / Anchor 跨轴-only 的几何由引擎维护，回调通常只用于记录或联动其他控件；Handle 模式只移动 Splitter 自身，两侧布局需要开发者在回调中读取 ratio 后自行维护。
+
+**设计器事件面板**
+
+1. 选中 Splitter，打开“事件”页。
+2. 事件类型选 `onSplitterMoved`，handler 名填 `onManualSplitMoved`，点“添加绑定”。
+3. 保存/导出后，`layout.json` 中该控件会带 `events.onSplitterMoved`，并在导出工程生成对应的 handler 声明和空实现。
+
+**导出 C++ 工程**
+
+`events.cpp`：
+
+```cpp
+#include "events.h"
+#include "UICornerstone.h"
+#include "Control.h"
+#include "PropertyNames.h"
+
+void onManualSplitMoved(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+
+    const float ratio =
+        g_ui->FromHandle(ctl).GetFloat(PropertyNames::kRatio);   // 0~1
+    // Handle 模式引擎不会自动移动两侧面板：
+    // 按 ratio 更新两侧布局，例如 first 宽度 = ratio * 可用跨度，
+    // second 的 x/宽度相应调整（记得减去 Splitter thickness）。
+}
+```
+
+`main.cpp` 注册（必须在 `LoadLayout` 之前）：
+
+```cpp
+ui->RegisterAction("onManualSplitMoved", [](Control c) {
+    onManualSplitMoved(c.Handle(), nullptr);
+});
+```
+
+**导出 C 工程**
+
+`events.c`：
+
+```c
+#include "events.h"
+
+void onManualSplitMoved(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+
+    float ratio = 0.0f;
+    if (!UICornerstone_GetFloat(g_inst, ctl, "ratio", &ratio)) return;
+    // ratio 0~1；按 ratio 更新两侧布局
+}
+```
+
+`main.c` 注册（必须在加载布局之前）：
+
+```c
+UICornerstone_RegisterAction(g_inst, "onManualSplitMoved",
+                             onManualSplitMoved, NULL);
+```
+
+**直接使用 Binding（不用事件面板）**
+
+```cpp
+#include "Event.h"
+
+Control sp = ui->FindControl("manual_split");
+sp.SetCallback("moved", [](const Event& e) {
+    if (!e.IsMoved()) return;
+    const float ratio = e.GetMovedPosition();   // 0~1
+    // 按 ratio 更新两侧布局
+});
+```
+
+`GetMovedPosition()` 与 `GetFloat("ratio")` 读取的是同一次拖动的实际比例；前者来自事件负载，后者是控件当前属性。
+
+> C 导出工程用 `g_inst` + `UICornerstone_*`，C++ 导出工程用 `g_ui` + Binding；设计器会原样导出 handler 体，混用会编译失败。handler 可能高频触发，更新布局时保持幂等，必要时按最终 ratio 节流。
+
+### 6.16 已知限制
+
+- h-flow/v-flow 内不要写 `first-linked`/`second-linked`：Splitter 走 Flow，链接不参与；用邻居顺序并给至少一侧 `flow-weight`。
+- Flow Splitter 不挂设计器 `HandleControl`（否则绕过引擎流布局）；Manual 家族（Manual linked / Anchor 跨轴-only / Handle）使用设计器手柄。
+- Anchor 跨轴-only 要求三者同 anchor、同跨轴 offset、方向匹配；否则进入 Priority。
+- 父容器 anchor 但三者都没有 anchor 时，引擎也可能返回 `manual`，但跨轴不会固定，不属于 Anchor 跨轴-only 用法。
+- Priority 下 `setSplitRatio` 只读回、不 moved、不改几何；不要依赖 linked 拖拽。
+- 普通容器保存/导出时，带 `first-linked`/`second-linked` 的 Splitter 会稳定排到两侧 Panel 之后；flow 容器保持原邻居顺序。手写/脚本生成 CSD 时同样要让两侧面板先于 Splitter 出现，否则加载时 `second-linked` 解析失败并退化为 priority。
+- 链接目标不存在或 first/second 不同父：不联动、不崩溃；保存前应修正。
+- 如果导出 `layout.json` 中链接存在但预览不联动：先确认父容器模式（Manual/Flow/Anchor/Priority）与 `linked-layout-mode`，保留最小布局定位。
 
 ## 7. ScrollBar
 
-### 视觉检查
+### 7.1 用途与结构速查
 
-- [ ] 水平/垂直方向正确；thickness 与设计一致。
+ScrollBar 是独立滚动条：滑块 + 轨道，支持垂直/水平、页大小、步长、拖拽和滚轮。独立 ScrollBar 只产生滚动值，不会自动滚动另一个控件。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `scroll-bar` |
+| 方向 | `vertical` / `horizontal` |
+| 关键属性 | `value`、`range.min/max`、`page-size`、`step-size`、`thickness` |
+| 事件 | 引擎 `position-changed`（value/pageSize/maxValue） |
+| 交互 | 拖滑块、点击轨道翻页、滚轮按 step-size 步进 |
+| 设计期 | 可拖动滑块，属性面板实时回填 |
+
+### 7.2 结构图
+
+![ScrollBar 结构](../assets/scroll-bar-structure.svg)
+
+### 7.3 新建示例
+
+| 控件 | id | rect | 关键属性 |
+|---|---|---|---|
+| 垂直滚动条 | `scroll_v` | `x=120, y=120, w=24, h=240` | `orientation=vertical`、`range=0..100`、`value=30`、`page-size=20`、`step-size=5`、`thickness=16` |
+| 水平滚动条 | `scroll_h` | `x=260, y=400, w=240, h=24` | `orientation=horizontal`、`range=0..100`、`value=60`、`page-size=20`、`step-size=5`、`thickness=16` |
+
+操作：
+
+1. 放两个 ScrollBar，按上表设置 rect 和属性。
+2. 保存/重开，预览中拖动滑块、点击轨道、滚轮上下。
+3. 预期：滑块跟手；点击轨道按 `page-size` 翻页；滚轮按 `step-size` 步进；value 到达 min/max 后被钳制。
+4. 导出工程中验证 `position-changed` 回调和 value 读取。
+
+### 7.4 属性/语义检查
+
+- [ ] `orientation` 切换后滑块方向/厚度正确。
+- [ ] `range-min` / `range-max`、`value` 与属性面板一致；value 被 clamp。
+- [ ] `page-size` 决定滑块长度；点击轨道翻一页。
+- [ ] `step-size` 决定滚轮步进。
+- [ ] `thickness` 与 rect 短边一致（垂直→宽、水平→高）。
+- [ ] 保存/重开方向、范围、page-size、step-size、value 保留。
+
+### 7.5 视觉检查
+
 - [ ] 滑块长度随 page-size 变化；轨道/滑块 normal/hover/pressed 颜色正常。
-- [ ] 范围 min/max、value 与属性面板一致。
+- [ ] 垂直/水平方向与状态正确。
+- [ ] 轨道两端不被裁剪；数值变化时滑块不越界。
+- [ ] 内嵌 TextArea/ComboBox 的滚动条与独立 ScrollBar 样式区分。
 
-### 交互检查
+### 7.6 交互检查
 
 - [ ] 拖动滑块：value 实时变化，滑块跟手。
 - [ ] 点击轨道：按 page-size 翻页。
-- [ ] 鼠标滚轮落在滚动条上：按 step-size 步进（上减下增）。
+- [ ] 滚轮落在滚动条上：按 step-size 步进（上减下增）。
 - [ ] value 到达 min/max 后继续操作被钳制。
-- [ ] `position-changed` 触发 `[Events]` 日志。
+- [ ] 按 7.7 绑定后 `position-changed` 触发 `[Events]` 日志。
 - [ ] 水平/垂直方向都测一遍。
 - [ ] 保存重开后方向、范围、page-size、step-size、value 保留。
 
-### 说明
+### 7.7 事件绑定与值读取示例
 
-独立 ScrollBar 只产生滚动值，不会自动滚动另一个控件。要验证“内容滚动”，请用 TextArea/ComboBox 的内嵌滚动条，或在导出工程中把 `onPositionChanged` 的值写回目标控件滚动属性。
+> 设计器事件页已把 ScrollBar 对齐为 `onPositionChanged`（引擎事件 `position-changed`，参数：value/pageSize/maxValue），导出链路按 `events.onPositionChanged` 注册；`onValueChanged` 不再用于 ScrollBar。
 
-## 8. 通用回归清单
+**直接 Binding（C++）**
 
+```cpp
+#include "Event.h"
+
+Control sb = g_ui->FindControl("scroll_v");
+if (sb.IsValid()) {
+    sb.SetCallback("position-changed", [](const Event& e) {
+        if (!e.IsPositionChanged()) return;
+        const float value = e.GetPositionChanged();   // 当前 value
+        // 按 value 更新目标控件滚动位置
+    });
+}
+```
+
+**导出 C++ handler（若使用事件页/JSON 绑定）**
+
+```cpp
+void onScrollChanged(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+    const float value = g_ui->FromHandle(ctl).GetFloat(PropertyNames::kValue);
+    printf("scroll value=%f\n", value);
+}
+```
+
+**导出 C 工程**
+
+```c
+void onScrollChanged(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+    float value = 0.0f;
+    if (!UICornerstone_GetFloat(g_inst, ctl, "value", &value)) return;
+    printf("scroll value=%f\n", value);
+}
+```
+
+```c
+// 导出事件（layout.json 的 events.onPositionChanged 指向 onScrollChanged）
+UICornerstone_RegisterAction(g_inst, "onScrollChanged", onScrollChanged, NULL);
+
+// 或直接绑定引擎事件
+static void onScrollPositionChanged(UIControlHandle ctl, const UIEventData* event, void* user) {
+    (void)event; (void)user;
+    if (!ctl) return;
+    float value = 0.0f;
+    if (UICornerstone_GetFloat(g_inst, ctl, "value", &value))
+        printf("scroll value=%f\n", value);
+}
+
+UIControlHandle scroll = UICornerstone_FindControl(g_inst, "scroll_v");
+if (scroll)
+    UICornerstone_SetCallback(g_inst, scroll, "position-changed",
+                              onScrollPositionChanged, NULL);
+```
+
+> 独立 ScrollBar 只产生 value；要滚动 TextArea/ListView，需在回调中把 value 写回目标控件，或使用其内嵌滚动条。
+
+### 7.8 已知限制 / 失败排查
+
+- 事件页应显示 `onPositionChanged`；若仍是 `onValueChanged`，检查设计器版本/事件表，旧绑定需删除后重新绑定。
+- 滑块不跟手：检查 `range`、`page-size`、`thickness` 与 rect 短边是否匹配。
+- 点击轨道翻页异常：确认 `page-size` 不是 0，且 value 被 clamp。
+- 滚轮不生效：确认鼠标落在滚动条上；滚轮在条外会交给 Panel。
+- 独立 ScrollBar 不滚动其它控件：这是设计语义；需要在回调中写回目标。
+- 内嵌滚动条与独立滚动条样式不一致：分别检查 TextArea/ComboBox 的内嵌属性。
+
+## 8. Button
+
+### 8.1 用途与结构速查
+
+Button 是带文字和状态色的点击控件；caption 由内部 Label 承载。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `button` |
+| 主要内容 | `caption`、`font-size`、状态色 |
+| 事件 | `onClick`（`click`） |
+| 典型场景 | 命令触发、打开弹窗/窗口 |
+
+### 8.2 结构图
+
+![Button 结构](../assets/button-structure.svg)
+
+### 8.3 新建示例
+
+| 控件 | id | rect / 内容 / 关键属性 |
+|---|---|---|
+| 按钮 | `btn_test` | `x=120, y=120, w=140, h=36`；caption=`点击我` |
+| 显示文本 | 内部 Label | 由 caption 自动创建/复用 |
+
+操作：
+
+1. 放 `btn_test`，设置 caption、字号和状态色。
+2. 事件页绑定 `onClick` → `onBtnTest`。
+3. 预览点击、按 Enter/Space（焦点态）、禁用态点击。
+4. 预期：点击/键盘触发一次；禁用不触发；文字不截断。
+
+### 8.4 属性/语义检查
+
+- [ ] `caption` 修改后画布/预览/导出一致。
+- [ ] `font-size` 只影响标题文本；不改变控件 rect。
+- [ ] `visible=false` 隐藏；`enabled=false` 不响应点击。
+- [ ] 切换 normal/hover/pressed/disabled 状态色正常。
+
+### 8.5 视觉检查
+
+- [ ] 文字居中、不溢出；长文本按控件裁剪策略处理。
+- [ ] 悬停/按下/禁用状态可区分。
+
+### 8.6 交互检查
+
+- [ ] 点击、Enter/Space 均触发 click。
+- [ ] 禁用状态不触发；隐藏状态不命中。
+- [ ] 快速连点不产生重复业务副作用（handler 自行幂等）。
+
+### 8.7 事件与导出检查
+
+- [ ] 事件页可绑定 `onClick`。
+- [ ] 导出 C/C++ handler 的 ctl 非空。
+- [ ] 预览 `[Events]` 与导出日志一致。
+
+### 8.8 事件绑定与值读取示例
+
+**导出 C++**
+
+```cpp
+void onBtnTest_Click(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+    auto b = g_ui->FromHandle(ctl);
+    printf("button=%s\n", b.GetString(PropertyNames::kCaption).c_str());
+}
+```
+
+**导出 C**
+
+```c
+void onBtnTest_Click(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+    char cap[128] = {0}; int len = 0;
+    UICornerstone_GetString(g_inst, ctl, "caption", cap, sizeof cap, &len);
+    printf("button=%s\n", cap);
+}
+```
+
+### 8.9 已知限制 / 失败排查
+
+- caption 为空时仍保留内部 Label，不要依赖空文本判断控件是否存在。
+- 键盘触发依赖焦点；测试时先让 Button 获得焦点。
+- 不要用 click 绑定做长耗时操作，避免阻塞事件循环。
+
+
+## 9. Label
+
+### 9.1 用途与结构速查
+
+Label 是纯文本显示控件；默认不参与点击，设置 clickable 后才可绑定 onClick。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `label` |
+| 主要内容 | `caption`、字体、文字色、阴影 |
+| 事件 | `onClick`（需 `clickable=1`） |
+| 典型场景 | 标题、说明、状态文本 |
+
+### 9.2 结构图
+
+![Label 结构](../assets/label-structure.svg)
+
+### 9.3 新建示例
+
+| 控件 | id | rect / 内容 / 关键属性 |
+|---|---|---|
+| 标签 | `label_test` | `x=120, y=120, w=240, h=28`；caption=`状态文本` |
+| 字体 | 属性行 | `font`/`font-size`/`font-file` |
+
+操作：
+
+1. 放 `label_test`，设置 caption 和字体。
+2. 需要点击时设 `clickable=1`，事件页绑定 `onClick`。
+3. 预览点击文本区域；修改字体/字号/颜色。
+4. 预期：文本不裁切；clickable=0 时不触发点击。
+
+### 9.4 属性/语义检查
+
+- [ ] `caption`、字体、字号、颜色、阴影保存/重开保留。
+- [ ] `font-file`/`font-resource` 路径无效时给出日志或回退。
+- [ ] `clickable=0` 时点击穿透到下层（按布局）。
+- [ ] 长文本换行/裁剪符合控件设置。
+
+### 9.5 视觉检查
+
+- [ ] 字体渲染清晰；粗体/斜体/下划线组合生效。
+- [ ] 文字阴影偏移/模糊正常，不遮挡其他控件。
+
+### 9.6 交互检查
+
+- [ ] clickable=1 时点击命中；clickable=0 时不命中。
+- [ ] 文本热区与 rect 一致，不因字体变化错位。
+
+### 9.7 事件与导出检查
+
+- [ ] 事件页仅在 clickable 时绑定 `onClick`（否则无意义）。
+- [ ] 导出 handler 能读取 caption。
+
+### 9.8 事件绑定与值读取示例
+
+```cpp
+void onLabelTest_Click(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+    auto label = g_ui->FromHandle(ctl);
+    printf("label=%s\n", label.GetString(PropertyNames::kCaption).c_str());
+}
+```
+
+```c
+void onLabelTest_Click(UIControlHandle ctl, void* user) {
+    (void)user;
+    char cap[128] = {0}; int len = 0;
+    UICornerstone_GetString(g_inst, ctl, "caption", cap, sizeof cap, &len);
+    printf("label=%s\n", cap);
+}
+```
+
+### 9.9 已知限制 / 失败排查
+
+- Label 默认不接收点击；忘记设 clickable 是“事件不触发”的常见原因。
+- 自定义字体文件相对 resourceRoot；路径无效会回退默认字体。
+- 自动扩展尺寸（expand）可能影响父容器布局，测试时固定 rect 与 expand 各测一次。
+
+
+## 10. Image
+
+### 10.1 用途与结构速查
+
+Image（引擎类型 image / Actor）是纯显示控件：定义图片资源并选择缩放方式，不参与事件命中。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `image`（Actor） |
+| 资源 | `image` 文件路径 / `image-resource` 资源 ID |
+| 缩放 | `scale-type`: stretch/fit-center/center-crop/none/tile |
+| 事件 | 无（纯显示） |
+
+### 10.2 结构图
+
+![Image 结构](../assets/image-structure.svg)
+
+### 10.3 新建示例
+
+| 控件 | id | rect / 内容 / 关键属性 |
+|---|---|---|
+| 图片 | `image_test` | `x=120, y=120, w=240, h=140`；`image=images/hero.png`；`scale-type=fit-center` |
+| 内存资源 | 同控件 | `image-resource=<资源 ID>`（经 MemoryResourceProvider/ resourceProviders 注册） |
+
+资源目录示例：
+
+```text
+resourceRoot/
+  images/hero.png
+```
+
+操作：
+
+1. 把图片放到工程 `resourceRoot` 下的 `images/` 目录（例如 `assets/images/hero.png`）。
+2. 放 `image_test`，属性面板填 `image=images/hero.png`，选择 `scale-type`。
+3. 或注册内存资源，填 `image-resource=<资源 ID>`；文件路径也可用 `image=provider:hero`。
+4. 预览检查缩放/裁剪；保存重开确认路径/资源 ID 保留。
+
+> `resourceRoot` 由导出工程的 `Config`/`main` 设置；设计器预览使用项目资源根。
+
+### 10.4 属性/语义检查
+
+- [ ] `image` 是相对 resourceRoot 的路径，不是相对 .csd 文件。
+- [ ] `image-resource` 与 `provider:` 资源 ID 需先挂载/注册。
+- [ ] `scale-type` 五种模式：拉伸/适应/裁切/原尺寸/平铺。
+- [ ] `alpha` 0~255；`match-parent-rect` 强制使用目标矩形。
+- [ ] 资源缺失时控件不崩溃，但应检查日志并给出占位。
+
+### 10.5 视觉检查
+
+- [ ] 图片不变形（fit-center/center-crop）；平铺末行/末列裁切正确。
+- [ ] 透明 PNG 背景透明；alpha 生效。
+- [ ] 不同 scale-type 下不溢出控件 rect（tile 除外按设计裁切）。
+
+### 10.6 交互检查
+
+- [ ] Image 无点击/悬停事件；需要点击请用 Button 或在其上叠 Button。
+- [ ] 改变 rect 后图片按 scale-type 重排。
+- [ ] 资源热替换后重新打开/预览能刷新。
+
+### 10.7 事件与导出检查
+
+- [ ] 无事件可绑定。
+- [ ] 导出 JSON 保留 `image`/`image-resource`/`scale-type`。
+- [ ] 导出资源目录包含对应图片。
+
+### 10.8 事件绑定与值读取示例
+
+```cpp
+auto img = g_ui->FindControl("image_test");
+if (img.IsValid()) {
+    img.SetString(PropertyNames::kImage, "images/hero.png");
+    img.SetEnum(PropertyNames::kScaleType, "fit-center");
+}
+```
+
+```c
+UIControlHandle img = UICornerstone_FindControl(g_inst, "image_test");
+if (img) {
+    UICornerstone_SetString(g_inst, img, "image", "images/hero.png");
+    UICornerstone_SetEnum(g_inst, img, "scale-type", "fit-center");
+}
+```
+
+资源定义示例：
+
+```json
+{ "type": "image", "id": "image_test",
+  "rect": { "x": 120, "y": 120, "w": 240, "h": 140 },
+  "image": "images/hero.png", "scale-type": "fit-center" }
+```
+
+### 10.9 已知限制 / 失败排查
+
+- `image` 路径相对 resourceRoot；不要写绝对路径或相对 .csd 的路径。
+- 内存 provider 模式不读磁盘，所有图片需按原串注册；`provider:` 是保留前缀。
+- Image 不参与命中/遮挡，不能作为点击目标。
+
+
+## 11. CheckBox
+
+### 11.1 用途与结构速查
+
+CheckBox 是三态勾选控件，文字可左/右布局；状态变化触发 check-changed。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `check-box` |
+| 状态 | `check-state`: `unchecked` / `checked` / `indeterminate`（`checked` 为 bool 别名） |
+| 布局 | `layout`: text-right / text-left |
+| 事件 | `onCheckChanged`（`check-changed`） |
+
+### 11.2 结构图
+
+![CheckBox 结构](../assets/check-box-structure.svg)
+
+### 11.3 新建示例
+
+| 控件 | id | rect / 内容 / 关键属性 |
+|---|---|---|
+| 复选框 | `check_test` | `x=120, y=120, w=180, h=24`；caption=`启用` |
+| 初始状态 | 属性行 | `check-state=checked` |
+
+操作：
+
+1. 放 `check_test`，设置 caption、初始 check-state、文字布局。
+2. 事件页绑定 `onCheckChanged` → `onCheckTest`。
+3. 预览点击/按 Space，循环 0→1→2→0（按三态配置）。
+4. 预期：每次状态变化回调携带新状态；文字不遮挡勾选框。
+
+### 11.4 属性/语义检查
+
+- [ ] `check-state` 枚举写入/读回一致；`checked` bool 别名语义一致；程序化写入在值变化时触发。
+- [ ] `layout` 左/右布局正确。
+- [ ] `caption` 字体/字号/颜色保存重开保留。
+- [ ] 禁用态不响应点击。
+
+### 11.5 视觉检查
+
+- [ ] 勾选框与文字对齐；勾选/半选图形清晰。
+- [ ] 悬停/按下/禁用状态可区分。
+
+### 11.6 交互检查
+
+- [ ] 点击文字与勾选框都能切换。
+- [ ] 键盘 Space 切换；焦点环正常。
+- [ ] 点击不穿透到下层。
+
+### 11.7 事件与导出检查
+
+- [ ] 事件页可绑定 `onCheckChanged`。
+- [ ] 导出 handler 能读取 `check-state` 枚举；事件负载为 0/1/2。
+- [ ] 保存/重开初始状态与绑定保留。
+
+### 11.8 事件绑定与值读取示例
+
+```cpp
+void onCheckTest_Changed(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+    const std::string state =
+        g_ui->FromHandle(ctl).GetEnum(PropertyNames::kCheckState);
+    printf("check-state=%s\n", state.c_str());
+}
+```
+
+```c
+void onCheckTest_Changed(UIControlHandle ctl, void* user) {
+    (void)user;
+    char state[32] = {0};
+    UICornerstone_GetEnum(g_inst, ctl, "check-state", state, sizeof state);
+    printf("check-state=%s\n", state);
+}
+```
+
+### 11.9 已知限制 / 失败排查
+
+- 事件负载的三态值是 0/1/2；`check-state` 属性是枚举字符串，`checked` 只是 bool 别名。
+- 点击文字区域才切换；rect 外的文字不会命中。
+- 程序化 set check-state 也可能触发回调，注意幂等。
+
+
+## 12. EditBox
+
+### 12.1 用途与结构速查
+
+EditBox 是单行输入框，支持只读、选区、剪贴板和文本/Enter 事件。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `edit-box` |
+| 主要内容 | `text`、字体、只读 |
+| 事件 | `onTextChanged` / `onEnter` |
+| 典型场景 | 表单输入、搜索框 |
+
+### 12.2 结构图
+
+![EditBox 结构](../assets/edit-box-structure.svg)
+
+### 12.3 新建示例
+
+| 控件 | id | rect / 内容 / 关键属性 |
+|---|---|---|
+| 输入框 | `edit_test` | `x=120, y=120, w=220, h=30`；text=`hello` |
+| 只读态 | 同控件 | `read-only=1` 用于复制/选择测试 |
+
+操作：
+
+1. 放 `edit_test`，设置 text、字体、只读。
+2. 事件页绑定 `onTextChanged` → `onEditChanged`，`onEnter` → `onEditEnter`。
+3. 预览输入/删除/粘贴/回车；测试只读态选择复制。
+4. 预期：文本变化触发 text-changed；Enter 触发 enter；只读不写。
+
+### 12.4 属性/语义检查
+
+- [ ] `text` 读写一致；`read-only=1` 禁止编辑但保留选择/复制。
+- [ ] 字体/字号/文本色保存重开保留。
+- [ ] 长文本水平滚动/光标跟随正常。
+- [ ] 粘贴/剪切/删除选区行为符合预期。
+
+### 12.5 视觉检查
+
+- [ ] 文本不溢出边框；光标可见。
+- [ ] 焦点/非焦点状态可区分。
+
+### 12.6 交互检查
+
+- [ ] 输入法/键盘输入正常；Enter 不插入换行。
+- [ ] Tab 焦点切换、Esc 行为按焦点系统。
+- [ ] 只读态可全选/复制，不可修改。
+
+### 12.7 事件与导出检查
+
+- [ ] 事件页可绑定 `onTextChanged`/`onEnter`。
+- [ ] 导出 handler 能读取全文；C/C++ 不混用。
+- [ ] 保存/重开文本、只读、事件保留。
+
+### 12.8 事件绑定与值读取示例
+
+```cpp
+void onEditChanged(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+    auto edit = g_ui->FromHandle(ctl);
+    printf("text=%s\n", edit.GetString(PropertyNames::kTextContent).c_str());
+}
+```
+
+```c
+void onEditChanged(UIControlHandle ctl, void* user) {
+    (void)user;
+    char text[512] = {0}; int len = 0;
+    UICornerstone_GetString(g_inst, ctl, "text", text, sizeof text, &len);
+    printf("text=%s\n", text);
+}
+```
+
+### 12.9 已知限制 / 失败排查
+
+- text-changed 在每次插入/删除后触发，handler 可能高频，避免重布局。
+- 只读态不触发文本变化。
+- Enter 事件与文本变化是两条独立事件。
+
+
+## 13. TextArea
+
+### 13.1 用途与结构速查
+
+TextArea 是多行编辑框，带内嵌滚动条；支持自动滚到底和文本/Enter 事件。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `text-area` |
+| 主要内容 | `text`、字体、只读、`auto-scroll` |
+| 事件 | `onTextChanged` / `onEnter` |
+| 典型场景 | 日志、备注、长文本 |
+
+### 13.2 结构图
+
+![TextArea 结构](../assets/text-area-structure.svg)
+
+### 13.3 新建示例
+
+| 控件 | id | rect / 内容 / 关键属性 |
+|---|---|---|
+| 文本域 | `area_test` | `x=120, y=120, w=300, h=140`；text=`第一行\n第二行` |
+| 滚动 | 属性行 | `auto-scroll=1` 日志式；0 编辑式 |
+
+操作：
+
+1. 放 `area_test`，设置多行 text、字体、auto-scroll。
+2. 事件页绑定 `onTextChanged`/`onEnter`。
+3. 预览输入多行、回车、滚轮、滚动条拖拽。
+4. 预期：文本变化回调全文；Enter 插入换行并触发 enter。
+
+### 13.4 属性/语义检查
+
+- [ ] `text` 多行读写；`auto-scroll` 两种模式行为不同。
+- [ ] 内嵌滚动条 page-size/滑块跟随内容。
+- [ ] 只读态可选择/复制，不修改。
+- [ ] 字体/字号/文本色保存重开保留。
+
+### 13.5 视觉检查
+
+- [ ] 行距/换行清晰；长行水平滚动或裁剪符合设置。
+- [ ] 滚动条不遮挡文本。
+
+### 13.6 交互检查
+
+- [ ] 输入/粘贴多行文本正常。
+- [ ] 滚轮/拖动滚动条/键盘导航正常。
+- [ ] 文本末尾输入后按 auto-scroll 规则滚动。
+
+### 13.7 事件与导出检查
+
+- [ ] 事件页可绑定 `onTextChanged`/`onEnter`。
+- [ ] 导出 handler 能读取全文（长文本注意缓冲）。
+- [ ] 保存/重开内容、滚动、事件保留。
+
+### 13.8 事件绑定与值读取示例
+
+```cpp
+void onAreaChanged(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+    auto area = g_ui->FromHandle(ctl);
+    printf("text=%s\n", area.GetString(PropertyNames::kTextContent).c_str());
+}
+```
+
+```c
+void onAreaChanged(UIControlHandle ctl, void* user) {
+    (void)user;
+    char text[4096] = {0}; int len = 0;
+    UICornerstone_GetString(g_inst, ctl, "text", text, sizeof text, &len);
+    printf("text-len=%d\n", len);
+}
+```
+
+### 13.9 已知限制 / 失败排查
+
+- 长文本读取注意 C 缓冲长度；GetString 的 `outLen` 返回完整长度。
+- auto-scroll=false 时 setText 不会自动滚到底，需要显式 scrollToBottom。
+- TextArea 内嵌滚动条不要与独立 ScrollBar 混淆。
+
+
+## 14. ProgressBar
+
+### 14.1 用途与结构速查
+
+ProgressBar 显示 0~100 的进度/数值，支持水平/垂直、百分比/自定义文本。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `progress-bar` |
+| 主要内容 | `value`、`range`、`style`（horizontal/vertical）、`text-mode` |
+| 事件 | `onValueChanged`（`value-changed`） |
+| 典型场景 | 加载进度、任务完成度 |
+
+### 14.2 结构图
+
+![ProgressBar 结构](../assets/progress-bar-structure.svg)
+
+### 14.3 新建示例
+
+| 控件 | id | rect / 内容 / 关键属性 |
+|---|---|---|
+| 水平进度条 | `bar_test` | `x=120, y=120, w=300, h=24`；value=60；range=0..100；style=horizontal |
+| 垂直进度条 | `bar_v` | `x=450, y=120, w=24, h=200`；value=60；style=vertical |
+| 文本模式 | 属性行 | `text-mode=percent` |
+
+操作：
+
+1. 放 `bar_test` 和 `bar_v`，分别设置 horizontal/vertical、value/range/text-mode。
+2. 事件页绑定 `onValueChanged` → `onBarChanged`。
+3. 预览中 setValue/拖动（若可交互）观察填充和文本。
+4. 预期：值变化回调；百分比文本正确；垂直方向旋转正确。
+
+### 14.4 属性/语义检查
+
+- [ ] `value` 被 clamp 到 range。
+- [ ] `style` 水平/垂直方向正确。
+- [ ] `text-mode` none/percent/custom 文本正确。
+- [ ] `animation-speed` 过渡平滑且不越界。
+
+### 14.5 视觉检查
+
+- [ ] 填充颜色/背景色/文本色对比清晰。
+- [ ] 百分比文本不溢出控件；垂直模式填充方向/文本方向正确。
+
+### 14.6 交互检查
+
+- [ ] 程序化 setValue 触发 value-changed。
+- [ ] 达到 min/max 后不再变化。
+- [ ] 垂直方向填充方向正确。
+
+### 14.7 事件与导出检查
+
+- [ ] 事件页可绑定 `onValueChanged`。
+- [ ] 导出 handler 读到新值。
+- [ ] 保存/重开 value/range/style 保留。
+
+### 14.8 事件绑定与值读取示例
+
+```cpp
+void onBarChanged(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+    const float value = g_ui->FromHandle(ctl).GetFloat(PropertyNames::kValue);
+    printf("progress=%f\n", value);
+}
+```
+
+```c
+void onBarChanged(UIControlHandle ctl, void* user) {
+    (void)user;
+    float value = 0.0f;
+    UICornerstone_GetFloat(g_inst, ctl, "value", &value);
+    printf("progress=%f\n", value);
+}
+```
+
+### 14.9 已知限制 / 失败排查
+
+- ProgressBar 的 value-changed 由 setValue 触发；动画中间值不一定逐帧回调。
+- range-min==range-max 时文本/填充按边界处理。
+- 垂直方向需单独测试填充和文本方向。
+
+
+## 15. Slider
+
+### 15.1 用途与结构速查
+
+Slider 通过轨道/滑块选择数值，松手/点击轨道/键盘/setValue 提交时触发 value-changed。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `slider` |
+| 主要内容 | `value`、`range`、`step`、`style`、`show-value-label`、`thumb-size`、`thumb-shape`（square/circle） |
+| 事件 | `onValueChanged`（提交时） |
+| 典型场景 | 音量、亮度、比例 |
+
+### 15.2 结构图
+
+![Slider 结构](../assets/slider-structure.svg)
+
+### 15.3 新建示例
+
+| 控件 | id | rect / 内容 / 关键属性 |
+|---|---|---|
+| 方形滑块 | `slider_square` | `x=120, y=120, w=280, h=28`；value=60；range=0..100；step=5；thumb-size=16；thumb-shape=square |
+| 圆形滑块 | `slider_circle` | `x=120, y=200, w=280, h=28`；同参数；thumb-shape=circle |
+| 数值标签 | 属性行 | `show-value-label=1` |
+
+操作：
+
+1. 放 `slider_square` / `slider_circle`，分别设置 `thumb-shape=square/circle`，以及 range/step/style/show-value-label。
+2. 事件页绑定 `onValueChanged` → `onSliderChanged`。
+3. 预览拖动滑块、点击轨道、方向键、setValue。
+4. 预期：拖拽中不回调；松手/提交时回调一次；值按 step 吸附。
+
+### 15.4 属性/语义检查
+
+- [ ] `value` clamp 到 range 且吸附 step。
+- [ ] `style` 水平/垂直方向正确。
+- [ ] `show-value-label` 文本格式/位置正确。
+- [ ] `thumb-shape=square` 默认保持旧外观；`circle` 显示正圆，非等比缩放仍取短边正圆，命中仍按包围盒。
+- [ ] 拖拽中不触发，提交时触发。
+
+### 15.5 视觉检查
+
+- [ ] 方形/圆形滑块的轨道/标签对齐；圆形边框不超出短边半径。
+- [ ] 悬停/按下状态可区分；圆形圆环无缺口/锯齿。
+
+### 15.6 交互检查
+
+- [ ] 拖动跟手；松手吸附 step。
+- [ ] 点击轨道跳转；方向键步进。
+- [ ] setValue 程序化提交触发回调。
+
+### 15.7 事件与导出检查
+
+- [ ] 事件页可绑定 `onValueChanged`。
+- [ ] 导出 handler 读到提交值。
+- [ ] 保存/重开 value/range/step 保留。
+
+### 15.8 事件绑定与值读取示例
+
+```cpp
+auto sl = g_ui->FindControl("slider_circle");
+if (sl.IsValid()) sl.SetEnum(PropertyNames::kThumbShape, "circle");
+```
+
+```c
+UIControlHandle sl = UICornerstone_FindControl(g_inst, "slider_circle");
+if (sl) UICornerstone_SetEnum(g_inst, sl, "thumb-shape", "circle");
+```
+
+```cpp
+void onSliderChanged(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+    const float value = g_ui->FromHandle(ctl).GetFloat(PropertyNames::kValue);
+    printf("slider=%f\n", value);
+}
+```
+
+```c
+void onSliderChanged(UIControlHandle ctl, void* user) {
+    (void)user;
+    float value = 0.0f;
+    UICornerstone_GetFloat(g_inst, ctl, "value", &value);
+    printf("slider=%f\n", value);
+}
+```
+
+### 15.9 已知限制 / 失败排查
+
+- 拖拽过程不触发 value-changed，只有提交时触发；不要用它做实时预览。
+- step 吸附可能导致 setValue 后的读回值不同于请求值。
+- 垂直方向的方向键/鼠标映射单独测。
+- `thumb-shape=circle` 取 thumb 短边直径保持正圆；非等比缩放不变椭圆，命中仍用 `thumbR` 包围盒。
+- 默认 `square` 与旧工程像素一致；圆形绘制使用缓存三角网格，拖拽不重建。
+
+
+## 16. Shape
+
+### 16.1 用途与结构速查
+
+Shape 绘制矩形/圆/椭圆/折线/多边形等图元，无交互事件。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `shape` |
+| 主要内容 | `shape` 枚举、`points`、`primitives[]`、fill/stroke/line-width/radius |
+| 事件 | 无 |
+| 典型场景 | 装饰、分隔线、图形标注 |
+
+### 16.2 结构图
+
+![Shape 结构](../assets/shape-structure.svg)
+
+### 16.3 新建示例
+
+| 控件 | id | rect / 内容 / 关键属性 |
+|---|---|---|
+| 图元组合 | `shape_test` | `x=120, y=120, w=200, h=160`；`primitives=[round-rect, circle, polygon]` |
+| 单一图元 | 同控件 | 不写 `primitives` 时用 `shape`；折线/多边形另设 `points` |
+
+操作：
+
+1. 放 `shape_test`，在 `primitives` 中放多个图元（矩形/圆/折线等）。
+2. 每个图元设置自己的 rect/points/fill/stroke；坐标相对 Shape 控件。
+3. 预览检查图元叠放/描边/圆角/裁剪。
+4. 预期：一个 Shape 控件内同时绘制多个图元；`primitives` 非空时忽略单 `shape`。
+
+### 16.4 属性/语义检查
+
+- [ ] `shape` 枚举与图形一致；非法值回退。
+- [ ] `points` 本地坐标；折线不自动闭合，多边形闭合。
+- [ ] `primitives` 非空时覆盖单 `shape`；空时回退单图元。
+- [ ] fill/stroke/line-width/radius 保存重开保留。
+- [ ] rect 变化后图元按设置缩放/重绘。
+
+### 16.5 视觉检查
+
+- [ ] 描边不锯齿/不溢出；圆角/圆环正确。
+- [ ] 填充与描边颜色对比清晰。
+
+### 16.6 交互检查
+
+- [ ] Shape 无点击/悬停；点击穿透到下层（按设计）。
+- [ ] rect 拖动/缩放后图元跟随。
+
+### 16.7 事件与导出检查
+
+- [ ] 无事件可绑定。
+- [ ] 导出 JSON 保留 shape/points/颜色。
+- [ ] 导出预览与设计画布一致。
+
+### 16.8 事件绑定与值读取示例
+
+```cpp
+auto sh = g_ui->FindControl("shape_test");
+if (sh.IsValid()) {
+    g_ui->ShapeClearPrimitives(sh);
+    g_ui->ShapeAddPrimitive(sh, "round-rect", 10, 20, 140, 70);
+    g_ui->ShapeAddPrimitive(sh, "circle", 30, 40, 40, 40);
+    const int poly = g_ui->ShapeAddPrimitive(sh, "polygon", 0, 0, 200, 60);
+    g_ui->ShapeSetPrimitivePoints(sh, poly,
+        {{0.0f, 52.0f}, {100.0f, 0.0f}, {200.0f, 52.0f}});
+}
+```
+
+```c
+UIControlHandle sh = UICornerstone_FindControl(g_inst, "shape_test");
+if (sh) {
+    UICornerstone_ShapeClearPrimitives(g_inst, sh);
+    UICornerstone_ShapeAddPrimitive(g_inst, sh, "round-rect", 10, 20, 140, 70);
+    UICornerstone_ShapeAddPrimitive(g_inst, sh, "circle", 30, 40, 40, 40);
+}
+```
+
+JSON 多图元示例：
+
+```json
+{ "type": "shape", "id": "shape_test",
+  "rect": { "x": 120, "y": 120, "w": 200, "h": 160 },
+  "primitives": [
+    { "shape": "round-rect", "rect": [10, 20, 140, 70], "radius": 6, "fill": "#34D399" },
+    { "shape": "circle", "rect": [30, 40, 40, 40], "fill": "#3B82F6" },
+    { "shape": "polygon", "fill": "#EF4444",
+      "points": [ {"x":0,"y":52}, {"x":100,"y":0}, {"x":200,"y":52} ] }
+  ] }
+```
+
+### 16.9 已知限制 / 失败排查
+
+- Shape 不参与命中，不能作为点击目标。
+- points 是本地坐标，不是屏幕坐标。
+- 折线/多边形的 points 数量不足时可能不绘制，测试时给足点数。
+
+
+## 17. Panel
+
+### 17.1 用途与结构速查
+
+Panel 是容器：承载子控件，并决定 absolute/h-flow/v-flow/anchor/grid 布局与裁剪。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `panel` |
+| 布局 | `layout`: absolute/h-flow/v-flow/anchor/grid |
+| 子控件 | 坐标相对父容器；可设 anchor/flow-weight |
+| 事件 | 无（子控件事件各自绑定） |
+
+### 17.2 结构图
+
+![Panel 结构](../assets/panel-structure.svg)
+
+### 17.3 新建示例
+
+| 控件 | id | rect / 内容 / 关键属性 |
+|---|---|---|
+| 容器 | `panel_test` | `x=80, y=80, w=400, h=240`；layout=`h-flow` |
+| 子控件 | `panel_a`/`panel_b` | 局部 rect；`panel_b.flow-weight=1` |
+
+操作：
+
+1. 放 `panel_test`，选择布局模式。
+2. 放子控件，设置 rect/flow-weight/anchor。
+3. 预览缩放窗口/修改子控件属性，检查重排。
+4. 预期：absolute 不自动排；flow 按权重；anchor 按锚点；grid 按行列。
+
+### 17.4 属性/语义检查
+
+- [ ] `layout` 保存/重开保留；切换布局后子控件重排。
+- [ ] `clip-children` 控制超界裁剪。
+- [ ] `flow-weight` 经父容器应用；anchor offset 正确。
+- [ ] 子控件坐标相对父容器。
+
+### 17.5 视觉检查
+
+- [ ] 背景/边框/裁剪正常；子控件不溢出（或按裁剪）。
+- [ ] 布局切换后无重叠/残影。
+
+### 17.6 交互检查
+
+- [ ] 拖动父容器/缩放窗口后布局重排。
+- [ ] 子控件事件不被父容器吞掉。
+- [ ] absolute 下子控件可自由定位。
+
+### 17.7 事件与导出检查
+
+- [ ] Panel 无自身事件；检查子控件事件与布局。
+- [ ] 导出 JSON 保留 layout/子控件结构。
+- [ ] 预览/导出布局一致。
+
+### 17.8 事件绑定与值读取示例
+
+```cpp
+auto panel = g_ui->FindControl("panel_test");
+if (panel.IsValid()) {
+    panel.SetEnum(PropertyNames::kLayout, "h-flow");
+}
+```
+
+```c
+UIControlHandle panel = UICornerstone_FindControl(g_inst, "panel_test");
+if (panel) UICornerstone_SetEnum(g_inst, panel, "layout", "h-flow");
+```
+
+### 17.9 已知限制 / 失败排查
+
+- Panel 的子控件事件需要各自绑定，不会冒泡成 Panel 事件。
+- 切换 layout 后子控件 rect/flow-weight 可能被重算，先保存再改。
+- clip-children 与滚动容器不同：Panel 不自动提供滚动。
+
+
+## 18. TabControl
+
+### 18.1 用途与结构速查
+
+TabControl 管理多页签与页面内容；切换页签触发 tab-changed。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `tab-control` |
+| 主要内容 | `tabs`、`currentIndex`、`position` |
+| 事件 | `onTabChange`（`tab-changed`） |
+| 典型场景 | 设置页、分页面板 |
+
+### 18.2 结构图
+
+![TabControl 结构](../assets/tab-control-structure.svg)
+
+### 18.3 新建示例
+
+| 控件 | id | rect / 内容 / 关键属性 |
+|---|---|---|
+| 页签 | `tabs_test` | `x=120, y=120, w=420, h=260`；3 个页签 |
+| 页面 | 页 1/2/3 | 每页一个 Panel + 内容 |
+
+操作：
+
+1. 放 `tabs_test`，在属性面板维护 tabs/页面。
+2. 设置 position/currentIndex。
+3. 事件页绑定 `onTabChange`（引擎事件 `tab-changed`）。
+4. 预览点击/键盘切换页签，检查页面显隐。
+
+### 18.4 属性/语义检查
+
+- [ ] `tabs` 增删/重排后页面仍对应。
+- [ ] `currentIndex` clamp 到有效范围。
+- [ ] `position` 四方向布局正确。
+- [ ] 保存/重开页签标题、页面内容、currentIndex 保留。
+
+### 18.5 视觉检查
+
+- [ ] 页签选中/悬停/内容区颜色正常；文字不截断。
+- [ ] 页签过多时滚动/裁剪符合实现。
+
+### 18.6 交互检查
+
+- [ ] 点击/键盘切换页签；页面内容切换。
+- [ ] `reorderable` 拖动排序（若启用）。
+- [ ] 页面内子控件事件正常。
+
+### 18.7 事件与导出检查
+
+- [ ] 事件页可选择并绑定 `onTabChange`；导出 handler 读取新索引。
+- [ ] 导出 handler 读取新索引。
+- [ ] 保存/重开绑定保留。
+
+### 18.8 事件绑定与值读取示例
+
+```cpp
+Control tabs = g_ui->FindControl("tabs_test");
+if (tabs.IsValid()) {
+    tabs.SetCallback("tab-changed", [](const Event& e) {
+        if (!e.IsTabChanged()) return;
+        printf("tab=%d\n", e.GetTabChangedIndex());
+    });
+}
+```
+
+```c
+static void onTabChanged(UIControlHandle ctl, const UIEventData* e, void* user) {
+    (void)user;
+    printf("tab=%d\n", e ? e->data.intVal : -1);
+}
+
+UIControlHandle tabs = UICornerstone_FindControl(g_inst, "tabs_test");
+if (tabs)
+    UICornerstone_SetCallback(g_inst, tabs, "tab-changed", onTabChanged, NULL);
+```
+
+### 18.9 已知限制 / 失败排查
+
+- 事件页已覆盖 TabControl 的 `onTabChange`；旧工程若绑定过 `onValueChanged` 需重新绑定。
+- 删页后 currentIndex 会钳制，注意页面句柄保活语义。
+- 页签内容由 TabControl 管理，不要再手工挂到 bench。
+
+
+## 19. ComboBox
+
+### 19.1 用途与结构速查
+
+ComboBox 是下拉选择框：items + selected-index/value，选择变化触发 selection-changed。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `combo-box` |
+| 主要内容 | `items`、`selected-index`、`selected-value` |
+| 事件 | `onSelectionChanged`（`selection-changed`） |
+| 典型场景 | 选项选择、筛选 |
+
+### 19.2 结构图
+
+![ComboBox 结构](../assets/combo-box-structure.svg)
+
+### 19.3 新建示例
+
+| 控件 | id | rect / 内容 / 关键属性 |
+|---|---|---|
+| 下拉框 | `combo_test` | `x=120, y=120, w=220, h=30`；items=`选项 A/B/C` |
+| 初始选中 | 属性行 | `selected-index=0` |
+
+操作：
+
+1. 放 `combo_test`，在 items 行录入选项。
+2. 设置 selected-index/selected-value。
+3. 事件页绑定 `onSelectionChanged` → `onComboChanged`。
+4. 预览展开、点击项、键盘上下/Enter、外部点击。
+
+### 19.4 属性/语义检查
+
+- [ ] `items` 增删/重排后 index/value 对齐。
+- [ ] `selected-index=-1` 表示无选中。
+- [ ] `max-visible-items` 超出时下拉滚动。
+- [ ] 保存/重开 items/选中值保留。
+
+### 19.5 视觉检查
+
+- [ ] 闭合框文本/箭头/下拉列表对齐；长文本不溢出。
+- [ ] 下拉列表不被窗口边缘裁剪（钳制）。
+
+### 19.6 交互检查
+
+- [ ] 点击/键盘选择；Enter 选中，Esc/外部不触发 selection-changed。
+- [ ] 下拉展开时点击外部关闭。
+- [ ] 禁用项不可选。
+
+### 19.7 事件与导出检查
+
+- [ ] 事件页可绑定 `onSelectionChanged`。
+- [ ] 导出 handler 读取 index/value。
+- [ ] 保存/重开绑定保留。
+
+### 19.8 事件绑定与值读取示例
+
+```cpp
+void onComboChanged(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+    auto cb = g_ui->FromHandle(ctl);
+    printf("index=%d value=%s\n", cb.GetInt("selected-index"),
+           cb.GetString("selected-value").c_str());
+}
+```
+
+```c
+void onComboChanged(UIControlHandle ctl, void* user) {
+    (void)user;
+    int idx = -1; char val[128] = {0}; int len = 0;
+    UICornerstone_GetInt(g_inst, ctl, "selected-index", &idx);
+    UICornerstone_GetString(g_inst, ctl, "selected-value", val, sizeof val, &len);
+    printf("index=%d value=%s\n", idx, val);
+}
+```
+
+### 19.9 已知限制 / 失败排查
+
+- Esc/外部点击取消不触发 selection-changed。
+- 程序化写 selected-index 同值不触发，实际变化才触发。
+- items 的 value 与 label 可能不同，业务用 value。
+
+
+## 20. ListView
+
+### 20.1 用途与结构速查
+
+ListView 有两种模式：`multi`（Report 多列表格，列头/排序/网格线）与 `single`（ListBox 单列列表）；支持选择、点击和单元格编辑。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `list-view` |
+| 主要内容 | `mode`（multi/single）、`columns`、`rows`、`selected-index`、`multi-select` |
+| 事件 | `onSelectionChanged` / `onItemClick` / `onColumnSort` / 单元格编辑 |
+| 典型场景 | 数据表、资源列表 |
+
+### 20.2 结构图
+
+![ListView 结构](../assets/list-view-structure.svg)
+
+### 20.3 新建示例
+
+| 控件 | id | rect / 内容 / 关键属性 |
+|---|---|---|
+| 多列列表 | `list_multi` | `x=120, y=120, w=420, h=220`；`mode=multi`；3 列 3 行 |
+| 单列列表 | `list_single` | `x=120, y=360, w=420, h=220`；`mode=single`；单列 3 行 |
+| 选择 | 属性行 | `multi-select=1`；selected-index=0 |
+
+操作：
+
+1. 放 `list_multi` 和 `list_single`，分别设 `mode=multi` / `single`。
+2. 在 columns/rows 行录入列和行；single 只用第一列。
+3. 设置 multi-select/selected-index/行高。
+4. 事件页绑定 selection-changed/item-click/column-sort/编辑事件。
+5. 预览点击行/列头/单元格编辑，检查两种模式的差异。
+
+### 20.4 属性/语义检查
+
+- [ ] `mode` 切换后列头/网格线/列数行为正确：multi 显示多列与列头，single 单列无列头。
+- [ ] columns/rows 增删后单元格对齐；single 只用第一列。
+- [ ] selected-index 与点击行一致；多选集合正确。
+- [ ] 列宽/行高/网格线设置生效。
+- [ ] 保存/重开 columns/rows/选中保留。
+
+### 20.5 视觉检查
+
+- [ ] multi 列头/行/单元格文字不溢出；single 单列铺满宽度。
+- [ ] 选中/悬停高亮正常；两种模式视觉可区分。
+- [ ] 滚动条出现时列头不滚动（按实现）。
+
+### 20.6 交互检查
+
+- [ ] 点击行选中；Ctrl 多选；键盘上下/PageUp/Down。
+- [ ] 点击列头排序（可排序列）；方向切换。
+- [ ] 单元格编辑 begin/commit/cancel 事件。
+
+### 20.7 事件与导出检查
+
+- [ ] 事件页可绑定各事件；导出 handler 能读取 selected-index/单元格。
+- [ ] `event_list.json` 含事件；保存/重开绑定保留。
+
+### 20.8 事件绑定与值读取示例
+
+```cpp
+void onListChanged(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+    auto list = g_ui->FromHandle(ctl);
+    printf("mode=%s selected=%d\n",
+           list.GetEnum(PropertyNames::kMode).c_str(),
+           list.GetInt(PropertyNames::kSelectedIndex));
+}
+```
+
+```c
+void onListChanged(UIControlHandle ctl, void* user) {
+    (void)user;
+    int idx = -1;
+    char mode[16] = {0};
+    UICornerstone_GetInt(g_inst, ctl, "selected-index", &idx);
+    UICornerstone_GetEnum(g_inst, ctl, "mode", mode, sizeof mode);
+    printf("mode=%s selected=%d\n", mode, idx);
+}
+```
+
+### 20.9 已知限制 / 失败排查
+
+- ListView 的 selection-changed 与 item-click 是不同事件；点击已选中行可能只触发 item-click。
+- 多选时 selected-index 只代表当前行，完整集合需业务记录。
+- 单元格编辑事件在编辑提交/取消时成对出现，注意不要重复写数据。
+- `single` 模式只有第一列可用；切换到 single 后不要再用多列索引/列头事件。
+
+
+## 21. TreeView
+
+### 21.1 用途与结构速查
+
+TreeView 显示树结构：节点展开/折叠、选中，事件携带节点 id。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `tree-view` |
+| 主要内容 | `items`（树）、`default-expand`、`selected-id` |
+| 事件 | `onSelect` / `onExpand` / `onCollapse` |
+| 典型场景 | 目录、层级数据 |
+
+### 21.2 结构图
+
+![TreeView 结构](../assets/tree-view-structure.svg)
+
+### 21.3 新建示例
+
+| 控件 | id | rect / 内容 / 关键属性 |
+|---|---|---|
+| 树 | `tree_test` | `x=120, y=120, w=260, h=240`；根节点 + 2 子节点 |
+| 默认展开 | 属性行 | `default-expand=1` |
+
+操作：
+
+1. 放 `tree_test`，在 items 行录入树结构（`>` 表示层级）。
+2. 设置 default-expand/字体。
+3. 事件页绑定 onSelect/onExpand/onCollapse。
+4. 预览点击节点、展开/折叠、键盘导航。
+
+### 21.4 属性/语义检查
+
+- [ ] items 增删/重排后节点 id 稳定。
+- [ ] selected-id 与点击节点一致。
+- [ ] default-expand 生效；expand-all/collapse-all 命令正常。
+- [ ] 保存/重开树结构/展开状态/选中保留。
+
+### 21.5 视觉检查
+
+- [ ] 缩进/展开箭头/选中高亮正常；长节点文本裁剪或滚动。
+- [ ] 滚动条与树内容同步。
+
+### 21.6 交互检查
+
+- [ ] 点击节点选中；点击箭头展开/折叠。
+- [ ] 键盘上下/左右/Enter 行为符合实现。
+- [ ] 节点前置控件（图标/复选框）可交互。
+
+### 21.7 事件与导出检查
+
+- [ ] 事件页可绑定三个事件；导出 handler 读取 selected-id/nodeId。
+- [ ] 保存/重开绑定保留。
+
+### 21.8 事件绑定与值读取示例
+
+```cpp
+void onTreeSelect(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+    printf("selected-id=%s\n",
+           g_ui->FromHandle(ctl).GetString("selected-id").c_str());
+}
+```
+
+```c
+void onTreeSelect(UIControlHandle ctl, void* user) {
+    (void)user;
+    char id[128] = {0}; int len = 0;
+    UICornerstone_GetString(g_inst, ctl, "selected-id", id, sizeof id, &len);
+    printf("selected-id=%s\n", id);
+}
+```
+
+### 21.9 已知限制 / 失败排查
+
+- 节点 id 必须唯一；重复 id 会导致选中/展开定位不确定。
+- 树 items 文本的 `>` 层级格式与菜单不同，按属性面板提示录入。
+- 节点前置控件为借用语义，生命周期由宿主保证。
+
+
+## 22. NumericUpDown
+
+### 22.1 用途与结构速查
+
+NumericUpDown 是数值输入 + 步进按钮：范围、步长、小数位、只读。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `numeric-up-down` |
+| 主要内容 | `value`、`range`、`step`、`decimals`、`read-only` |
+| 事件 | `onValueChanged`（提交时） |
+| 典型场景 | 数值参数、坐标/尺寸 |
+
+### 22.2 结构图
+
+![NumericUpDown 结构](../assets/numeric-up-down-structure.svg)
+
+### 22.3 新建示例
+
+| 控件 | id | rect / 内容 / 关键属性 |
+|---|---|---|
+| 数字框 | `num_test` | `x=120, y=120, w=120, h=30`；value=42；range=0..100；step=1 |
+| 小数位 | 属性行 | `decimals=0` |
+
+操作：
+
+1. 放 `num_test`，设置 range/step/decimals/page-step。
+2. 事件页绑定 `onValueChanged` → `onNumChanged`。
+3. 预览点击上下按钮、长按、输入后 Enter/失焦、PageUp/Down。
+4. 预期：值 clamp/吸附 step；提交时回调。
+
+### 22.4 属性/语义检查
+
+- [ ] value clamp/step 吸附/decimals 显示正确。
+- [ ] read-only 禁止输入，但按钮仍可用（按实现）。
+- [ ] page-step 键盘 PageUp/Down 生效。
+- [ ] 保存/重开 value/range/step 保留。
+
+### 22.5 视觉检查
+
+- [ ] 文本/上下按钮对齐；上下箭头三角形可见；数值不截断。
+- [ ] 禁用/只读状态可区分；箭头 hover/pressed 可辨。
+
+### 22.6 交互检查
+
+- [ ] 点击/长按步进；键盘上下/PageUp/Down；输入提交。
+- [ ] min==max 时步进不触发。
+- [ ] 非法输入回退最后有效值。
+
+### 22.7 事件与导出检查
+
+- [ ] 事件页可绑定 `onValueChanged`。
+- [ ] 导出 handler 读到 double 值。
+- [ ] 保存/重开绑定保留。
+
+### 22.8 事件绑定与值读取示例
+
+```cpp
+void onNumChanged(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+    printf("value=%f\n", g_ui->FromHandle(ctl).GetFloat(PropertyNames::kValue));
+}
+```
+
+```c
+void onNumChanged(UIControlHandle ctl, void* user) {
+    (void)user;
+    float value = 0.0f;
+    UICornerstone_GetFloat(g_inst, ctl, "value", &value);
+    printf("value=%f\n", value);
+}
+```
+
+### 22.9 已知限制 / 失败排查
+
+- 事件负载可能是 double；C++ Binding `GetFloat` 会丢精度，必要时用 `GetDouble`/Event 的 double 通道。
+- 输入非法文本时按最后有效值处理，测试要覆盖空串/字母/超范围。
+- read-only 只禁输入，按钮是否可用按引擎实现验证。
+
+
+## 23. ColorPicker
+
+### 23.1 用途与结构速查
+
+ColorPicker 有两种形态：收起态（色块 + Hex）与展开态（5×4 预设色 + 预览/Hex + R/G/B/A 滑块 + 确定/取消）；提交时触发 color-changed。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `color-picker` |
+| 主要内容 | `color`、`presets`、`preset-cols/rows`、`popup-bg`、`closed-swatch-size`、收起/展开形态 |
+| 事件 | `onColorChanged`（提交时） |
+| 典型场景 | 主题色、填充色 |
+
+### 23.2 结构图
+
+![ColorPicker 结构](../assets/color-picker-structure.svg)
+
+### 23.3 新建示例
+
+| 控件 | id | rect / 内容 / 关键属性 |
+|---|---|---|
+| 取色器（收起） | `color_test` | `x=120, y=120, w=160, h=32`；color=`#3F8F5AFF` |
+| 展开态 | 点击控件 | 5×4 预设色 + 预览/Hex + R/G/B/A 滑块 + 确定/取消 |
+
+操作：
+
+1. 放 `color_test`，设置初始 color 和预设色。
+2. 事件页绑定 `onColorChanged` → `onColorChanged`。
+3. 预览收起态点击打开弹窗：点预设色、拖 R/G/B/A、输入 Hex，点确定/Enter，再试取消/Esc/外部。
+4. 预期：仅提交触发；取消不触发；色块/hex 同步。
+
+### 23.4 属性/语义检查
+
+- [ ] `color` 支持 `#RRGGBB`/`#RRGGBBAA`。
+- [ ] 预设色网格 `preset-cols/preset-rows`（默认 5×4）正常；选中色有标记。
+- [ ] `popup-bg`、`closed-swatch-size`、`closed-text` 生效。
+- [ ] closed-text/字号可读。
+- [ ] 保存/重开颜色/预设保留。
+
+### 23.5 视觉检查
+
+- [ ] 收起态色块 + Hex 对齐；展开态预设网格/预览/Hex/R/G/B/A 滑块/按钮不越界。
+- [ ] 透明色预览正确（棋盘格/背景）；收起/展开切换无残影。
+- [ ] 展开态是预设色 + RGBA 滑块，不是 HSV 色轮/饱和度方块。
+
+### 23.6 交互检查
+
+- [ ] 打开/关闭弹窗；点预设、拖 R/G/B/A、输入 Hex、确定/取消。
+- [ ] 滑块拖动时预览色实时变化；取消后恢复已提交色。
+- [ ] Esc/外部点击取消不触发 color-changed。
+- [ ] 键盘 Enter 提交。
+
+### 23.7 事件与导出检查
+
+- [ ] 事件页可绑定 `onColorChanged`。
+- [ ] 导出 handler 读取 UIColor/hex。
+- [ ] 保存/重开绑定保留。
+
+### 23.8 事件绑定与值读取示例
+
+```cpp
+void onColorChanged(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+    auto cp = g_ui->FromHandle(ctl);
+    printf("color=%s\n", cp.GetString(PropertyNames::kColor).c_str());
+}
+```
+
+```c
+void onColorChanged(UIControlHandle ctl, void* user) {
+    (void)user;
+    char color[32] = {0}; int len = 0;
+    UICornerstone_GetString(g_inst, ctl, "color", color, sizeof color, &len);
+    printf("color=%s\n", color);
+}
+```
+
+### 23.9 已知限制 / 失败排查
+
+- ColorPicker 只在提交时触发；取消/Esc/外部点击不触发。
+- 展开态由预设色 + R/G/B/A 滑块 + Hex 组成，没有 HSV 色轮/饱和度方块；不要按 HSB 取色器测试。
+- Binding Event 的 color 访问器与 C ABI 回调路径要分别验证。
+- 表达式模式（P0-110）与普通取色是两条路径，测试时区分。
+
+
+## 24. MenuBar
+
+### 24.1 用途与结构速查
+
+MenuBar 是顶部菜单栏：menus/items，点击菜单项触发 onClick；事件页用菜单树定位条目。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `menu-bar` |
+| 主要内容 | `menus`/`items`、字体、bar-height |
+| 事件 | 菜单项 `onClick`（`items[].events.onClick`） |
+| 典型场景 | 主菜单、工具菜单 |
+
+### 24.2 结构图
+
+![MenuBar 结构](../assets/menu-bar-structure.svg)
+
+### 24.3 新建示例
+
+| 控件 | id | rect / 内容 / 关键属性 |
+|---|---|---|
+| 菜单栏 | `menu_test` | `x=0, y=0, w=600, h=28`；菜单=`文件/编辑/帮助` |
+| 菜单项 | items 行 | `新建@Ctrl+N`、`打开@Ctrl+O`、`--`、`退出` |
+
+操作：
+
+1. 放 `menu_test`，在 menus 行录入菜单和条目。
+2. 事件页菜单树选中条目，绑定 `onClick` 到 handler。
+3. 预览点击菜单项；检查快捷键/分隔线/子菜单。
+4. 预期：点击条目触发对应 handler，菜单关闭。
+
+### 24.4 属性/语义检查
+
+- [ ] menus/items 增删/重排后事件路径正确。
+- [ ] `font-size`/`bar-height`/`manual-position` 生效。
+- [ ] 保存/重开菜单结构/事件保留。
+- [ ] 顶层菜单挂 v-flow 时自动手动定位（按实现）。
+
+### 24.5 视觉检查
+
+- [ ] 菜单栏文字对齐；下拉不越界；分隔线正常。
+- [ ] 快捷键列对齐；菜单项悬停高亮。
+
+### 24.6 交互检查
+
+- [ ] 点击顶级菜单展开；点击条目触发并关闭。
+- [ ] Esc/外部点击关闭。
+- [ ] 子菜单展开/收起正常。
+
+### 24.7 事件与导出检查
+
+- [ ] 事件页菜单树显示路径；`event_list.json` 含 `menuPath`。
+- [ ] 导出 handler 能读取菜单项 caption/id。
+- [ ] 保存/重开绑定保留。
+
+### 24.8 事件绑定与值读取示例
+
+```cpp
+void onMenuNew_Click(UIControlHandle ctl, void* user) {
+    (void)user;
+    if (!ctl) return;
+    auto item = g_ui->FromHandle(ctl);
+    printf("menu=%s\n", item.GetString(PropertyNames::kCaption).c_str());
+}
+```
+
+```c
+void onMenuNew_Click(UIControlHandle ctl, void* user) {
+    (void)user;
+    char cap[128] = {0}; int len = 0;
+    UICornerstone_GetString(g_inst, ctl, "caption", cap, sizeof cap, &len);
+    printf("menu=%s\n", cap);
+}
+```
+
+### 24.9 已知限制 / 失败排查
+
+- 菜单项事件绑定在条目上，不是 MenuBar 本体；事件页菜单树要选对条目。
+- 快捷键文本只用于显示，不自动注册系统快捷键。
+- 菜单栏挂入布局容器时会自动 manual-position，避免全宽布局覆盖。
+
+
+## 25. StatusBar
+
+### 25.1 用途与结构速查
+
+StatusBar 是底部分段状态栏：items 段可显示文本/图标/菜单，点击无 menu 段触发 status-item-click。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `status-bar` |
+| 主要内容 | `items` 分段、align、字体、颜色 |
+| 事件 | `status-item-click` / 段菜单 |
+| 典型场景 | 状态提示、坐标、缩放比例 |
+
+### 25.2 结构图
+
+![StatusBar 结构](../assets/status-bar-structure.svg)
+
+### 25.3 新建示例
+
+| 控件 | id | rect / 内容 / 关键属性 |
+|---|---|---|
+| 状态栏 | `status_test` | `x=0, y=760, w=1280, h=28`；3 段 |
+| 分段 | items 行 | `就绪`、`位置 0,0`、`100%` |
+
+操作：
+
+1. 放 `status_test`，在 items 行录入段（左/右对齐）。
+2. 为无 menu 段绑定点击动作（事件树/items 事件）。
+3. 预览点击各段，检查段索引/菜单。
+4. 预期：点击段触发；有 menu 的段弹菜单而不是 status-item-click。
+
+### 25.4 属性/语义检查
+
+- [ ] items 增删/重排后段索引正确。
+- [ ] align 左右布局；字体/颜色/图标生效。
+- [ ] 保存/重开段/事件保留。
+- [ ] 状态栏高度/字体不遮挡内容。
+
+### 25.5 视觉检查
+
+- [ ] 段文本不截断；分隔/背景/悬停正常。
+- [ ] 右侧段靠右对齐，窗口缩放后保持。
+
+### 25.6 交互检查
+
+- [ ] 点击无 menu 段触发 status-item-click。
+- [ ] 点击有 menu 段弹菜单。
+- [ ] 窗口缩放后段布局正确。
+
+### 25.7 事件与导出检查
+
+- [ ] 事件页/items 事件可绑定；导出 handler 读取段索引。
+- [ ] 保存/重开绑定保留。
+- [ ] `event_list.json` 含段事件路径。
+
+### 25.8 事件绑定与值读取示例
+
+```cpp
+Control bar = g_ui->FindControl("status_test");
+if (bar.IsValid()) {
+    bar.SetCallback("status-item-click", [](const Event& e) {
+        if (!e.IsStatusItemClick()) return;
+        printf("status index=%d\n", e.GetStatusItemIndex());
+    });
+}
+```
+
+```c
+static void onStatusItemClick(UIControlHandle ctl, const UIEventData* event, void* user) {
+    (void)ctl; (void)user;
+    printf("status index=%d\n", event ? event->data.intVal : -1);
+}
+
+UIControlHandle bar = UICornerstone_FindControl(g_inst, "status_test");
+if (bar)
+    UICornerstone_SetCallback(g_inst, bar, "status-item-click",
+                              onStatusItemClick, NULL);
+```
+
+### 25.9 已知限制 / 失败排查
+
+- StatusBar 段事件走 items[].events.onClick 或 status-item-click；不是控件级 onClick。
+- 有 menu 的段优先弹菜单，不会再触发 status-item-click。
+- 段索引会随 items 增删/重排变化，业务不要硬编码。
+
+
+## 26. Animation
+
+### 26.1 用途与结构速查
+
+Animation（LuotiAni）播放 JSONC 关键帧动画；资源由 JSONC 描述 + 图层图片组成，支持播放/循环/跳帧和结束事件。
+
+| 项 | 说明 |
+|---|---|
+| 控件类型 | `animation`（LuotiAni） |
+| 资源 | `animation` JSONC 路径；`layers[].src` 图片 |
+| 播放 | `playing` / `loop` / `frame` |
+| 事件 | `animation-ended`（非循环结束） |
+
+### 26.2 结构图
+
+![Animation 结构](../assets/animation-structure.svg)
+
+### 26.3 新建示例
+
+| 控件 | id | rect / 内容 / 关键属性 |
+|---|---|---|
+| 动画 | `ani_test` | `x=120, y=120, w=200, h=200`；`animation=animations/breath/breath.jsonc` |
+| 播放控制 | 属性行 | `playing=1`、`loop=1` |
+
+资源目录示例：
+
+```text
+resourceRoot/
+  animations/breath/breath.jsonc
+  images/glow.png
+```
+
+操作：
+
+1. 把 JSONC 放到 `resourceRoot` 下的 `animations/<name>/`，图层图片放 `images/`（`src` 相对 resourceRoot）。
+2. 放 `ani_test`，设置 `animation=animations/breath/breath.jsonc`。
+3. 设置 playing/loop；预览播放、暂停、跳帧、循环结束。
+4. 预期：播放流畅；非循环结束触发 animation-ended；资源缺失有日志。
+
+> JSONC 与图层图片都相对 `resourceRoot`；`src` 也支持 `provider:资源 ID`（内存加载）。
+
+### 26.4 属性/语义检查
+
+- [ ] JSONC 的 `overview.view/frameRate/totalFrames/loop` 合法。
+- [ ] `layers[].src` 相对 resourceRoot 或 `provider:ID`。
+- [ ] `playing`/`loop`/`frame` 读写符合语义。
+- [ ] 多实例共享烘焙帧数据（内存不重复）。
+
+### 26.5 视觉检查
+
+- [ ] 帧内容/透明背景/缩放正确；无闪烁。
+- [ ] 不同 rect 下按 scale-type 拉伸/适应（按实现）。
+
+### 26.6 交互检查
+
+- [ ] 播放/暂停/重播；跳帧；循环/非循环。
+- [ ] AnimationEnded 只在非循环结束触发一次。
+- [ ] 切后台/窗口缩放后播放状态正确。
+
+### 26.7 事件与导出检查
+
+- [x] 事件页可选择 `onAnimationEnded`；预览非循环结束触发一次。
+- [x] 导出 `events.onAnimationEnded`：引擎 CR20261209001 已交付，LayoutParser 已绑定；导出布局/handler 复验通过。
+- [ ] 导出 handler 读取动画 id（intVal）。
+- [ ] 保存/重开 animation/playing/loop 保留。
+
+### 26.8 事件绑定与值读取示例
+
+```cpp
+Control ani = g_ui->FindControl("ani_test");
+if (ani.IsValid()) {
+    ani.SetString(PropertyNames::kAnimation, "animations/breath/breath.jsonc");
+    ani.SetBool(PropertyNames::kPlaying, true);
+    ani.SetBool(PropertyNames::kLoop, true);
+    ani.SetCallback("animation-ended", [](const Event& e) {
+        if (!e.IsAnimationEnded()) return;
+        printf("animation id=%d\n", e.GetAnimationEndedId());
+    });
+}
+```
+
+```c
+static void onAnimationEnded(UIControlHandle ctl, const UIEventData* e, void* user) {
+    (void)ctl; (void)user;
+    printf("animation id=%d\n", e ? e->data.intVal : -1);
+}
+
+UIControlHandle ani = UICornerstone_FindControl(g_inst, "ani_test");
+if (ani) {
+    UICornerstone_SetBool(g_inst, ani, "playing", 1);
+    UICornerstone_SetBool(g_inst, ani, "loop", 1);
+    UICornerstone_SetCallback(g_inst, ani, "animation-ended",
+                              onAnimationEnded, NULL);
+}
+```
+
+动画 JSONC 资源示例：
+
+```json
+{
+  "overview": { "version": "1.0", "name": "breath",
+    "view": { "width": 200, "height": 200 },
+    "frameRate": 60, "totalFrames": 40, "loop": true },
+  "layers": [
+    { "name": "glow", "type": "image", "src": "images/glow.png",
+      "keyFrames": [
+        { "frame": 0,  "operation": [ { "type": "scale", "sx": 0.8, "sy": 0.8 } ] },
+        { "frame": 20, "operation": [ { "type": "scale", "sx": 1.2, "sy": 1.2, "easing": "ease-in-out" } ] },
+        { "frame": 40, "operation": [ { "type": "scale", "sx": 0.8, "sy": 0.8 } ] }
+      ] }
+  ]
+}
+```
+
+### 26.9 已知限制 / 失败排查
+
+- `layer.type` 仅 image 完整支持；shape/text 解析但烘焙跳过。
+- 第 0 帧关键帧必须存在；frameRate 不能为 0。
+- 非循环结束会复位到帧 0 并触发 animation-ended；循环播放不触发。
+- 资源路径相对 resourceRoot，不是 JSONC 文件目录；provider 模式需按原串注册图片。
+
+
+## 27. 通用回归清单
+
+- [ ] 按第 1~26 节抽测：ContextMenu 目标右键/菜单项事件、WinFrame 内部控件、Dialog/Popup/ConfirmPopup 打开/关闭、ScrollBar 位置事件均正常。
 - [ ] 保存 `.csd` → 关闭 → 重新打开 → 预览，控件、属性、链接、事件均保留。
 - [ ] 设计画布选中、拖动、缩放、层级调整正常；弹层/WinFrame 可点选。
 - [ ] 隐藏/禁用状态下不响应交互；恢复后正常。
@@ -332,3 +2823,19 @@ leftPanel → splitter → rightPanel
 - [ ] 导出 JSON 通过 `validate_layout --strict`。
 - [ ] 导出 C/C++ 工程可编译；按钮打开弹窗/窗体、确认/取消、Splitter/ScrollBar 事件正常。
 - [ ] `designer.log` / Console 无异常；`[Events]` 日志与绑定一致。
+
+### 27.1 事件注册表补全状态
+
+- [x] **Dialog / Popup / ConfirmPopup 事件页**：事件表已补 `onConfirm` / `onCancel` / `onClose`（引擎 `confirm` / `cancel` / `close`）；事件页/预览/导出链路可用。
+- [x] **ScrollBar 事件名对齐**：事件页已改为 `onPositionChanged`（引擎 `position-changed`）；`onValueChanged` 不再用于 ScrollBar。
+- [x] **TabControl 事件页**：事件表已补 `onTabChange`（引擎 `tab-changed`）。
+- [x] **Animation 事件页（设计器侧）**：事件表已补 `onAnimationEnded`（引擎 `animation-ended`），预览通过 `SetCallback` 可触发。
+- [x] **Animation 导出注册（引擎）**：CR20261209001 已交付；`LayoutParser::parseAnimation` 已绑定 `events.onAnimationEnded`，导出布局/ handler 复验通过。
+
+> 详细记录见 `Temp/设计器事件表待补_2026-12.md`。
+
+### 27.2 Slider 圆形滑块（已交付）
+
+- 引擎 **CR20261209002** 已交付：`thumb-shape=square|circle`（默认 `square`），JSON 支持 `thumb.shape` 与扁平 `thumb-shape`，嵌套优先。
+- `circle` 取 thumb 短边保持正圆，非等比缩放不变椭圆；命中仍用 `thumbR` 包围盒；缓存三角网格，拖拽不重建。
+- 当前引擎仍无独立 `thumb-pressed`，按压沿用 hover（按评审确认）；测试按交付 DLL 验收。

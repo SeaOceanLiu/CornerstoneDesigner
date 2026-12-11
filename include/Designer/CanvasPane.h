@@ -719,6 +719,7 @@ private:
     void alignSplitterLinkedLayout(const std::string& id);  // linked 面板/分割条跨轴对齐
     bool applySplitterDragRatio(const std::string& id, float x, float y);  // 拖拽目标 → linked ratio
     bool isSplitterLinkedManual(const Control& ctl) const;  // linked-layout-mode == manual
+    bool isSplitterFlowMode(const Control& ctl) const;      // linked-layout-mode == flow
     void syncSplitterLinkedModels(const std::string& id);  // 方向 union 后回写 splitter+first/second 模型
     bool normalizeSplitterUnionGeometry(const std::string& id);  // Manual 兜底：live union + ratio apply
     bool applySplitterOrientation(const std::string& id, const std::string& orient);  // 方向行 SetBool+模型同步
@@ -749,6 +750,7 @@ private:
     float m_bandSX = 0, m_bandSY = 0;           // 起始点（画布逻辑坐标）
     Control m_bandRect;                         // 框选矩形（半透明填充+描边，视口内）
     Control m_selHandle;           // 引擎 HandleControl（选中框+8向手柄+方向光标，附加 target）
+    bool  m_selHandleBound = false; // 手柄当前是否绑定 target（Flow Splitter 不挂手柄，走引擎原生拖拽）
     bool  m_propSync = false;      // 属性面板回填中（抑制回写）
     Control m_propX, m_propY, m_propW, m_propH, m_propCaption, m_propVisible, m_propEnabled;
     Control m_captionEditor;    // 动态区文本行编辑器（caption/title——与固定区"文本"双向同步）

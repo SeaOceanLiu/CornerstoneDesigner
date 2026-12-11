@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="400" viewBox="0 0 900 400" font-family="HarmonyOS Sans SC, Microsoft YaHei, PingFang SC, sans-serif">
+  <rect x="0" y="0" width="900" height="400" rx="8" fill="#FFFFFF"/>
+  <text x="24" y="30" font-size="16" font-weight="bold" fill="#1F2937">Animation（LuotiAni）资源与播放</text>
+  <text x="24" y="52" font-size="12" fill="#6B7280">JSONC 描述 → 帧烘焙 → 播放控制</text>
+  <rect x="30" y="78" width="410" height="220" rx="6" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1.2"/>
+  <text x="44" y="100" font-size="13" font-weight="bold" fill="#1F2937">动画资源（JSONC）</text>
+  <rect x="44" y="124" width="360" height="96" rx="4" fill="#F1F5F9" stroke="#94A3B8"/>
+  <text x="56" y="146" font-size="10" fill="#334155">overview / layers / keyFrames</text>
+  <text x="56" y="168" font-size="10" fill="#64748B">frame 0 → frame 1 → ... → totalFrames</text>
+  <text x="56" y="190" font-size="10" fill="#64748B">src: images/logo.png</text>
+  <text x="44" y="248" font-size="10" fill="#64748B">overview: view / frameRate / totalFrames / loop</text>
+  <text x="44" y="264" font-size="10" fill="#64748B">layers[].src 相对资源根或 provider:ID</text>
+  <text x="44" y="280" font-size="10" fill="#64748B">keyFrames[].frame（第 0 帧必须有）</text>
+  <rect x="460" y="78" width="410" height="220" rx="6" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1.2"/>
+  <text x="474" y="100" font-size="13" font-weight="bold" fill="#1F2937">播放控制</text>
+  <rect x="474" y="124" width="70" height="48" rx="3" fill="#DCE8F7" stroke="#94A3B8"/>
+  <rect x="552" y="124" width="70" height="48" rx="3" fill="#DCE8F7" stroke="#94A3B8"/>
+  <rect x="630" y="124" width="70" height="48" rx="3" fill="#DCE8F7" stroke="#94A3B8"/>
+  <rect x="708" y="124" width="70" height="48" rx="3" fill="#DCE8F7" stroke="#94A3B8"/>
+  <text x="509" y="152" font-size="9" fill="#64748B" text-anchor="middle">0</text>
+  <text x="587" y="152" font-size="9" fill="#64748B" text-anchor="middle">1</text>
+  <text x="665" y="152" font-size="9" fill="#64748B" text-anchor="middle">2</text>
+  <text x="743" y="152" font-size="9" fill="#64748B" text-anchor="middle">3</text>
+  <text x="474" y="248" font-size="10" fill="#64748B">animation / playing / loop / frame</text>
+  <text x="474" y="264" font-size="10" fill="#64748B">prepare 后播放；未 prepare 置 playing 会记录请求</text>
+  <text x="474" y="280" font-size="10" fill="#64748B">非循环结束 → animation-ended</text>
+  <text x="24" y="382" font-size="11" fill="#64748B">Image 用图片路径；Animation 用 JSONC 描述 + 图层图片，二者都相对 resourceRoot 或 provider:资源 ID。</text>
+</svg>

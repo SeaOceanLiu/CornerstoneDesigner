@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="426" height="196" viewBox="452 272 426 196" font-family="HarmonyOS Sans SC, Microsoft YaHei, PingFang SC, sans-serif">
+
+  <rect x="0" y="0" width="900" height="500" rx="8" fill="#FFFFFF"/>
+  <text x="24" y="30" font-size="16" font-weight="bold" fill="#1F2937">数据控件结构速查</text>
+  <text x="24" y="52" font-size="12" fill="#6B7280">TabControl / ComboBox / ListView / TreeView</text>
+  <rect x="30" y="78" width="410" height="180" rx="6" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1.2"/>
+  <text x="44" y="100" font-size="13" font-weight="bold" fill="#1F2937">TabControl</text>
+  <rect x="44" y="120" width="70" height="24" rx="3" fill="#DCE8F7" stroke="#4A6FA5"/>
+  <text x="79" y="136" font-size="10" fill="#1F2937" text-anchor="middle">页 1</text>
+  <rect x="120" y="120" width="70" height="24" rx="3" fill="#E2E8F0" stroke="#94A3B8"/>
+  <text x="155" y="136" font-size="10" fill="#64748B" text-anchor="middle">页 2</text>
+  <rect x="44" y="146" width="300" height="46" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="44" y="208" font-size="10" fill="#64748B">tabs / currentIndex</text>
+  <text x="44" y="224" font-size="10" fill="#64748B">position 四方向 / reorderable</text>
+  <text x="44" y="240" font-size="10" fill="#64748B">onTabChange（tab-changed）</text>
+  <rect x="460" y="78" width="410" height="180" rx="6" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1.2"/>
+  <text x="474" y="100" font-size="13" font-weight="bold" fill="#1F2937">ComboBox</text>
+  <rect x="474" y="116" width="220" height="28" rx="4" fill="#FFFFFF" stroke="#4A6FA5"/>
+  <text x="486" y="135" font-size="11" fill="#334155">选项 A</text>
+  <rect x="474" y="146" width="220" height="46" fill="#FFFFFF" stroke="#94A3B8"/>
+  <rect x="474" y="146" width="220" height="18" fill="#DCE8F7"/>
+  <text x="474" y="208" font-size="10" fill="#64748B">items / selected-index</text>
+  <text x="474" y="224" font-size="10" fill="#64748B">selected-value / max-visible-items</text>
+  <text x="474" y="240" font-size="10" fill="#64748B">onSelectionChanged</text>
+  <rect x="30" y="280" width="410" height="180" rx="6" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1.2"/>
+  <text x="44" y="302" font-size="13" font-weight="bold" fill="#1F2937">ListView</text>
+  <rect x="44" y="318" width="300" height="74" fill="#FFFFFF" stroke="#5B7A9D"/>
+  <rect x="44" y="318" width="300" height="20" fill="#DCE8F7"/>
+  <line x1="44" y1="356" x2="344" y2="356" stroke="#E2E8F0"/>
+  <line x1="44" y1="374" x2="344" y2="374" stroke="#E2E8F0"/>
+  <text x="44" y="410" font-size="10" fill="#64748B">columns / rows / 单元格</text>
+  <text x="44" y="426" font-size="10" fill="#64748B">multi-select / selected-index</text>
+  <text x="44" y="442" font-size="10" fill="#64748B">onSelectionChanged / onItemClick / onColumnSort</text>
+  <rect x="460" y="280" width="410" height="180" rx="6" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1.2"/>
+  <text x="474" y="302" font-size="13" font-weight="bold" fill="#1F2937">TreeView</text>
+  <text x="474" y="328" font-size="11" fill="#334155">▾ 根节点</text>
+  <text x="492" y="346" font-size="11" fill="#334155">├ 子节点 A</text>
+  <text x="492" y="364" font-size="11" fill="#334155">└ 子节点 B</text>
+  <rect x="470" y="314" width="110" height="18" fill="#DCE8F7" opacity="0.5"/>
+  <text x="474" y="410" font-size="10" fill="#64748B">items（树结构）</text>
+  <text x="474" y="426" font-size="10" fill="#64748B">default-expand / selected-id</text>
+  <text x="474" y="442" font-size="10" fill="#64748B">onSelect / onExpand / onCollapse</text>
+  <text x="24" y="482" font-size="11" fill="#64748B">数据控件以 items/columns/rows 为核心；选择、展开、排序、编辑事件要分别绑定验证。</text>
+
+</svg>

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="300" viewBox="0 0 760 300" font-family="HarmonyOS Sans SC, Microsoft YaHei, PingFang SC, sans-serif">
+  <rect x="0" y="0" width="760" height="300" rx="8" fill="#FFFFFF"/>
+  <text x="24" y="30" font-size="16" font-weight="bold" fill="#1F2937">Popup 结构</text>
+  <text x="24" y="52" font-size="12" fill="#6B7280">无按钮浮层；内容由子控件组成，点击外部/Esc 关闭</text>
+
+  <rect x="168" y="76" width="380" height="160" rx="8" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1.6"/>
+  <text x="184" y="98" font-size="11" fill="#64748B">Popup</text>
+  <rect x="194" y="112" width="328" height="88" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="5 4"/>
+  <text x="358" y="162" font-size="13" fill="#334155" text-anchor="middle">任意内容子控件</text>
+
+  <path d="M120,190 L168,190" stroke="#B91C1C" stroke-width="1.4"/>
+  <path d="M160,185 L172,190 L160,195 Z" fill="#B91C1C"/>
+  <text x="112" y="182" font-size="11" fill="#B91C1C" text-anchor="end">点击外部 = close</text>
+
+  <path d="M358,262 L358,244" stroke="#B91C1C" stroke-width="1.4"/>
+  <path d="M353,250 L358,238 L363,250 Z" fill="#B91C1C"/>
+  <text x="366" y="262" font-size="11" fill="#B91C1C">Esc = close</text>
+
+  <text x="168" y="284" font-size="11" fill="#64748B">打开：visible=1；空白区吸收 MouseDown/Up/Move/Wheel，不穿透。</text>
+
+  <rect x="575" y="78" width="158" height="154" rx="6" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1"/>
+  <text x="589" y="101" font-size="12" font-weight="bold" fill="#334155">属性</text>
+  <text x="589" y="124" font-size="11" fill="#334155">centered</text>
+  <text x="589" y="144" font-size="11" fill="#334155">close-on-esc</text>
+  <text x="589" y="164" font-size="11" fill="#334155">close-on-click-outside</text>
+  <text x="589" y="192" font-size="10" fill="#64748B">事件：close</text>
+  <text x="589" y="206" font-size="10" fill="#64748B">无 confirm/cancel 按钮</text>
+</svg>

@@ -112,6 +112,20 @@
 
 <p>事件类型和参数的完整列表见 <a href="appendix-c-events.html">附录 C</a>，底层语义见 UICornerstone 文档。</p>
 
+<h2>11.7.1 弹窗、滚动、页签与动画事件</h2>
+
+<table>
+<tr><th>控件</th><th>事件页选项</th><th>引擎事件名</th><th>说明</th></tr>
+<tr><td>Dialog</td><td><code>onConfirm</code> / <code>onCancel</code> / <code>onClose</code></td><td><code>confirm</code> / <code>cancel</code> / <code>close</code></td><td>确定/取消/关闭</td></tr>
+<tr><td>Popup</td><td><code>onClose</code></td><td><code>close</code></td><td>关闭</td></tr>
+<tr><td>ConfirmPopup</td><td><code>onConfirm</code> / <code>onClose</code></td><td><code>confirm</code> / <code>close</code></td><td>只有确认按钮</td></tr>
+<tr><td>ScrollBar</td><td><code>onPositionChanged</code></td><td><code>position-changed</code></td><td>拖拽/轨道/滚轮/setValue</td></tr>
+<tr><td>TabControl</td><td><code>onTabChange</code></td><td><code>tab-changed</code></td><td>页签切换</td></tr>
+<tr><td>Animation</td><td><code>onAnimationEnded</code></td><td><code>animation-ended</code></td><td>非循环播放结束</td></tr>
+</table>
+
+<p>上述事件均可从事件页签添加绑定，导出注册链路已接入；Animation 的 <code>events.onAnimationEnded</code> 由 LayoutParser 绑定，导出 handler 可正常触发。</p>
+
 <h2 id="tooltip-callback">11.8 Tooltip 回调（生成代码）</h2>
 
 <p>事件面板可以为普通控件（Button/Label/ListView/TreeView 等）生成 Tooltip 回调。引擎在悬停提示显示前调用该函数，回调收到 <code>UITooltipContext</code>（实例、控件句柄、候选 key、默认文本），可以查询控件/业务状态并返回自定义提示文本。</p>

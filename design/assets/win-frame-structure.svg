@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="340" viewBox="0 0 760 340" font-family="HarmonyOS Sans SC, Microsoft YaHei, PingFang SC, sans-serif">
+  <rect x="0" y="0" width="760" height="340" rx="8" fill="#FFFFFF"/>
+  <text x="24" y="30" font-size="16" font-weight="bold" fill="#1F2937">WinFrame 结构与内部件</text>
+  <text x="24" y="52" font-size="12" fill="#6B7280">标题栏移动、八方向缩放、内容区挂 client-panel</text>
+
+  <rect x="44" y="54" width="512" height="252" rx="8" fill="none" stroke="#94A3B8" stroke-width="1.2" stroke-dasharray="6 4"/>
+  <text x="52" y="70" font-size="10" fill="#94A3B8">edge-margin</text>
+
+  <rect x="50" y="64" width="500" height="236" rx="6" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1.5"/>
+  <rect x="50" y="64" width="500" height="32" rx="6" fill="#DCE8F7" stroke="#5B7A9D" stroke-width="1"/>
+  <text x="66" y="85" font-size="13" font-weight="bold" fill="#1F2937">测试窗口</text>
+
+  <rect x="512" y="70" width="24" height="20" rx="3" fill="#E8EEF7" stroke="#7C8FA8"/>
+  <path d="M518,75 L530,85 M530,75 L518,85" stroke="#475569" stroke-width="1.4"/>
+
+  <rect x="62" y="108" width="476" height="180" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="5 4"/>
+  <text x="74" y="126" font-size="11" fill="#64748B">client-panel（内容区）</text>
+
+  <rect x="84" y="142" width="210" height="42" rx="4" fill="#E8F0FA" stroke="#7C9AC0"/>
+  <text x="189" y="168" font-size="12" fill="#1F2937" text-anchor="middle">win_label（业务子控件）</text>
+
+  <line x1="300" y1="163" x2="350" y2="163" stroke="#94A3B8" stroke-width="1.2"/>
+  <text x="356" y="160" font-size="10" fill="#64748B">子控件必须挂 client-panel</text>
+
+
+  <rect x="570" y="78" width="160" height="164" rx="6" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1"/>
+  <text x="584" y="101" font-size="12" font-weight="bold" fill="#334155">交互</text>
+  <text x="584" y="124" font-size="11" fill="#334155">拖标题栏移动</text>
+  <text x="584" y="144" font-size="11" fill="#334155">八方向缩放</text>
+  <text x="584" y="164" font-size="11" fill="#334155">点击置顶</text>
+  <text x="584" y="184" font-size="11" fill="#334155">关闭按钮 → onClose</text>
+  <text x="584" y="212" font-size="10" fill="#64748B">固定内部件用 GetPtr：</text>
+  <text x="584" y="226" font-size="10" fill="#64748B">title-bar / close-button /</text>
+  <text x="584" y="240" font-size="10" fill="#64748B">client-panel</text>
+
+  <text x="44" y="324" font-size="11" fill="#64748B">子控件坐标相对 client-panel；不要直接挂到 WinFrame 本体。</text>
+</svg>

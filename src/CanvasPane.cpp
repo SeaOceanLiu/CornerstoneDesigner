@@ -1534,12 +1534,29 @@ void CanvasPane::setSelection(std::vector<std::string> ids) {
 
     PlacedControl* pc = m_selectedId.empty() ? nullptr : placedById(m_selectedId);
     // Tab 页 Panel：几何由 TabControl 管理——不建手柄（锁死在 Tab 内，禁拖动/缩放）。
-    // Splitter 保留 HandleControl，但 filter 会把手柄移动同步为 linked ratio，
-    // 避免普通 setRect 按旧 ratio 弹回（见 filterRect）。
-    if (pc && pc->ctl.IsValid() && !isSelectedTabPage())
+    // Splitter：Manual linked 保留 HandleControl 并把手柄移动换算为 ratio；Flow 必须
+    // 让引擎 Splitter 自己收鼠标事件（updateEngineDrag 重排流布局），不能挂手柄。
+    const bool flowSplitter = pc && pc->model &&
+        pc->model->props.type == "splitter" && pc->ctl.IsValid() &&
+        isSplitterFlowMode(pc->ctl);
+    if (pc && pc->ctl.IsValid() && !isSelectedTabPage() && !flowSplitter)
         ensureSelHandle(pc->ctl);
     else
         detachSelHandle();
+    if (flowSplitter) {
+        bool hasFlex = false;
+        for (const auto& it : m_items) {
+            if (!it.model || it.parentId != pc->parentId) continue;
+            const auto fit = it.model->props.extended.find("flow-weight");
+            if (fit != it.model->props.extended.end() && fit->is_number() &&
+                fit->get<float>() > 0.0f) {
+                hasFlex = true;
+                break;
+            }
+        }
+        if (!hasFlex)
+            setStatusHint(u8"Flow Splitter：请给一侧邻居设置 flow-weight > 0");
+    }
     updateSelOutlines();
     if (m_alignCombo.IsValid())
         m_alignCombo.SetBool(PropertyNames::kEnabled, m_selIds.size() >= 2);
@@ -1613,7 +1630,9 @@ void CanvasPane::updateSelOutlines() {
             if (o.IsValid()) o.SetBool(PropertyNames::kVisible, 0);
         return;
     }
-    const size_t need = m_selIds.size() > 1 ? m_selIds.size() - 1 : 0;
+    const bool primaryOutline = !m_selectedId.empty() && !m_selHandleBound;
+    const size_t need = (m_selIds.size() > 1 ? m_selIds.size() - 1 : 0) +
+                        (primaryOutline ? 1 : 0);
     while (m_selOutlines.size() < need) {
         Control p = m_viewport->CreatePanel(0, 0, 1, 1);
         if (!p.IsValid()) break;
@@ -1636,6 +1655,17 @@ void CanvasPane::updateSelOutlines() {
         Control& o = m_selOutlines[k++];
         o.SetRect(gx, gy, r.w, r.h);
         o.SetBool(PropertyNames::kVisible, 1);
+    }
+    if (primaryOutline) {   // 无 HandleControl 的主选（如 Flow Splitter）：补一圈描边
+        PlacedControl* pc = placedById(m_selectedId);
+        if (pc && pc->ctl.IsValid()) {
+            float gx = 0, gy = 0;
+            globalOriginOf(*pc, gx, gy);
+            const SRect& r = pc->model->props.rect;
+            Control& o = m_selOutlines[k++];
+            o.SetRect(gx, gy, r.w, r.h);
+            o.SetBool(PropertyNames::kVisible, 1);
+        }
     }
     for (size_t i = k; i < m_selOutlines.size(); ++i)
         m_selOutlines[i].SetBool(PropertyNames::kVisible, 0);
@@ -5842,6 +5872,13 @@ void CanvasPane::rebuildDynamicRows() {
             return kv.first == "confirm-button" || kv.first == "cancel-button";
         }), kvs.end());
     }
+    // Dialog 的 button-order 使用专项枚举行（中文标签/固定顺序），
+    // 不再重复生成通用 enum 行。
+    if (m_schemaType == "dialog" && m_selIds.size() == 1) {
+        kvs.erase(std::remove_if(kvs.begin(), kvs.end(), [](const auto& kv) {
+            return kv.first == PropertyNames::kButtonOrder;
+        }), kvs.end());
+    }
     // P2 多选：仅保留全部选中类型的共有键（同类型=全集；交集空则只有组标题/类型行）
     if (m_selIds.size() > 1) {
         std::set<std::string> common = schemaKeySet(defs, m->props.type);
@@ -6021,6 +6058,51 @@ void CanvasPane::rebuildDynamicRows() {
             y += kPropCheckH + rowGap;
             ++rows;
             genKeys += " confirm-button.visible";
+        }
+        if (m_schemaType == "dialog") {
+            makeLabel(u8"按钮顺序");
+            Control cb = takePoolRow("dlgbtn:button-order", [&] {
+                Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
+                m_ui->ComboBoxAddItem(c, u8"取消左 / 确认右（默认）",
+                                      PropertyNames::kButtonOrderCancelConfirm);
+                m_ui->ComboBoxAddItem(c, u8"确认左 / 取消右（Windows/KDE）",
+                                      PropertyNames::kButtonOrderConfirmCancel);
+                return c;
+            });
+            cb.SetRect(kPropInsetX, y, rowW, ctlH);
+            const std::vector<std::string> values = {
+                PropertyNames::kButtonOrderCancelConfirm,
+                PropertyNames::kButtonOrderConfirmCancel };
+            std::string cur;
+            if (m->props.extended.contains(PropertyNames::kButtonOrder) &&
+                m->props.extended[PropertyNames::kButtonOrder].is_string())
+                cur = m->props.extended[PropertyNames::kButtonOrder].get<std::string>();
+            if (cur.empty() && m_schemaTarget.IsValid())
+                cur = m_schemaTarget.GetEnum(PropertyNames::kButtonOrder);
+            if (cur.empty()) cur = PropertyNames::kButtonOrderCancelConfirm;
+            int curIdx = 0;
+            for (int i = 0; i < (int)values.size(); ++i)
+                if (ieqNoCase(cur, values[(size_t)i])) { curIdx = i; break; }
+            cb.SetInt(PropertyNames::kSelectedIndex, curIdx);
+            cb.SetCallback(PropertyNames::kEventSelectionChanged,
+                           [this, cb, values](const Event&) {
+                if (m_propSync) return;
+                const int idx = cb.GetInt(PropertyNames::kSelectedIndex);
+                if (idx < 0 || idx >= (int)values.size()) return;
+                ControlModel* mm = findModel(m_selectedId);
+                if (!mm) return;
+                mm->props.extended[PropertyNames::kButtonOrder] = values[(size_t)idx];
+                if (PlacedControl* pc = placedById(m_selectedId);
+                    pc && pc->ctl.IsValid())
+                    pc->ctl.SetEnum(PropertyNames::kButtonOrder,
+                                    values[(size_t)idx].c_str());
+                commitUndo("t:button-order");
+            });
+            m_dynamicRows.push_back(cb);
+            m_dynamicRowY.push_back(y);
+            y += ctlH + rowGap;
+            ++rows;
+            genKeys += " button-order";
         }
     }
     if (m_schemaType == "splitter" && m_selIds.size() == 1) {
@@ -8705,12 +8787,14 @@ void CanvasPane::ensureSelHandle(Control target) {
     } else {
         m_viewport->SetHandleTarget(m_selHandle, target);
     }
+    m_selHandleBound = true;
 }
 
 // 取消选中/删除目标：detach（移出容器+恢复光标），实例保留复用。
 void CanvasPane::detachSelHandle() {
     if (m_selHandle.IsValid())
         m_viewport->SetHandleTarget(m_selHandle, Control());
+    m_selHandleBound = false;
 }
 
 // 拖拽几何过滤（HandleControl setRect 前回调，target 局部逻辑坐标）：
@@ -8801,6 +8885,17 @@ void CanvasPane::tickInput() {
         m_pendingPropRefresh = false;
         if (!m_selectedId.empty()) fillPropertyPanel();
         updateSelOutlines();
+    }
+    // Flow/Manual 模式可能由父容器 layout 或 SetEnum 动态变化：同步 Splitter 选中手柄。
+    // Flow 必须无手柄（引擎原生拖拽）；Manual 需要手柄做 ratio 换算。
+    if (!m_selectedId.empty()) {
+        if (PlacedControl* sp = placedById(m_selectedId);
+            sp && sp->model && sp->model->props.type == "splitter" && sp->ctl.IsValid()) {
+            const bool flow = isSplitterFlowMode(sp->ctl);
+            if (flow && m_selHandleBound) detachSelHandle();
+            else if (!flow && !m_selHandleBound && !isSelectedTabPage())
+                ensureSelHandle(sp->ctl);
+        }
     }
     // C2：菜单/按钮回调内不重建画布（引擎事件分发期间销毁控件会吞事件 ✗）——延迟到 tick
     if (!m_pendingEnterComponent.empty()) {
@@ -9320,7 +9415,7 @@ void CanvasPane::tickInput() {
         }
         // 手柄精确让区：HandleHitTest 命中 → HandleControl 接管拖拽；未命中
         // （本体/空白）走设计器逻辑——本体边缘（非手柄处）恢复移动能力。
-        if (m_selectedId.empty() == false && m_selHandle.IsValid()) {
+        if (m_selectedId.empty() == false && m_selHandleBound) {
             int ht = 0;
             // 坐标域：m_handleAreas 基于 target getDrawRect（父链递归到视口根，
             // 视口根 rect=窗口全局位置）→ 全局域，传 SDL 窗口坐标原样
@@ -9440,6 +9535,17 @@ void CanvasPane::tickInput() {
                 }
             } else {
                 selectItem(hit);
+            }
+            // Flow Splitter 不启动设计器拖动：鼠标事件已由引擎 Splitter 接管，
+            // 由 updateEngineDrag 调整前后段 flow 宽度；这里再走 m_dragId 会直接把
+            // Splitter setRect，绕过流布局导致拖动无效。
+            if (PlacedControl* hp = placedById(hit);
+                hp && hp->model && hp->model->props.type == "splitter" &&
+                hp->ctl.IsValid() && isSplitterFlowMode(hp->ctl)) {
+                m_dragId.clear();
+                m_dragCtl = Control();
+                m_mouseWasDown = down;
+                return;
             }
             if (ControlModel* m = findModel(hit)) {
                 // 全局域拖动偏移（子控件经 helper 全局化；拖动中父不动——记父 id 转局部）
@@ -10025,6 +10131,19 @@ static std::string treeNodeCaptionOf(const ControlModel& m) {
     return m.props.extended.value("caption", "");
 }
 
+// layout 在设计器模型里是字符串 enum；引擎 JSON 里是 { "type": "..." }。
+// 打开旧工程/撤销回放可能留下对象形态，统一按两种形态读取，避免类型异常。
+static std::string layoutModeOf(const nlohmann::json& ex) {
+    const auto it = ex.find(PropertyNames::kLayout);
+    if (it == ex.end()) return {};
+    if (it->is_string()) return it->get<std::string>();
+    if (it->is_object()) {
+        const auto t = it->find("type");
+        if (t != it->end() && t->is_string()) return t->get<std::string>();
+    }
+    return {};
+}
+
 static nlohmann::json modelPropsJson(const ControlModel& m, const nlohmann::json& defs) {
     nlohmann::json j;
     j["type"] = m.props.type;
@@ -10125,8 +10244,9 @@ static nlohmann::json modelPropsJson(const ControlModel& m, const nlohmann::json
             j["shadow"] = std::move(sh);
         }
     }
-    if (ex.contains("layout") && ex["layout"].is_string() && isSupported("layout"))
-        j["layout"] = { { "type", ex["layout"].get<std::string>() } };
+    const std::string layoutMode = layoutModeOf(ex);
+    if (!layoutMode.empty() && isSupported("layout"))
+        j["layout"] = { { "type", layoutMode } };
     if (ex.contains("anchor") && ex["anchor"].is_string() && isSupported("anchor"))
         j["anchor"] = ex["anchor"];
     if ((ex.contains("anchor-offset-x") || ex.contains("anchor-offset-y")) &&
@@ -10213,8 +10333,8 @@ nlohmann::json CanvasPane::serializeLayoutJson(bool stripThemeDefaults) const {
                 childModels.push_back(it.model.get());
         // 显式链接 Splitter 的解析依赖“两侧面板先出现”：普通容器里把带
         // first-linked/second-linked 的 Splitter 稳定后移；flow 容器保持原顺序。
-        const bool flowParent = m.props.extended.value("layout", std::string()) == "h-flow" ||
-                                m.props.extended.value("layout", std::string()) == "v-flow";
+        const bool flowParent = layoutModeOf(m.props.extended) == "h-flow" ||
+                                layoutModeOf(m.props.extended) == "v-flow";
         if (!flowParent) {
             std::stable_partition(childModels.begin(), childModels.end(),
                                   [](const ControlModel* cm) {
@@ -10253,6 +10373,37 @@ nlohmann::json CanvasPane::serializeLayoutJson(bool stripThemeDefaults) const {
     return j;
 }
 
+// 运行时布局：根级 Dialog/Popup/ConfirmPopup 放入顶层 dialogs 数组。
+// 引擎 LoadLayout 会把 dialogs 加入 popupPool 保活；若仍留在 controls，
+// close() 摘树后可能因无其他持有者而销毁（导出工程挂死/无法重开）。
+static bool isPopupLayoutType(const std::string& type) {
+    return type == "dialog" || type == "popup" || type == "confirm-popup";
+}
+
+static nlohmann::json runtimeLayoutJson(const nlohmann::json& layout) {
+    if (!layout.is_object() || !layout.contains("controls") ||
+        !layout["controls"].is_array())
+        return layout;
+    nlohmann::json controls = nlohmann::json::array();
+    nlohmann::json dialogs = nlohmann::json::array();
+    for (const auto& c : layout["controls"]) {
+        if (c.is_object() && isPopupLayoutType(c.value("type", std::string())))
+            dialogs.push_back(c);
+        else
+            controls.push_back(c);
+    }
+    // 仅弹窗、没有普通根控件时保持原样：引擎 parseLayout 仍要求 controls 有根；
+    // 该边界由 CR20261211001 的引擎保活修复彻底处理。
+    if (dialogs.empty() || controls.empty()) return layout;
+    nlohmann::json out = layout;
+    if (out.contains("dialogs") && out["dialogs"].is_array()) {
+        for (const auto& d : out["dialogs"]) dialogs.push_back(d);
+    }
+    out["controls"] = std::move(controls);
+    out["dialogs"] = std::move(dialogs);
+    return out;
+}
+
 // ─────────────────────────── 事件面板（F4） ───────────────────────────
 // 事件类型注册表（04 §3.2）：JSON 导出名 / Binding 事件名 / 适用控件类型（逗号集）
 struct EventSpec { const char* json; const char* bind; const char* types; };
@@ -10265,7 +10416,7 @@ static const EventSpec kEventSpecs[] = {
     { "onExpand",           "expand",            "tree-view" },
     { "onCollapse",         "collapse",          "tree-view" },
     { "onCheckChanged",     "check-changed",     "check-box" },
-    { "onValueChanged",     "value-changed",     "slider,scroll-bar,numeric-up-down,progress-bar" },
+    { "onValueChanged",     "value-changed",     "slider,numeric-up-down,progress-bar" },
     { "onColorChanged",     "color-changed",     "color-picker" },
     { "onCellEditBegin",    "cell-edit-begin",   "list-view" },
     { "onCellEdited",       "cell-edited",      "list-view" },
@@ -10273,9 +10424,13 @@ static const EventSpec kEventSpecs[] = {
     { "onNodeEditBegin",    "node-edit-begin",   "tree-view" },
     { "onNodeEdited",       "node-edited",       "tree-view" },
     { "onNodeEditCancel",   "node-edit-cancel",   "tree-view" },
-    { "onPositionChanged",  "position-changed",  "win-frame" },
+    { "onPositionChanged",  "position-changed",  "scroll-bar" },   // 引擎 ScrollBar 实际事件
     { "onSplitterMoved",    "moved",             "splitter" },   // CR20261206001：事件面板可绑定
-    { "onClose",            "close",             "win-frame" },
+    { "onConfirm",          "confirm",           "dialog,confirm-popup" },
+    { "onCancel",           "cancel",            "dialog" },
+    { "onClose",            "close",             "win-frame,dialog,popup,confirm-popup" },
+    { "onTabChange",        "tab-changed",       "tab-control" },
+    { "onAnimationEnded",   "animation-ended",   "animation" },
 };
 
 static const EventSpec* findEventSpecByJson(const std::string& json) {
@@ -10304,7 +10459,7 @@ void CanvasPane::alignSplitterLinkedLayout(const std::string& id) {
     if (!sp->parentId.empty()) {
         PlacedControl* pp = placedById(sp->parentId);
         if (pp && pp->model) {
-            const std::string lay = pp->model->props.extended.value("layout", std::string());
+            const std::string lay = layoutModeOf(pp->model->props.extended);
             if (lay == "h-flow" || lay == "v-flow") return;
         }
     }
@@ -10353,6 +10508,12 @@ bool CanvasPane::isSplitterLinkedManual(const Control& ctl) const {
             PropertyNames::kLinkedLayoutManual;
 }
 
+bool CanvasPane::isSplitterFlowMode(const Control& ctl) const {
+    return ctl.IsValid() &&
+        ctl.GetEnum(PropertyNames::kLinkedLayoutMode) ==
+            PropertyNames::kLinkedLayoutFlow;
+}
+
 // CR20261203008 v7：方向 union 后只回写 splitter/first/second 三个模型。
 // 不用全量 syncModelsFromEngine()：applyModelToEngine 可能在批量应用/加载中，
 // 全量回写会把尚未应用到 live 的其它模型 rect 覆盖。
@@ -10397,7 +10558,7 @@ bool CanvasPane::normalizeSplitterUnionGeometry(const std::string& id) {
     if (!sp->parentId.empty()) {
         PlacedControl* pp = placedById(sp->parentId);
         if (pp && pp->model) {
-            const std::string lay = pp->model->props.extended.value("layout", std::string());
+            const std::string lay = layoutModeOf(pp->model->props.extended);
             if (lay == "h-flow" || lay == "v-flow") return false;
         }
     }
@@ -10484,7 +10645,7 @@ bool CanvasPane::applySplitterDragRatio(const std::string& id, float x, float y)
     if (!sp->parentId.empty()) {
         PlacedControl* pp = placedById(sp->parentId);
         if (pp && pp->model) {
-            const std::string lay = pp->model->props.extended.value("layout", std::string());
+            const std::string lay = layoutModeOf(pp->model->props.extended);
             if (lay == "h-flow" || lay == "v-flow") return false;
         }
     }
@@ -10714,9 +10875,10 @@ void CanvasPane::applyModelToEngine(PlacedControl& pc) {
     }
     if (m.props.type == "tab-control" && ex.contains("tabs"))
         syncTabs(m, nlohmann::json::array());    // 新建控件无旧页（页 Panel 由 walk 预建时幂等挂接）
-    // 容器布局（锚定生效前提——先于锚定）
-    if (ex.contains("layout") && ex["layout"].is_string())
-        ctl.SetEnum(PropertyNames::kLayout, ex["layout"].get<std::string>());
+    // 容器布局（锚定生效前提——先于锚定；兼容引擎对象形态）
+    const std::string layoutMode = layoutModeOf(ex);
+    if (!layoutMode.empty())
+        ctl.SetEnum(PropertyNames::kLayout, layoutMode);
     // 容器裁剪开关（Panel 专属；旧布局缺省 false，不改变行为）
     if (ex.contains(PropertyNames::kClipChildren) && ex[PropertyNames::kClipChildren].is_boolean())
         ctl.SetBool(PropertyNames::kClipChildren, ex[PropertyNames::kClipChildren].get<bool>());
@@ -10738,13 +10900,25 @@ void CanvasPane::applyModelToEngine(PlacedControl& pc) {
             par.SetFloat(PropertyNames::kChildAnchorOffsetY, ex.value("anchor-offset-y", 0.0f));
         }
     }
+    // flow-weight 是父容器的 child-target 属性，不是子控件自身属性：
+    // Panel::setFloatProperty("flow-weight") 作用于 m_childTargetId，直接对 child
+    // SetFloat 会写错对象。打开/撤销回放必须经父容器应用。
+    {
+        const auto fw = ex.find(PropertyNames::kChildFlowWeight);
+        if (fw != ex.end() && fw->is_number()) {
+            if (PlacedControl* pp = placedById(pc.parentId); pp && pp->ctl.IsValid()) {
+                pp->ctl.SetString(PropertyNames::kChildTargetId, m.props.id);
+                pp->ctl.SetFloat(PropertyNames::kChildFlowWeight, fw->get<float>());
+            }
+        }
+    }
     // 其余 extended 键：schema 类型分派（enum→SetEnum / boolean / integer / number /
     // x-color→SetColor / string→writeStringPropTo；未知键按 JSON 类型兜底）
     const auto& defs = m_schema ? (*m_schema)["$defs"] : nlohmann::json::object();
     for (auto& [k, v] : ex.items()) {
         static const char* kHandled[] = {
             "visible", "enabled", "colors", "caption", "font", "font-size", "color",
-            "shadow", "shadow-offset-x", "shadow-offset-y",
+            "shadow", "shadow-offset-x", "shadow-offset-y", "flow-weight",
             "layout", "anchor", "anchor-offset-x", "anchor-offset-y" };
         bool handled = false;
         for (const char* h : kHandled)
@@ -11052,8 +11226,11 @@ void CanvasPane::clearCanvas() {
 // 避免引擎解析器覆盖面差异）→ 模型属性应用 → 树/状态同步。useViewportSize=true 时
 // 读取顶层 viewport 设置设计画布尺寸（导入外部布局）。
 bool CanvasPane::buildFromLayoutJson(const nlohmann::json& layout, bool useViewportSize) {
-    if (!m_viewport || !layout.is_object() || !layout.contains("controls") ||
-        !layout["controls"].is_array())
+    const bool hasControls = layout.is_object() && layout.contains("controls") &&
+                             layout["controls"].is_array();
+    const bool hasDialogs = layout.is_object() && layout.contains("dialogs") &&
+                            layout["dialogs"].is_array();
+    if (!m_viewport || !layout.is_object() || (!hasControls && !hasDialogs))
         return false;
     UndoSuspendGuard undoSuspend(m_undoSuspended);   // 加载/重建期间不记录撤销
     clearCanvas();
@@ -11194,9 +11371,18 @@ bool CanvasPane::buildFromLayoutJson(const nlohmann::json& layout, bool useViewp
         ++count;
         for (auto& k : kids) walk(std::move(k), id);
     };
-    for (const auto& cj : layout["controls"]) {
-        auto model = ControlModel::fromJson(cj);
-        if (model) walk(std::move(model), "");
+    if (hasControls) {
+        for (const auto& cj : layout["controls"]) {
+            auto model = ControlModel::fromJson(cj);
+            if (model) walk(std::move(model), "");
+        }
+    }
+    // 运行时布局把根级弹窗放在顶层 dialogs；导入/打开时同样回读为根控件。
+    if (hasDialogs) {
+        for (const auto& dj : layout["dialogs"]) {
+            auto model = ControlModel::fromJson(dj);
+            if (model) walk(std::move(model), "");
+        }
     }
     ensureBenchId();   // P0-112：缺省/冲突时补唯一 bench id ✗
     expandAllComponentGhosts();   // C4：实例画布内可视化（模板展开 ✗）
@@ -12007,7 +12193,7 @@ bool CanvasPane::validateEventBindings(std::string& badName) const {
 // 导出引擎兼容布局 JSON（F7.1：LayoutParser 可解析；N4 验收面）
 bool CanvasPane::ExportLayout(const std::string& path) {
     if (IsEditingComponent()) { setStatusHint(u8"组件编辑中：请先返回画布"); return false; }
-    const nlohmann::json j = serializeLayoutJson(true);
+    const nlohmann::json j = runtimeLayoutJson(serializeLayoutJson(true));
     std::ofstream f(utf8Path(path), std::ios::binary);   // 宽字符路径
     if (!f) {
         setStatusHint(u8"导出失败：无法写入文件");
@@ -12204,7 +12390,7 @@ bool CanvasPane::exportProject(const std::string& dir, bool cpp) {
         return (bool)f;
     };
     // 源码类文件带 BOM；JSON/CMake/README 不带（解析器/工具链按无 BOM UTF-8 读取）
-    const bool ok = writeFile("layout.json", serializeLayoutJson(true).dump(2)) &&
+    const bool ok = writeFile("layout.json", runtimeLayoutJson(serializeLayoutJson(true)).dump(2)) &&
                     writeFile("events.h", kBom + buildEventsHeaderText(cpp)) &&
                     writeFile(cpp ? "events.cpp" : "events.c", kBom + buildEventsSourceText(cpp)) &&
                     writeFile("event_list.json", buildEventListText()) &&
@@ -13759,6 +13945,26 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
         const std::string sug = suggestHandlerName(bId, "onClick");
         check(sug.rfind("on", 0) == 0 && sug.find("Click") != std::string::npos,
               "events: suggest name");
+        // 事件表补全：弹窗族/滚动条/页签/动画
+        auto specHasType = [](const char* json, const char* type) {
+            const EventSpec* sp = findEventSpecByJson(json);
+            if (!sp) return false;
+            const std::string types = std::string(",") + sp->types + ",";
+            return types.find(std::string(",") + type + ",") != std::string::npos;
+        };
+        check(specHasType("onConfirm", "dialog") &&
+                  specHasType("onConfirm", "confirm-popup"),
+              "events: dialog/confirm-popup onConfirm");
+        check(specHasType("onCancel", "dialog"), "events: dialog onCancel");
+        check(specHasType("onClose", "dialog") && specHasType("onClose", "popup") &&
+                  specHasType("onClose", "confirm-popup") &&
+                  specHasType("onClose", "win-frame"),
+              "events: close covers popup family + win-frame");
+        check(specHasType("onPositionChanged", "scroll-bar") &&
+                  !specHasType("onValueChanged", "scroll-bar"),
+              "events: scrollbar position-changed only");
+        check(specHasType("onTabChange", "tab-control"), "events: tab-control onTabChange");
+        check(specHasType("onAnimationEnded", "animation"), "events: animation ended");
     }
     // 画布（Bench）属性往返：背景（alpha=00 透明——游戏叠加场景）/缩放模式/id/标题
     m_benchBg = UIColor{0x11, 0x22, 0x33, 0x00};
@@ -16765,6 +16971,99 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
               "splitter: cleared links stay cleared after reopen");
     }
 
+    // 布局对象形态往返：引擎 JSON 的 layout={"type":"h-flow"} 加载后必须归一为
+    // 设计器模型字符串；再次序列化不得抛 nlohmann 类型异常（designer.log 回归）。
+    {
+        NewProject();
+        placeControl("tPanel", 120.0f, 120.0f, false);
+        const std::string lid = m_items.back().model->props.id;
+        ControlModel* lm = findModel(lid);
+        PlacedControl* lp = placedById(lid);
+        if (lm) lm->props.extended[PropertyNames::kLayout] = "h-flow";
+        if (lp) applyModelToEngine(*lp);
+        const nlohmann::json saved = serializeLayoutJson();
+        auto panelLayoutOf = [&](const nlohmann::json& lay) -> std::string {
+            if (lay.contains("controls") && lay["controls"].is_array())
+                for (const auto& c : lay["controls"])
+                    if (c.is_object() && c.value("id", "") == lid) {
+                        const auto it = c.find("layout");
+                        if (it == c.end()) return {};
+                        if (it->is_string()) return it->get<std::string>();
+                        if (it->is_object()) return it->value("type", "");
+                        return {};
+                    }
+            return {};
+        };
+        check(panelLayoutOf(saved) == "h-flow",
+              "layout: serialized as engine object");
+        NewProject();
+        check(buildFromLayoutJson(saved, false), "layout: object roundtrip load");
+        ControlModel* rm = findModel(lid);
+        check(rm && rm->props.extended.contains(PropertyNames::kLayout) &&
+              rm->props.extended[PropertyNames::kLayout].is_string() &&
+              rm->props.extended[PropertyNames::kLayout].get<std::string>() == "h-flow",
+              "layout: object normalized to string on load");
+        const nlohmann::json saved2 = serializeLayoutJson();
+        check(panelLayoutOf(saved2) == "h-flow",
+              "layout: reserialize after load keeps h-flow");
+
+        // 同类形态差异：anchorOffset 对象 → anchor-offset-x/y 数值（撤销/重开不丢）
+        const nlohmann::json anchorJson = {
+            { "type", "panel" }, { "id", "anchor_rt" },
+            { "rect", { { "x", 0 }, { "y", 0 }, { "w", 10 }, { "h", 10 } } },
+            { "anchor", "top-left" },
+            { "anchorOffset", { { "left", 12.0f }, { "top", 7.0f } } }
+        };
+        auto anchorModel = ControlModel::fromJson(anchorJson);
+        check(anchorModel &&
+              std::fabs(anchorModel->props.extended.value("anchor-offset-x", -1.0f) - 12.0f) < 0.01f &&
+              std::fabs(anchorModel->props.extended.value("anchor-offset-y", -1.0f) - 7.0f) < 0.01f,
+              "layout: anchorOffset normalized to x/y");
+    }
+
+    // Flow Splitter：设计器不挂 HandleControl，鼠标交给引擎 updateEngineDrag
+    // （h-flow 邻居模式；否则 HandleControl 直接 setRect 会绕过流布局）。
+    {
+        nlohmann::json flow = {
+            { "controls", {
+                { { "type", "panel" }, { "id", "flow_p" },
+                  { "rect", { { "x", 840 }, { "y", 80 }, { "w", 400 }, { "h", 160 } } },
+                  { "layout", { { "type", "h-flow" } } },
+                  { "children", {
+                      { { "type", "panel" }, { "id", "flow_a" },
+                        { "rect", { { "x", 0 }, { "y", 0 }, { "w", 200 }, { "h", 160 } } } },
+                      { { "type", "splitter" }, { "id", "flow_sp" },
+                        { "rect", { { "x", 200 }, { "y", 0 }, { "w", 4 }, { "h", 160 } } },
+                        { "orientation", "vertical" } },
+                      { { "type", "panel" }, { "id", "flow_b" },
+                        { "rect", { { "x", 204 }, { "y", 0 }, { "w", 200 }, { "h", 160 } } },
+                        { "flow-weight", 1 } }
+                  } }
+                }
+            } }
+        };
+        NewProject();
+        check(buildFromLayoutJson(flow, false), "splitter: flow fixture load");
+        PlacedControl* fsp = placedById("flow_sp");
+        check(fsp && fsp->ctl.IsValid() &&
+              fsp->ctl.GetEnum(PropertyNames::kLinkedLayoutMode) ==
+                  PropertyNames::kLinkedLayoutFlow,
+              "splitter: flow mode detected");
+        UIRect fa{}, fb{}, fs{};
+        if (PlacedControl* pa = placedById("flow_a"); pa && pa->ctl.IsValid())
+            fa = pa->ctl.GetRect();
+        if (PlacedControl* pb = placedById("flow_b"); pb && pb->ctl.IsValid())
+            fb = pb->ctl.GetRect();
+        if (fsp) fs = fsp->ctl.GetRect();
+        check(std::fabs(fa.w - 200.0f) < 0.5f &&
+              std::fabs(fs.x - 200.0f) < 0.5f &&
+              std::fabs(fb.w - 196.0f) < 0.5f &&
+              std::fabs(fb.x - 204.0f) < 0.5f,
+              "splitter: flow layout flex neighbor");
+        selectItem("flow_sp");
+        check(!m_selHandleBound, "splitter: flow mode skips designer handle");
+    }
+
     // CR20261205001：设计器 host 路径按引擎 groupEdge，第二面板右侧留白保持 1000
     {
         NewProject();
@@ -16854,6 +17153,94 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             if (std::strcmp(v, "stretch-y") == 0) hasY = true;
         }
         check(hasX && hasY, "designer: anchor list has stretch-x/stretch-y");
+    }
+
+    // CR20261210001：Dialog button-order 属性行/模型/导出/保存重开
+    {
+        NewProject();
+        SetCanvasSize(800.0f, 600.0f);
+        placeControl("tBtn", 40.0f, 40.0f, false);   // 保留一个普通根控件
+        placeControl("tDialog", 100.0f, 100.0f, false);
+        check(!m_items.empty() && m_items.back().model->props.type == "dialog",
+              "dialog button-order: placed");
+        const std::string did = m_items.empty()
+                                    ? std::string()
+                                    : m_items.back().model->props.id;
+        ControlModel* dm = findModel(did);
+        PlacedControl* dp = placedById(did);
+        check(dm && dp && dp->ctl.IsValid(), "dialog button-order: control exists");
+        if (dm && dp && dp->ctl.IsValid()) {
+            dm->props.extended[PropertyNames::kButtonOrder] =
+                PropertyNames::kButtonOrderConfirmCancel;
+            dp->ctl.SetEnum(PropertyNames::kButtonOrder,
+                            PropertyNames::kButtonOrderConfirmCancel);
+            check(dp->ctl.GetEnum(PropertyNames::kButtonOrder) ==
+                      PropertyNames::kButtonOrderConfirmCancel,
+                  "dialog button-order: engine confirm-cancel");
+
+            selectItem(did);
+            m_rowsBuiltSig.clear();
+            rebuildDynamicRows();
+            const auto rowIt = m_rowPool.find("dlgbtn:button-order");
+
+            check(rowIt != m_rowPool.end(),
+                  "dialog button-order: property row");
+            check(rowIt != m_rowPool.end() &&
+                      rowIt->second.GetInt(PropertyNames::kSelectedIndex) == 1,
+                  "dialog button-order: row shows confirm-cancel");
+            check(m_rowPool.count("enum:button-order") == 0,
+                  "dialog button-order: no duplicate generic row");
+
+            const nlohmann::json lay = serializeLayoutJson();
+            const nlohmann::json* dlgNode = nullptr;
+            std::function<const nlohmann::json*(const nlohmann::json&)> findNode =
+                [&](const nlohmann::json& arr) -> const nlohmann::json* {
+                    if (!arr.is_array()) return nullptr;
+                    for (const auto& n : arr) {
+                        if (n.value("id", "") == did) return &n;
+                        if (n.contains("children")) {
+                            if (const auto* hit = findNode(n["children"])) return hit;
+                        }
+                    }
+                    return nullptr;
+                };
+            if (lay.contains("controls")) dlgNode = findNode(lay["controls"]);
+            check(dlgNode && dlgNode->value("button-order", std::string()) ==
+                                 PropertyNames::kButtonOrderConfirmCancel,
+                  "dialog button-order: exported");
+
+            const std::string path = dir + "/selftest_dialog_button_order.csd";
+            check(SaveProject(path), "dialog button-order: save");
+            check(OpenProject(path), "dialog button-order: reopen");
+            ControlModel* dm2 = findModel(did);
+            PlacedControl* dp2 = placedById(did);
+            check(dm2 && dm2->props.extended.value("button-order", std::string()) ==
+                             PropertyNames::kButtonOrderConfirmCancel,
+                  "dialog button-order: reopen model");
+            check(dp2 && dp2->ctl.IsValid() &&
+                      dp2->ctl.GetEnum(PropertyNames::kButtonOrder) ==
+                          PropertyNames::kButtonOrderConfirmCancel,
+                  "dialog button-order: reopen engine");
+
+            // 运行时导出：根 Dialog 进顶层 dialogs（引擎 popupPool 保活）
+            const std::string expPath = dir + "/selftest_dialog_button_order_export.json";
+            check(ExportLayout(expPath), "dialog button-order: runtime export");
+            std::ifstream ef(utf8Path(expPath), std::ios::binary);
+            nlohmann::json ej;
+            try { ef >> ej; } catch (...) { ej = nlohmann::json::object(); }
+            bool inControls = false, inDialogs = false;
+            if (ej.contains("controls") && ej["controls"].is_array())
+                for (const auto& n : ej["controls"])
+                    if (n.value("id", std::string()) == did) inControls = true;
+            if (ej.contains("dialogs") && ej["dialogs"].is_array())
+                for (const auto& n : ej["dialogs"])
+                    if (n.value("id", std::string()) == did) inDialogs = true;
+            check(!inControls && inDialogs,
+                  "dialog button-order: runtime export moves dialog to dialogs");
+            check(ImportLayout(expPath), "dialog button-order: runtime import");
+            check(findModel(did) != nullptr,
+                  "dialog button-order: runtime import restores dialog");
+        }
     }
 
     std::printf("[SELFTEST-IO] pass=%d fail=%d\n", pass, fail);

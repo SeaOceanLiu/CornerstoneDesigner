@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="260" viewBox="0 0 760 260" font-family="HarmonyOS Sans SC, Microsoft YaHei, PingFang SC, sans-serif">
+  <rect x="0" y="0" width="760" height="260" rx="8" fill="#FFFFFF"/>
+  <text x="24" y="30" font-size="16" font-weight="bold" fill="#1F2937">MenuBar 结构</text>
+  <text x="24" y="52" font-size="12" fill="#6B7280">顶级菜单 + 下拉菜单项；条目事件走 items[].events.onClick</text>
+
+  <rect x="40" y="84" width="360" height="30" rx="3" fill="#DCE8F7" stroke="#5B7A9D"/>
+  <text x="58" y="104" font-size="12" fill="#1F2937">文件</text>
+  <text x="110" y="104" font-size="12" fill="#1F2937">编辑</text>
+  <text x="162" y="104" font-size="12" fill="#1F2937">帮助</text>
+
+  <rect x="40" y="114" width="180" height="92" rx="4" fill="#FFFFFF" stroke="#94A3B8"/>
+  <text x="54" y="136" font-size="11" fill="#334155">新建</text>
+  <text x="54" y="160" font-size="11" fill="#334155">打开</text>
+  <line x1="50" y1="174" x2="210" y2="174" stroke="#E2E8F0"/>
+  <text x="54" y="194" font-size="11" fill="#334155">退出</text>
+
+  <rect x="500" y="78" width="220" height="150" rx="6" fill="#F8FAFC" stroke="#5B7A9D"/>
+  <text x="514" y="101" font-size="12" font-weight="bold" fill="#334155">关键点</text>
+  <text x="514" y="124" font-size="11" fill="#334155">menus / items</text>
+  <text x="514" y="144" font-size="11" fill="#334155">font-size / bar-height</text>
+  <text x="514" y="164" font-size="11" fill="#334155">manual-position</text>
+  <text x="514" y="184" font-size="11" fill="#334155">菜单项 onClick</text>
+  <text x="514" y="204" font-size="10" fill="#64748B">事件页用菜单树定位条目</text>
+
+  <text x="24" y="240" font-size="11" fill="#64748B">菜单栏挂入布局容器时自动 manual-position；快捷键文本仅显示，不自动注册系统快捷键。</text>
+</svg>

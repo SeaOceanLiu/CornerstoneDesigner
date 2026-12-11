@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="340" viewBox="0 0 760 340" font-family="HarmonyOS Sans SC, Microsoft YaHei, PingFang SC, sans-serif">
+  <rect x="0" y="0" width="760" height="340" rx="8" fill="#FFFFFF"/>
+  <text x="24" y="30" font-size="16" font-weight="bold" fill="#1F2937">ScrollBar 结构</text>
+  <text x="24" y="52" font-size="12" fill="#6B7280">轨道 + 滑块；page-size 决定滑块长度，step-size 决定滚轮步进</text>
+
+  <rect x="100" y="74" width="24" height="200" rx="4" fill="#E2E8F0" stroke="#94A3B8"/>
+  <rect x="100" y="100" width="24" height="72" rx="4" fill="#5B7A9D" stroke="#3F5F7F"/>
+  <text x="142" y="96" font-size="11" fill="#64748B">track</text>
+  <text x="142" y="140" font-size="11" fill="#334155">thumb</text>
+  <text x="142" y="158" font-size="10" fill="#64748B">page-size → 长度</text>
+  <text x="142" y="190" font-size="10" fill="#64748B">拖动滑块 → value</text>
+
+  <rect x="250" y="220" width="300" height="24" rx="4" fill="#E2E8F0" stroke="#94A3B8"/>
+  <rect x="290" y="220" width="92" height="24" rx="4" fill="#5B7A9D" stroke="#3F5F7F"/>
+  <text x="250" y="270" font-size="11" fill="#64748B">horizontal：点击轨道按 page-size 翻页</text>
+  <text x="250" y="288" font-size="11" fill="#64748B">滚轮：value ± step-size，range clamp</text>
+
+  <rect x="568" y="74" width="164" height="176" rx="6" fill="#F8FAFC" stroke="#5B7A9D" stroke-width="1"/>
+  <text x="582" y="97" font-size="12" font-weight="bold" fill="#334155">属性/事件</text>
+  <text x="582" y="120" font-size="11" fill="#334155">orientation</text>
+  <text x="582" y="140" font-size="11" fill="#334155">range min/max</text>
+  <text x="582" y="160" font-size="11" fill="#334155">value</text>
+  <text x="582" y="180" font-size="11" fill="#334155">page-size / step-size</text>
+  <text x="582" y="200" font-size="11" fill="#334155">thickness</text>
+  <text x="582" y="228" font-size="10" fill="#64748B">position-changed：</text>
+  <text x="582" y="242" font-size="10" fill="#64748B">value/pageSize/maxValue</text>
+
+  <text x="24" y="322" font-size="11" fill="#64748B">独立 ScrollBar 只产生 value；要滚动其它控件，需在回调中写回目标或使用内嵌滚动条。</text>
+</svg>

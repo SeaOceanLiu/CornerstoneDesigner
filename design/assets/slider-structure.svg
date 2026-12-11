@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="340" viewBox="0 0 760 340" font-family="HarmonyOS Sans SC, Microsoft YaHei, PingFang SC, sans-serif">
+  <rect x="0" y="0" width="760" height="340" rx="8" fill="#FFFFFF"/>
+  <text x="24" y="30" font-size="16" font-weight="bold" fill="#1F2937">Slider 结构（thumb-shape：square / circle）</text>
+  <text x="24" y="52" font-size="12" fill="#6B7280">同一控件通过 thumb-shape 切换；默认 square，circle 取短边保持正圆</text>
+
+  <text x="60" y="88" font-size="11" fill="#64748B">thumb-shape = square（默认，旧工程像素不变）</text>
+  <line x1="60" y1="112" x2="380" y2="112" stroke="#CBD5E1" stroke-width="8" stroke-linecap="round"/>
+  <line x1="60" y1="112" x2="252" y2="112" stroke="#5B7A9D" stroke-width="8" stroke-linecap="round"/>
+  <rect x="243" y="103" width="18" height="18" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="2"/>
+  <text x="252" y="142" font-size="10" fill="#1F2937" text-anchor="middle">value 60</text>
+
+  <text x="60" y="184" font-size="11" fill="#64748B">thumb-shape = circle（非等比缩放仍为正圆）</text>
+  <line x1="60" y1="208" x2="380" y2="208" stroke="#CBD5E1" stroke-width="8" stroke-linecap="round"/>
+  <line x1="60" y1="208" x2="252" y2="208" stroke="#5B7A9D" stroke-width="8" stroke-linecap="round"/>
+  <circle cx="252" cy="208" r="9" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="2"/>
+  <text x="252" y="238" font-size="10" fill="#1F2937" text-anchor="middle">value 60</text>
+
+  <rect x="470" y="78" width="250" height="180" rx="6" fill="#F8FAFC" stroke="#5B7A9D"/>
+  <text x="484" y="101" font-size="12" font-weight="bold" fill="#334155">关键点</text>
+  <text x="484" y="124" font-size="11" fill="#334155">value / range / step</text>
+  <text x="484" y="144" font-size="11" fill="#334155">style / show-value-label</text>
+  <text x="484" y="164" font-size="11" fill="#334155">thumb-size</text>
+  <text x="484" y="184" font-size="11" fill="#334155">thumb-shape=square/circle</text>
+  <text x="484" y="204" font-size="11" fill="#334155">onValueChanged（提交时）</text>
+  <text x="484" y="232" font-size="10" fill="#64748B">circle：短边直径 + 包围盒命中</text>
+  <text x="484" y="246" font-size="10" fill="#64748B">缓存三角网格，拖拽不重建</text>
+
+  <text x="24" y="300" font-size="11" fill="#64748B">拖拽中不触发 value-changed；松手/点击轨道/键盘/setValue 提交时触发；step 吸附后读回可能不同于请求值。</text>
+  <text x="24" y="320" font-size="11" fill="#64748B">circle 无独立 thumb-pressed；按压沿用 hover（按 CR20261209002 设计）。</text>
+</svg>
