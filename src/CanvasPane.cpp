@@ -1,5 +1,4 @@
-﻿// CanvasPane.cpp
-// CornerstoneDesigner
+﻿// CornerstoneDesigner
 //
 // 中央画布实现（纸面+网格在子视口内部，tile 平铺）：
 // - 子视口覆盖 canvasArea 内容区（工具栏下方），承载全部画布内容；
@@ -209,6 +208,7 @@ constexpr float kPropRowInset = 16.0f;         // 行宽左右留白合计（右
 constexpr float kPropBarW = 12.0f;             // 动态区滚动条宽（浮于行区右侧）
 constexpr float kPropScrollHideBand = 40.0f;   // 滚动隐藏缓冲带（行移出视口上/下沿的判定余量）
 constexpr float kColorRowW = 120.0f;           // 颜色槽行宽（固定，不随面板伸缩）
+constexpr float kDlgEditH = 32.0f;             // 弹窗单行输入框高度（16 号字上下留白）
 constexpr float kShadowStep = 0.5f;            // 阴影偏移步进
 constexpr float kShadowRange = 50.0f;          // 阴影偏移范围（±）
 
@@ -704,35 +704,43 @@ static void stripDefaultColorGroup(nlohmann::json& colors, const char* key,
     if (it != colors.end() && colorGroupEquals(*it, sc)) colors.erase(it);
 }
 
-// 运行布局专用：项目主题存在时，去掉设计器放置控件时写入的“默认外观”显式颜色。
+// 运行布局专用：主题可用时去掉设计器放置控件时写入的“默认外观”显式颜色；
 // 用户手动改过的颜色不会匹配默认值，因此会保留并继续覆盖主题。
-static void stripDesignerDefaultColors(nlohmann::json& node) {
+// CheckBox 的通用 border 色组始终剥离：它只控制整块外框（勾选盒用 box-border-color），
+// 且引擎解析颜色时会“设色即显示”（P0-43），残留默认边框色会让预览多出一圈外框。
+static void stripDesignerDefaultColors(nlohmann::json& node, bool stripThemeDefaults) {
     if (!node.is_object()) return;
     const std::string type = node.value("type", std::string());
     if (node.contains("colors") && node["colors"].is_object()) {
         auto& colors = node["colors"];
         if (type == "button") {
-            stripDefaultColorGroup(colors, "background", designerFaceColors());
-            stripDefaultColorGroup(colors, "border", designerBorderColors());
-            stripDefaultColorGroup(colors, "text", designerTextColors());
-            stripDefaultColorGroup(colors, "text-shadow", designerShadowColors());
+            if (stripThemeDefaults) {
+                stripDefaultColorGroup(colors, "background", designerFaceColors());
+                stripDefaultColorGroup(colors, "border", designerBorderColors());
+                stripDefaultColorGroup(colors, "text", designerTextColors());
+                stripDefaultColorGroup(colors, "text-shadow", designerShadowColors());
+            }
         } else if (type == "tab-control") {
-            stripDefaultColorGroup(colors, "text", designerTabTextColors());
-            stripDefaultColorGroup(colors, "background", designerFaceColors());
-            stripDefaultColorGroup(colors, "border", designerBorderColors());
+            if (stripThemeDefaults) {
+                stripDefaultColorGroup(colors, "text", designerTabTextColors());
+                stripDefaultColorGroup(colors, "background", designerFaceColors());
+                stripDefaultColorGroup(colors, "border", designerBorderColors());
+            }
         } else if (type == "label" || type == "numeric-up-down" || type == "combo-box") {
-            stripDefaultColorGroup(colors, "text", designerTextColors());
+            if (stripThemeDefaults) stripDefaultColorGroup(colors, "text", designerTextColors());
         } else if (type == "check-box") {
-            stripDefaultColorGroup(colors, "text", designerTextColors());
+            // 引擎 CheckBox 默认文字为浅色（219,219,219），浅色画布预览不可见；
+            // 设计器放置时写入的深色 text 必须保留，不能按“设计器默认”剥离。
             stripDefaultColorGroup(colors, "border", designerBorderColors());
         }
         if (colors.empty()) node.erase("colors");
     }
     if (node.contains("children") && node["children"].is_array())
-        for (auto& child : node["children"]) stripDesignerDefaultColors(child);
+        for (auto& child : node["children"]) stripDesignerDefaultColors(child, stripThemeDefaults);
     if (node.contains("tabs") && node["tabs"].is_array())
         for (auto& tab : node["tabs"])
-            if (tab.is_object() && tab.contains("page")) stripDesignerDefaultColors(tab["page"]);
+            if (tab.is_object() && tab.contains("page"))
+                stripDesignerDefaultColors(tab["page"], stripThemeDefaults);
 }
 
 void CanvasPane::styleControl(const std::string& toolboxId, Control ctl, ControlModel& model) {
@@ -764,8 +772,10 @@ void CanvasPane::styleControl(const std::string& toolboxId, Control ctl, Control
         ctl.SetStateColor(PropertyNames::kText, text);
         recordModelColors(model, "text", text);
         if (toolboxId == "tCheck") {
-            ctl.SetStateColor(PropertyNames::kBorder, border);
-            recordModelColors(model, "border", border);
+            // CheckBox 本体默认无外框；勾选盒边框由 box-border-color 控制。
+            // 通用 border 色组只影响整块外框（设色即显示，P0-43），放置时不写。
+            ctl.SetBool(PropertyNames::kBorderVisible, false);
+            model.props.extended["border-visible"] = false;
         }
     }
 }
@@ -2110,6 +2120,15 @@ void CanvasPane::fillPropertyPanel() {
         return;
     }
     if (m_selIds.size() > 1) {
+        bool allCompInst = true;
+        for (const auto& id : m_selIds) {
+            const ControlModel* mi = findModel(id);
+            if (!mi || !isComponentType(mi->props.type)) { allCompInst = false; break; }
+        }
+        if (m_propCaption.IsValid())
+            m_propCaption.SetBool(PropertyNames::kVisible, !allCompInst);
+        if (m_propColor.IsValid())
+            m_propColor.SetBool(PropertyNames::kVisible, !allCompInst);
         float bx = 0, by = 0, bw = 0, bh = 0;
         selectionGlobalBBox(bx, by, bw, bh);
         m_propX.SetFloat(PropertyNames::kValue, bx);
@@ -2166,6 +2185,10 @@ void CanvasPane::fillPropertyPanel() {
     m_propH.SetBool(PropertyNames::kEnabled, true);
     const ControlModel* m = findModel(m_selectedId);
     const PlacedControl* pc = m ? placedById(m->props.id) : nullptr;
+    // 组件实例：根是透明容器，固定“文本/颜色”行不作用于嵌套部件；隐藏避免误改
+    const bool compInst = m && isComponentType(m->props.type);
+    if (m_propCaption.IsValid()) m_propCaption.SetBool(PropertyNames::kVisible, !compInst);
+    if (m_propColor.IsValid()) m_propColor.SetBool(PropertyNames::kVisible, !compInst);
     m_propX.SetFloat(PropertyNames::kValue, m ? m->props.rect.x : 0);
     m_propY.SetFloat(PropertyNames::kValue, m ? m->props.rect.y : 0);
     m_propW.SetFloat(PropertyNames::kValue, m ? m->props.rect.w : 0);
@@ -2422,6 +2445,31 @@ void CanvasPane::writeColorSlotTo(const std::string& id, const std::string& prop
     commitUndo("c:" + grpName);   // F2.5：颜色编辑（同组 0.7s 合并——多选批量=一步）
 }
 
+// CR20261211002：Dialog/ConfirmPopup 按钮对象的嵌套颜色槽。
+// 模型形态 extended[button-key].colors[group][state]；live 目标为宿主内部 Button。
+void CanvasPane::writeDialogButtonColor(const std::string& id, const std::string& key,
+                                        const std::string& grpName,
+                                        const std::string& state, const UIColor& c) {
+    if (m_propSync) return;
+    ControlModel* m = findModel(id);
+    PlacedControl* pc = placedById(id);
+    if (!m || !pc || !pc->ctl.IsValid()) return;
+    char hex8[12];
+    std::snprintf(hex8, sizeof(hex8), "#%02X%02X%02X%02X", c.r, c.g, c.b, c.a);
+    auto& obj = m->props.extended[key];
+    if (!obj.is_object()) obj = nlohmann::json::object();
+    obj["colors"][grpName][state] = hex8;
+    if (void* h = pc->ctl.GetPtr(key.c_str())) {
+        Control btn = m_viewport->FromHandle(h);
+        if (btn.IsValid()) {
+            const std::string prop = state == "normal"
+                ? grpName : grpName + "." + state;
+            btn.SetColor(prop.c_str(), c);
+        }
+    }
+    commitUndo("c:" + key + ":" + grpName + ":" + state);
+}
+
 // P2 多选：string 行写回单个目标——check-box/win-frame 内部 Label 直控；
 // 路径类记录 extended（引擎只写不读的显示兜底）。
 void CanvasPane::writeStringPropTo(const std::string& id, const std::string& prop,
@@ -2637,6 +2685,83 @@ static std::string normalizeFontName(const std::string& name) {
     for (const auto& [legacy, kebab] : kMap)
         if (ieqNoCase(name, legacy)) return kebab;
     return name;
+}
+
+// CR20261211002：Dialog/ConfirmPopup 按钮对象 → 引擎内部 Button。
+// 供打开工程/切换 visible 后即时回放；引擎 fixture 落地前，编辑器预览也走这里。
+static void applyDialogButtonObject(Control host, const char* key,
+                                    const nlohmann::json& obj,
+                                    UICornerstone::UICornerstone* vp) {
+    if (!host.IsValid() || !key || !obj.is_object() || !vp) return;
+    void* h = host.GetPtr(key);
+    if (!h) return;
+    Control btn = vp->FromHandle(h);
+    if (!btn.IsValid()) return;
+
+    if (obj.contains("rect") && obj["rect"].is_object()) {
+        const auto& r = obj["rect"];
+        if (r.contains("x") && r["x"].is_number() &&
+            r.contains("y") && r["y"].is_number() &&
+            r.contains("w") && r["w"].is_number() &&
+            r.contains("h") && r["h"].is_number()) {
+            btn.SetRect(r["x"].get<float>(), r["y"].get<float>(),
+                        r["w"].get<float>(), r["h"].get<float>());
+        }
+    }
+    if (obj.contains("colors") && obj["colors"].is_object()) {
+        static const char* kGroups[] = {"background", "border", "text", "text-shadow"};
+        static const char* kStates[] = {"normal", "hover", "pressed", "disabled"};
+        const auto& cs = obj["colors"];
+        for (const char* grp : kGroups) {
+            if (!cs.contains(grp) || !cs[grp].is_object()) continue;
+            for (const char* st : kStates) {
+                if (!cs[grp].contains(st) || !cs[grp][st].is_string()) continue;
+                const std::string prop = std::string(grp) +
+                    (std::strcmp(st, "normal") == 0 ? "" : std::string(".") + st);
+                btn.SetColor(prop.c_str(), hexToColor(cs[grp][st].get<std::string>()));
+            }
+        }
+    }
+    const nlohmann::json* font = nullptr;
+    if (obj.contains("font")) font = &obj["font"];
+    if (font) {
+        if (font->is_string()) {
+            btn.SetString(PropertyNames::kFont,
+                          normalizeFontName(font->get<std::string>()).c_str());
+        } else if (font->is_object()) {
+            if (font->contains("name") && (*font)["name"].is_string())
+                btn.SetString(PropertyNames::kFont,
+                              normalizeFontName((*font)["name"].get<std::string>()).c_str());
+            if (font->contains("size") && (*font)["size"].is_number())
+                btn.SetInt(PropertyNames::kFontSize, (int)(*font)["size"].get<float>());
+            if (font->contains("style") &&
+                ((*font)["style"].is_string() || (*font)["style"].is_array())) {
+                void* ch = btn.GetPtr(PropertyNames::kCaptionLabel);
+                Control cap = ch ? vp->FromHandle(ch) : Control();
+                if (cap.IsValid()) {
+                    cap.SetBool(PropertyNames::kFontBold, false);
+                    cap.SetBool(PropertyNames::kFontItalic, false);
+                    cap.SetBool(PropertyNames::kFontUnderline, false);
+                    cap.SetBool(PropertyNames::kFontStrikethrough, false);
+                    auto setStyle = [&](const std::string& s) {
+                        if (s == "bold") cap.SetBool(PropertyNames::kFontBold, true);
+                        else if (s == "italic") cap.SetBool(PropertyNames::kFontItalic, true);
+                        else if (s == "underline") cap.SetBool(PropertyNames::kFontUnderline, true);
+                        else if (s == "strikethrough")
+                            cap.SetBool(PropertyNames::kFontStrikethrough, true);
+                    };
+                    const auto& sv = (*font)["style"];
+                    if (sv.is_string()) setStyle(sv.get<std::string>());
+                    else for (const auto& e : sv)
+                        if (e.is_string()) setStyle(e.get<std::string>());
+                }
+            }
+        }
+    }
+    if (obj.contains("font-size") && obj["font-size"].is_number())
+        btn.SetInt(PropertyNames::kFontSize, (int)obj["font-size"].get<float>());
+    if (obj.contains("border-visible") && obj["border-visible"].is_boolean())
+        btn.SetBool(PropertyNames::kBorderVisible, obj["border-visible"].get<bool>());
 }
 
 // 结构化：行式文本 → 非空行清单（\r 忽略）。
@@ -4058,6 +4183,48 @@ static std::map<std::string, std::vector<std::string>> resolveColorGroups(
     return out;
 }
 
+// CR20261302：组件 parts 对象的 JSON 键序会按对象排序，不能代表“先定义/模板顺序”。
+// 属性行按目标直接子控件在模板 children 中的顺序展示，未知/orphan 目标排最后。
+static std::vector<std::string> orderedComponentPartNames(
+    const nlohmann::json& parts, const nlohmann::json& tmpl) {
+    std::vector<std::string> names;
+    if (!parts.is_object()) return names;
+    std::unordered_map<std::string, int> childIndex;
+    if (tmpl.is_object() && tmpl.contains("children") && tmpl["children"].is_array()) {
+        int i = 0;
+        for (const auto& ch : tmpl["children"]) {
+            if (!ch.is_object()) { ++i; continue; }
+            const std::string id = ch.value("id", std::string());
+            if (!id.empty() && childIndex.find(id) == childIndex.end())
+                childIndex[id] = i;
+            ++i;
+        }
+    }
+    struct Item { int index; std::string name; };
+    std::vector<Item> items;
+    items.reserve(parts.size());
+    for (auto it = parts.begin(); it != parts.end(); ++it) {
+        if (!it.value().is_object()) continue;
+        const std::string id = it.value().value("id", std::string());
+        if (id == "$root") {
+            items.push_back({ -1, it.key() });
+            continue;
+        }
+        auto ci = childIndex.find(id);
+        items.push_back({ ci == childIndex.end() ? 1000000 : ci->second, it.key() });
+    }
+    std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
+        if (a.index != b.index) return a.index < b.index;
+        return a.name < b.name;
+    });
+    names.reserve(items.size());
+    for (const auto& item : items) names.push_back(item.name);
+    return names;
+}
+
+
+
+
 bool CanvasPane::LoadSchema(const std::string& path) {
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) {
@@ -4078,6 +4245,135 @@ bool CanvasPane::LoadSchema(const std::string& path) {
         std::printf("[CanvasPane] schema parse failed: %s\n", e.what());
         m_schema.reset();
         return false;
+    }
+}
+
+bool CanvasPane::LoadPartTypes(const std::string& path) {
+    m_partTypeInfos.clear();
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) {
+        std::printf("[CanvasPane] part-types not found: %s\n", path.c_str());
+        return false;
+    }
+    std::string text;
+    char buf[4096];
+    size_t n = 0;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
+    fclose(f);
+    try {
+        const nlohmann::json j = nlohmann::json::parse(text);
+        if (!j.is_object() || !j.contains("types") || !j["types"].is_array()) {
+            std::printf("[CanvasPane] part-types invalid: types array missing\n");
+            return false;
+        }
+        for (const auto& t : j["types"]) {
+            if (!t.is_object()) continue;
+            PartTypeInfo info;
+            info.schema = t.value("schema", std::string());
+            if (info.schema.empty()) continue;
+            info.root = t.value("root", false);
+            info.child = t.value("child", false);
+            info.propertyMap = t.value("propertyMap", false);
+            if (t.contains("fields") && t["fields"].is_array())
+                for (const auto& fld : t["fields"])
+                    if (fld.is_object()) {
+                        const std::string fp = fld.value("path", std::string());
+                        if (!fp.empty()) info.fields.push_back(fp);
+                    }
+            m_partTypeInfos.push_back(std::move(info));
+        }
+        std::printf("[CanvasPane] part-types loaded (%zu types)\n",
+                    m_partTypeInfos.size());
+        return !m_partTypeInfos.empty();
+    } catch (const std::exception& e) {
+        std::printf("[CanvasPane] part-types parse failed: %s\n", e.what());
+        m_partTypeInfos.clear();
+        return false;
+    }
+}
+
+const CanvasPane::PartTypeInfo* CanvasPane::findPartType(
+    const std::string& schema) const {
+    for (const auto& t : m_partTypeInfos)
+        if (t.schema == schema) return &t;
+    return nullptr;
+}
+
+std::vector<std::string> CanvasPane::partTypeFields(
+    const std::string& schema) const {
+    if (const PartTypeInfo* t = findPartType(schema)) return t->fields;
+    return {};
+}
+
+void CanvasPane::migrateComponentPartIncludes() {
+    if (m_partTypeInfos.empty() || !m_components.is_object()) return;
+    for (auto cit = m_components.begin(); cit != m_components.end(); ++cit) {
+        if (!cit.value().is_object() || !cit.value().contains("parts") ||
+            !cit.value()["parts"].is_object()) continue;
+        auto& parts = cit.value()["parts"];
+        for (auto pit = parts.begin(); pit != parts.end(); ++pit) {
+            if (!pit.value().is_object()) continue;
+            const std::string schema = pit.value().value("schema", std::string());
+            const PartTypeInfo* info = findPartType(schema);
+            if (!info || !pit.value().contains("include") ||
+                !pit.value()["include"].is_array()) continue;
+            auto& inc = pit.value()["include"];
+            std::set<std::string> have;
+            for (const auto& e : inc)
+                if (e.is_string()) have.insert(e.get<std::string>());
+            for (const auto& f : info->fields) {
+                const bool shadowFamily =
+                    f == "shadow" || f == "text-shadow-blur" || f == "box-shadow" ||
+                    f.rfind("shadow.", 0) == 0 || f.rfind("box-shadow.", 0) == 0;
+                if (!shadowFamily || have.count(f)) continue;
+                inc.push_back(f);
+            }
+        }
+    }
+}
+
+void CanvasPane::ensurePartRuntimeMap(nlohmann::json& pd) const {
+    if (!pd.is_object()) return;
+    const PartTypeInfo* info = findPartType(pd.value("schema", std::string()));
+    if (!info || !info->propertyMap) return;
+    auto hasField = [&](const char* f) {
+        for (const auto& x : info->fields)
+            if (x == f) return true;
+        return false;
+    };
+    auto included = [&](const char* f) {
+        if (!pd.contains("include") || !pd["include"].is_array()) return true;
+        for (const auto& e : pd["include"]) {
+            if (!e.is_string()) continue;
+            const std::string s = e.get<std::string>();
+            if (s == f ||
+                (s.size() > strlen(f) && s.compare(0, strlen(f), f) == 0 &&
+                 s[strlen(f)] == '.') ||
+                (std::string(f).size() > s.size() &&
+                 std::string(f).compare(0, s.size(), s) == 0 && f[s.size()] == '.'))
+                return true;
+        }
+        return false;
+    };
+    nlohmann::json add = nlohmann::json::object();
+    if (hasField("alignment") && included("alignment")) add["alignment"] = "align";
+    if (hasField("shadow") && (included("shadow") || included("text-shadow-blur")))
+        add["shadow.blur"] = "text-shadow-blur";
+    if (add.empty()) return;
+    if (pd.contains("propertyMap") && !pd["propertyMap"].is_object()) return;
+    if (!pd.contains("propertyMap")) pd["propertyMap"] = nlohmann::json::object();
+    for (auto it = add.begin(); it != add.end(); ++it)
+        if (!pd["propertyMap"].contains(it.key())) pd["propertyMap"][it.key()] = it.value();
+}
+
+void CanvasPane::migrateComponentPartPropertyMaps() {
+    if (m_partTypeInfos.empty() || !m_components.is_object()) return;
+    for (auto cit = m_components.begin(); cit != m_components.end(); ++cit) {
+        if (!cit.value().is_object() || !cit.value().contains("parts") ||
+            !cit.value()["parts"].is_object()) continue;
+        auto& parts = cit.value()["parts"];
+        for (auto pit = parts.begin(); pit != parts.end(); ++pit)
+            if (pit.value().is_object()) ensurePartRuntimeMap(pit.value());
     }
 }
 
@@ -4318,6 +4614,13 @@ void CanvasPane::ensurePropTree() {
             if (id.rfind("pg:", 0) == 0) m_collapsedGroups.erase(id.substr(3));
             else if (id.rfind("pp:", 0) == 0)
                 m_collapsedPrims.erase(m_selectedId + "#" + id.substr(3));
+            else if (id.rfind("cpg:", 0) == 0)
+                m_expandedCompPartGroups.insert("comp:" + id.substr(4));
+            else if (id.rfind("cpl:", 0) == 0)
+                m_expandedCompParts.insert(id.substr(4));
+            else if (id.rfind("cfg:", 0) == 0)
+                m_expandedCompPartFieldGroups.insert(
+                    "comp:fieldgrp:" + id.substr(4));
             else
                 return;
             // 展开后才生成该组/图元的字段行与编辑器（增量更新该子树）
@@ -4330,6 +4633,13 @@ void CanvasPane::ensurePropTree() {
             if (id.rfind("pg:", 0) == 0) m_collapsedGroups.insert(id.substr(3));
             else if (id.rfind("pp:", 0) == 0)
                 m_collapsedPrims.insert(m_selectedId + "#" + id.substr(3));
+            else if (id.rfind("cpg:", 0) == 0)
+                m_expandedCompPartGroups.erase("comp:" + id.substr(4));
+            else if (id.rfind("cpl:", 0) == 0)
+                m_expandedCompParts.erase(id.substr(4));
+            else if (id.rfind("cfg:", 0) == 0)
+                m_expandedCompPartFieldGroups.erase(
+                    "comp:fieldgrp:" + id.substr(4));
             else
                 return;
             m_pendingTreeDeltas.insert(id);
@@ -4463,9 +4773,26 @@ void CanvasPane::emitPropertyTreeSpec(const std::function<void(
     auto nextId = [this](const char* prefix) {
         return std::string(prefix) + std::to_string(++m_propTreeIdSeq);
     };
+    auto displayGroupName = [](const std::string& n) -> std::string {
+        if (n == u8"内嵌按钮(confirm) · 内嵌文本" ||
+            n == u8"内嵌按钮(cancel) · 内嵌文本")
+            return u8"内嵌文本";
+        return n;
+    };
 
     int skipped = 0;
     std::unordered_map<std::string, std::string> groupIds;
+    std::unordered_map<std::string, std::string> compGroupIds;   // partPath -> TreeView node id
+    std::string currentCompLeaf;   // 当前部件叶子节点（字段分组挂在其下，不串组）
+    const std::string compPartsRoot = "cparts";
+    auto compParentOf = [&](const std::string& pk) -> std::string {
+        const size_t slash = pk.rfind('/');
+        if (slash != std::string::npos) {
+            auto it = compGroupIds.find(pk.substr(0, slash));
+            if (it != compGroupIds.end()) return it->second;
+        }
+        return compPartsRoot;
+    };
     std::string currentGroup, currentPrim;
     std::string pendingLabel, pendingParent;
     bool pendingValid = false;
@@ -4480,8 +4807,29 @@ void CanvasPane::emitPropertyTreeSpec(const std::function<void(
         pendingLabel.clear();
         pendingParent.clear();
     };
+    size_t groupMarkerIdx = 0;
+    auto emitGroupMarkersBefore = [&](size_t rowIdx) {
+        while (groupMarkerIdx < m_compFieldGroupNodes.size() &&
+               m_compFieldGroupNodes[groupMarkerIdx].beforeRow <= rowIdx) {
+            const auto& gm = m_compFieldGroupNodes[groupMarkerIdx++];
+            flushPending();
+            const std::string gkey = "comp:fieldgrp:" + gm.leafKey + "#" + gm.group;
+            const std::string id = "cfg:" + gm.leafKey + "#" + gm.group;
+            const bool expanded = m_expandedCompPartFieldGroups.count(gkey) != 0;
+            const std::string parent = !gm.parentGroup.empty()
+                ? "cfg:" + gm.leafKey + "#" + gm.parentGroup
+                : (currentCompLeaf.empty() ? "cpl:" + gm.leafKey : currentCompLeaf);
+            emit(id, parent, gm.title, expanded, Control());
+            currentGroup = id;
+            currentPrim.clear();
+            if (!expanded)
+                emit("ph:" + id, id, u8"…", true, Control());
+        }
+    };
 
-    for (const auto& c : m_dynamicRows) {
+    for (size_t rowIdx = 0; rowIdx < m_dynamicRows.size(); ++rowIdx) {
+        emitGroupMarkersBefore(rowIdx);
+        const auto& c = m_dynamicRows[rowIdx];
         if (!c.IsValid()) continue;
         auto kit = keyByHandle.find(c.Handle());
         if (kit == keyByHandle.end()) {
@@ -4494,16 +4842,143 @@ void CanvasPane::emitPropertyTreeSpec(const std::function<void(
             flushPending();
             const std::string gname = groupNameOf(key);
             std::string parent;
-            if (gname.rfind(u8"轮廓阴影 · ", 0) == 0)
-                parent = groupIds.count(u8"轮廓阴影") ? groupIds[u8"轮廓阴影"] : std::string();
+            const size_t sep = gname.rfind(u8" · ");
+            if (sep != std::string::npos) {
+                const std::string owner = gname.substr(0, sep);
+                if (groupIds.count(owner)) parent = groupIds[owner];
+            }
             const std::string gid = "pg:" + gname;
             const bool collapsed = m_collapsedGroups.count(gname) != 0;
-            emit(gid, parent, gname, !collapsed, Control());
+            emit(gid, parent, displayGroupName(gname), !collapsed, Control());
             groupIds[gname] = gid;
             currentGroup = gid;
             currentPrim.clear();
             if (collapsed)
                 emit("ph:" + gid, gid, u8"…", true, Control());
+            continue;
+        }
+        if (key == "comp:parts:title") {
+            flushPending();
+            emit(compPartsRoot, currentGroup, u8"组件部件", true, Control());
+            currentGroup = compPartsRoot;
+            currentCompLeaf.clear();
+            currentPrim.clear();
+            continue;
+        }
+        if (key == "comp:parts:multi") {
+            flushPending();
+            emit("cmulti", compPartsRoot, stripMarks(captionOf(c)), true, Control());
+            continue;
+        }
+        if (key.rfind("comp:nested:grp:", 0) == 0) {
+            flushPending();
+            const std::string pk = key.substr(std::string("comp:nested:grp:").size());
+            const std::string id = "cpg:" + pk;
+            const bool expanded = m_expandedCompPartGroups.count("comp:" + pk) != 0;
+            emit(id, compParentOf(pk), stripMarks(captionOf(c)), expanded, Control());
+            compGroupIds[pk] = id;
+            currentGroup = id;
+            currentCompLeaf.clear();
+            currentPrim.clear();
+            if (!expanded)
+                emit("ph:" + id, id, u8"…", true, Control());
+            continue;
+        }
+        if (key.rfind("comp:part:lbl:", 0) == 0) {
+            const std::string rest = key.substr(std::string("comp:part:lbl:").size());
+            if (rest.find(':') == std::string::npos) {
+                flushPending();
+                const std::string id = "cpl:" + rest;
+                const bool expanded = m_expandedCompParts.count(rest) != 0;
+                emit(id, compPartsRoot, stripMarks(captionOf(c)), expanded, Control());
+                currentGroup = id;
+                currentCompLeaf = id;
+                currentPrim.clear();
+                if (!expanded)
+                    emit("ph:" + id, id, u8"…", true, Control());
+                continue;
+            }
+            // <part>:orphan 没有对应目标节点：作为独立提示行，不污染上一个叶子节点
+            if (rest.size() > 7 && rest.compare(rest.size() - 7, 7, ":orphan") == 0) {
+                flushPending();
+                emit(nextId("pl:"), compPartsRoot, stripMarks(captionOf(c)), true, Control());
+                continue;
+            }
+            // 叶子字段标签：与后续编辑器合并为同一树行（不再上下两行）
+            flushPending();
+            pendingLabel = stripMarks(captionOf(c));
+            pendingValid = !pendingLabel.empty();
+            pendingParent = currentGroup;
+            continue;
+        }
+        if (key.rfind("comp:nested:", 0) == 0) {
+            const std::string prefix = "comp:nested:";
+            const std::string rest = key.substr(prefix.size());
+            const std::string lblSuffix = ":lbl";
+            if (rest.size() > lblSuffix.size() &&
+                rest.compare(rest.size() - lblSuffix.size(), lblSuffix.size(), lblSuffix) == 0 &&
+                rest.substr(0, rest.size() - lblSuffix.size()).find(':') == std::string::npos) {
+                const std::string pk = rest.substr(0, rest.size() - lblSuffix.size());
+                if (!pk.empty()) {
+                    flushPending();
+                    const std::string id = "cpl:" + pk;
+                    const bool expanded = m_expandedCompParts.count(pk) != 0;
+                    emit(id, compParentOf(pk), stripMarks(captionOf(c)), expanded, Control());
+                    currentGroup = id;
+                    currentCompLeaf = id;
+                    currentPrim.clear();
+                    if (!expanded)
+                        emit("ph:" + id, id, u8"…", true, Control());
+                    continue;
+                }
+            }
+            // 嵌套叶子字段标签：与后续编辑器合并为同一树行
+            if (rest.size() > lblSuffix.size() &&
+                rest.compare(rest.size() - lblSuffix.size(), lblSuffix.size(), lblSuffix) == 0) {
+                flushPending();
+                pendingLabel = stripMarks(captionOf(c));
+                pendingValid = !pendingLabel.empty();
+                pendingParent = currentGroup;
+                continue;
+            }
+        }
+        // 顶层叶子字段标签（如 comp:part:ok:color:background:lbl）：与编辑器合并
+        if (key.rfind("comp:part:", 0) == 0 && key.size() > 4 &&
+            key.compare(key.size() - 4, 4, ":lbl") == 0) {
+            flushPending();
+            pendingLabel = stripMarks(captionOf(c));
+            pendingValid = !pendingLabel.empty();
+            pendingParent = currentGroup;
+            continue;
+        }
+        // 部件叶子内的字段分组（常规/背景色/边框色/字体及阴影/轮廓阴影）
+        if (key.rfind("comp:fieldgrp:", 0) == 0) {
+            flushPending();
+            const std::string rest =
+                key.substr(std::string("comp:fieldgrp:").size());
+            const size_t hash = rest.rfind('#');
+            if (hash != std::string::npos && hash > 0) {
+                const std::string leafKey = rest.substr(0, hash);
+                const std::string group = rest.substr(hash + 1);
+                const std::string id = "cfg:" + leafKey + "#" + group;
+                const bool expanded =
+                    m_expandedCompPartFieldGroups.count(key) != 0;
+                const std::string parent = currentCompLeaf.empty()
+                    ? currentGroup : currentCompLeaf;
+                emit(id, parent, stripMarks(captionOf(c)), expanded, Control());
+                currentGroup = id;
+                currentPrim.clear();
+                if (!expanded)
+                    emit("ph:" + id, id, u8"…", true, Control());
+                continue;
+            }
+        }
+        // 组件实例 id / 声明 props 标签：与后续编辑器合并为同一树行
+        if (key == "comp:idlabel" || key.rfind("comp:lbl:", 0) == 0) {
+            flushPending();
+            pendingLabel = stripMarks(captionOf(c));
+            pendingValid = !pendingLabel.empty();
+            pendingParent = parentNow();
             continue;
         }
         if (key.rfind("prim:hdr:", 0) == 0) {
@@ -4566,6 +5041,7 @@ void CanvasPane::emitPropertyTreeSpec(const std::function<void(
         }
         emit(nextId("pe:"), parent, label, true, c);
     }
+    emitGroupMarkersBefore(m_dynamicRows.size());
     flushPending();
     if (skipped > 0)
         std::printf("[PropTree] %d dynamic row(s) not in row pool (skipped)\n", skipped);
@@ -4616,7 +5092,9 @@ void CanvasPane::buildPropertyTree() {
 
     // 全部先按展开创建（addChild 对收起父节点会自动展开）；最后按状态收起
     std::unordered_set<UIControlHandle> attachedNow;
+    size_t add_i = 0;
     for (const auto& s : specs) {
+        ++add_i;
         if (!m_ui->TreeViewAddNode(m_propTree, s.parent, s.id, s.label, true))
             continue;
         m_propTreeChildren[s.parent].push_back(s.id);
@@ -5379,9 +5857,54 @@ void CanvasPane::applyBenchBackground() {
 
 // C3：组件实例 props 动态行——按声明 type 生成 文本/数字/勾选/颜色 行
 // 走行池复用：切换控件仅隐藏旧行，不销毁（销毁随界面/程序结束 ✗）
+void CanvasPane::writeNestedComponentPart(const std::string& id,
+                                          const std::vector<std::string>& path,
+                                          const std::string& leafPath,
+                                          const nlohmann::json& value) {
+    if (m_propSync) return;
+    ControlModel* mm = findModel(id);
+    if (!mm || path.empty()) return;
+    auto& root = mm->props.extended["parts"];
+    if (!root.is_object()) root = nlohmann::json::object();
+    nlohmann::json* node = &root;
+    std::string key;
+    for (size_t i = 0; i < path.size(); ++i) {
+        if (!key.empty()) key += "/";
+        key += path[i];
+        if (!node->contains(path[i]) || !(*node)[path[i]].is_object())
+            (*node)[path[i]] = nlohmann::json::object();
+        node = &(*node)[path[i]];
+        if (i + 1 < path.size()) {
+            if (!node->contains("parts") || !(*node)["parts"].is_object())
+                (*node)["parts"] = nlohmann::json::object();
+            node = &(*node)["parts"];
+        }
+    }
+    std::string rest = leafPath;
+    for (;;) {
+        const size_t dot = rest.find('.');
+        const std::string k = dot == std::string::npos ? rest : rest.substr(0, dot);
+        if (dot == std::string::npos) { (*node)[k] = value; break; }
+        if (!node->contains(k) || !(*node)[k].is_object()) {
+            if (node->contains(k) && k == "shadow" && (*node)[k].is_boolean()) {
+                nlohmann::json o = nlohmann::json::object();
+                o["enabled"] = (*node)[k];
+                (*node)[k] = o;
+            } else {
+                (*node)[k] = nlohmann::json::object();
+            }
+        }
+        node = &(*node)[k];
+        rest = rest.substr(dot + 1);
+    }
+    commitUndo("comp:part:" + key + ":" + leafPath);
+    expandComponentGhosts(id);
+}
+
 void CanvasPane::buildComponentPropRows(ControlModel& m) {
     m_rowsBuiltSig.clear();
     m_rowPoolUsed.clear();
+    m_compFieldGroupNodes.clear();
     hideUnusedPoolRows();
     const UIRect box = m_propDynamic.GetRect();
     const float rowW = box.w - kPropRowInset;
@@ -5409,6 +5932,75 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
         m_dynamicRows.push_back(lb);
         m_dynamicRowY.push_back(y);
         y += kPropLblH + kPropGapLbl;
+    };
+    // 部件显示名：树层级已表达父路径，只显示当前 part 名；目标 id 不同名时才补充。
+    auto partCaption = [](const std::string& name, const std::string& id,
+                          const std::string& schema) {
+        std::string s = name;
+        if (!id.empty() && id != name && id != "$root") s += u8" · " + id;
+        if (!schema.empty()) s += u8"（" + schema + u8"）";
+        return s;
+    };
+    // CR20261213001：模板默认 parts 中的 {{prop}} 用于属性行默认值展示；
+    // 实例值本身保持字面量（与引擎契约一致）。
+    const nlohmann::json partProps = m.props.extended.value(
+        "props", nlohmann::json::object());
+    auto substitutePartProps = [partProps](const nlohmann::json& input) {
+        const nlohmann::json& props = partProps;
+        std::function<nlohmann::json(const nlohmann::json&)> sub =
+            [&](const nlohmann::json& v) -> nlohmann::json {
+            if (v.is_string()) {
+                std::string s = v.get<std::string>();
+                auto trim = [](std::string x) {
+                    const size_t a = x.find_first_not_of(" \t\r\n");
+                    const size_t b = x.find_last_not_of(" \t\r\n");
+                    return a == std::string::npos ? std::string() : x.substr(a, b - a + 1);
+                };
+                const std::string t = trim(s);
+                if (t.size() >= 4 && t.compare(0, 2, "{{") == 0 &&
+                    t.compare(t.size() - 2, 2, "}}") == 0) {
+                    const std::string key = trim(t.substr(2, t.size() - 4));
+                    if (props.is_object() && props.contains(key) &&
+                        !props[key].is_null()) return props[key];
+                    return v;
+                }
+                std::string out;
+                size_t pos = 0;
+                while (pos < s.size()) {
+                    const size_t p = s.find("{{", pos);
+                    if (p == std::string::npos) { out += s.substr(pos); break; }
+                    const size_t q = s.find("}}", p + 2);
+                    if (q == std::string::npos) { out += s.substr(pos); break; }
+                    out += s.substr(pos, p - pos);
+                    const std::string key = trim(s.substr(p + 2, q - p - 2));
+                    if (props.is_object() && props.contains(key) &&
+                        !props[key].is_null()) {
+                        const auto& pv = props[key];
+                        if (pv.is_string()) out += pv.get<std::string>();
+                        else if (pv.is_boolean()) out += pv.get<bool>() ? "true" : "false";
+                        else if (pv.is_number_integer()) out += std::to_string(pv.get<long long>());
+                        else out += pv.dump();
+                    } else {
+                        out += s.substr(p, q + 2 - p);
+                    }
+                    pos = q + 2;
+                }
+                return out;
+            }
+            if (v.is_object()) {
+                nlohmann::json o = nlohmann::json::object();
+                for (auto it = v.begin(); it != v.end(); ++it)
+                    o[it.key()] = sub(it.value());
+                return o;
+            }
+            if (v.is_array()) {
+                nlohmann::json a = nlohmann::json::array();
+                for (const auto& e : v) a.push_back(sub(e));
+                return a;
+            }
+            return v;
+        };
+        return sub(input);
     };
     label("comp:title", u8"[组件] " + m.props.type);
     // 组件实例 id（与普通控件同口径：代码引用；回车/移开/500ms 提交 ✗）
@@ -5579,14 +6171,1158 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
             y += kPropCtlH + kPropRowGap;
         }
     }
+
+    // CR20261211003：实例组件部件覆盖（parts）。行写 extended["parts"][part]，
+    // 幽灵立即重放；多选只读（全部实例同 part 才可写）。
+    const nlohmann::json partsDef = m_components[m.props.type].value(
+        "parts", nlohmann::json::object());
+    if (partsDef.is_object() && !partsDef.empty()) {
+        label("comp:parts:title", u8"组件部件");
+        if (m_selIds.size() > 1) {
+            label("comp:parts:multi", u8"多选：部件行只读（单选可编辑）");
+        } else {
+            const nlohmann::json partsVal = m.props.extended.value(
+                "parts", nlohmann::json::object());
+            const nlohmann::json tmpl = m_components[m.props.type].value(
+                "template", nlohmann::json::object());
+            auto pathMatch = [](const std::string& p, const nlohmann::json& arr) {
+                if (!arr.is_array()) return false;
+                for (const auto& e : arr) {
+                    if (!e.is_string()) continue;
+                    const std::string s = e.get<std::string>();
+                    if (p == s) return true;
+                    if (p.size() > s.size() && p.compare(0, s.size(), s) == 0 &&
+                        p[s.size()] == '.') return true;
+                }
+                return false;
+            };
+            auto allowed = [&](const nlohmann::json& pd, const std::string& path) {
+                if (pd.contains("exclude") && pathMatch(path, pd["exclude"])) return false;
+                if (!pd.contains("include") || !pd["include"].is_array() ||
+                    pd["include"].empty()) return false;
+                return pathMatch(path, pd["include"]);
+            };
+            auto boxStateAllowed = [&](const nlohmann::json& pd, const char* st) {
+                const std::string base = std::string("box-shadow.") + st + ".";
+                return allowed(pd, base + "color") ||
+                       allowed(pd, base + "offset-x") ||
+                       allowed(pd, base + "offset-y") ||
+                       allowed(pd, base + "blur") ||
+                       allowed(pd, base + "spread");
+            };
+            auto getPath = [](const nlohmann::json& root,
+                              const std::string& path) -> nlohmann::json {
+                const nlohmann::json* cur = &root;
+                std::string rest = path;
+                for (;;) {
+                    const size_t dot = rest.find('.');
+                    const std::string key = dot == std::string::npos
+                        ? rest : rest.substr(0, dot);
+                    if (!cur->is_object() || !cur->contains(key)) return nlohmann::json();
+                    if (dot == std::string::npos) return (*cur)[key];
+                    cur = &(*cur)[key];
+                    rest = rest.substr(dot + 1);
+                }
+            };
+            const nlohmann::json* decls =
+                (m_schema && m_schema->contains("$defs")) ? &(*m_schema)["$defs"] : nullptr;
+            auto findTemplateChild = [&](const std::string& id) -> const nlohmann::json* {
+                if (id == "$root") {
+                    if (tmpl.is_object() && tmpl.value("type", std::string()) == "panel")
+                        return &tmpl;
+                    return nullptr;
+                }
+                if (tmpl.is_object() && tmpl.contains("children") && tmpl["children"].is_array())
+                    for (const auto& ch : tmpl["children"])
+                        if (ch.is_object() && ch.value("id", std::string()) == id) return &ch;
+                return nullptr;
+            };
+            auto readPartPath = [&](const std::string& part, const std::string& id,
+                                    const std::string& path) -> nlohmann::json {
+                if (partsVal.is_object() && partsVal.contains(part) &&
+                    partsVal[part].is_object()) {
+                    nlohmann::json v = getPath(partsVal[part], path);
+                    if (!v.is_null()) return v;
+                }
+                if (const nlohmann::json* ch = findTemplateChild(id)) {
+                    const nlohmann::json resolved = substitutePartProps(*ch);
+                    nlohmann::json v = getPath(resolved, path);
+                    if (!v.is_null()) return v;
+                    // colors.background.normal 可回退到 colors.background 的字符串形态
+                    const std::string suffix = ".normal";
+                    if (path.size() > suffix.size() &&
+                        path.compare(path.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                        v = getPath(resolved, path.substr(0, path.size() - suffix.size()));
+                        if (!v.is_null()) return v;
+                    }
+                }
+                return nlohmann::json();
+            };
+            // 只捕获 this，供行回调长期持有（不能捕获局部 lambda 引用）。
+            auto writePartPath = [this](const std::string& part, const std::string& path,
+                                        const nlohmann::json& value) {
+                if (m_propSync) return;
+                ControlModel* mm = findModel(m_selectedId);
+                if (!mm) return;
+                auto& pv = mm->props.extended["parts"][part];
+                if (!pv.is_object()) pv = nlohmann::json::object();
+                nlohmann::json* node = &pv;
+                std::string rest = path;
+                for (;;) {
+                    const size_t dot = rest.find('.');
+                    const std::string key = dot == std::string::npos
+                        ? rest : rest.substr(0, dot);
+                    if (dot == std::string::npos) { (*node)[key] = value; break; }
+                    if (!node->contains(key) || !(*node)[key].is_object()) {
+                        if (node->contains(key) && key == "shadow" &&
+                            (*node)[key].is_boolean()) {
+                            nlohmann::json o = nlohmann::json::object();
+                            o["enabled"] = (*node)[key];
+                            (*node)[key] = o;
+                        } else {
+                            (*node)[key] = nlohmann::json::object();
+                        }
+                    }
+                    node = &(*node)[key];
+                    rest = rest.substr(dot + 1);
+                }
+                commitUndo("comp:part:" + part);
+                expandComponentGhosts(mm->props.id);
+            };
+
+            // CR20261213001：嵌套组件部件。每层仍只解析直接子控件；路径由 part 名组成。
+            using PartPath = std::vector<std::string>;
+            auto pathKeyOf = [](const PartPath& path) {
+                std::string s;
+                for (const auto& p : path) {
+                    if (!s.empty()) s += "/";
+                    s += p;
+                }
+                return s;
+            };
+            auto getLeafPath = [&](const nlohmann::json& root,
+                                   const std::string& path) -> nlohmann::json {
+                nlohmann::json v = getPath(root, path);
+                if (!v.is_null()) return v;
+                const std::string suffix = ".normal";
+                if (path.size() > suffix.size() &&
+                    path.compare(path.size() - suffix.size(), suffix.size(), suffix) == 0)
+                    return getPath(root, path.substr(0, path.size() - suffix.size()));
+                return nlohmann::json();
+            };
+            auto readNestedInstance = [&](const PartPath& path,
+                                          const std::string& leafPath) -> nlohmann::json {
+                const nlohmann::json* cur = &partsVal;
+                for (size_t i = 0; i < path.size(); ++i) {
+                    if (!cur->is_object() || !cur->contains(path[i]) ||
+                        !(*cur)[path[i]].is_object()) return nlohmann::json();
+                    cur = &(*cur)[path[i]];
+                    if (i + 1 < path.size()) {
+                        if (!cur->contains("parts") || !(*cur)["parts"].is_object())
+                            return nlohmann::json();
+                        cur = &(*cur)["parts"];
+                    }
+                }
+                return getLeafPath(*cur, leafPath);
+            };
+            auto readNestedTemplate = [&](const PartPath& path,
+                                          const std::string& leafPath) -> nlohmann::json {
+                std::string ctype = m.props.type;
+                nlohmann::json node = nlohmann::json::object();
+                bool haveNode = false;
+                for (size_t i = 0; i < path.size(); ++i) {
+                    if (!m_components.contains(ctype)) return nlohmann::json();
+                    const auto& cdef = m_components[ctype];
+                    const nlohmann::json cparts = cdef.value("parts", nlohmann::json::object());
+                    if (!cparts.is_object() || !cparts.contains(path[i]) ||
+                        !cparts[path[i]].is_object()) return nlohmann::json();
+                    const auto& pdef = cparts[path[i]];
+                    nlohmann::json cur;
+                    if (haveNode && node.contains(path[i]) && node[path[i]].is_object()) {
+                        cur = node[path[i]];
+                    } else {
+                        const nlohmann::json ct = cdef.value("template", nlohmann::json::object());
+                        const std::string id = pdef.value("id", std::string());
+                        if (id == "$root") {
+                            if (!ct.is_object() || ct.value("type", std::string()) != "panel")
+                                return nlohmann::json();
+                            cur = ct;
+                        } else {
+                            if (!ct.is_object() || !ct.contains("children") ||
+                                !ct["children"].is_array()) return nlohmann::json();
+                            const nlohmann::json* child = nullptr;
+                            for (const auto& ch : ct["children"])
+                                if (ch.is_object() && ch.value("id", std::string()) == id) {
+                                    child = &ch;
+                                    break;
+                                }
+                            if (!child) return nlohmann::json();
+                            cur = *child;
+                        }
+                    }
+                    cur = substitutePartProps(cur);
+                    if (i + 1 == path.size()) return getLeafPath(cur, leafPath);
+                    node = substitutePartProps(cur.value("parts", nlohmann::json::object()));
+                    haveNode = node.is_object();
+                    ctype = pdef.value("schema", std::string());
+                }
+                return nlohmann::json();
+            };
+            auto resolveLeafTemplate = [&](const PartPath& path) -> nlohmann::json {
+                std::string ctype = m.props.type;
+                for (size_t i = 0; i < path.size(); ++i) {
+                    if (!m_components.contains(ctype)) return nlohmann::json();
+                    const auto& cdef = m_components[ctype];
+                    const nlohmann::json cparts = cdef.value("parts", nlohmann::json::object());
+                    if (!cparts.is_object() || !cparts.contains(path[i]) ||
+                        !cparts[path[i]].is_object()) return nlohmann::json();
+                    const auto& pdef = cparts[path[i]];
+                    const nlohmann::json ct = cdef.value("template", nlohmann::json::object());
+                    const std::string id = pdef.value("id", std::string());
+                    if (id == "$root") {
+                        if (!ct.is_object() || ct.value("type", std::string()) != "panel")
+                            return nlohmann::json();
+                        if (i + 1 == path.size()) return ct;
+                        ctype = pdef.value("schema", std::string());
+                        continue;
+                    }
+                    if (!ct.is_object() || !ct.contains("children") ||
+                        !ct["children"].is_array()) return nlohmann::json();
+                    const nlohmann::json* child = nullptr;
+                    for (const auto& ch : ct["children"])
+                        if (ch.is_object() && ch.value("id", std::string()) == id) {
+                            child = &ch;
+                            break;
+                        }
+                    if (!child) return nlohmann::json();
+                    if (i + 1 == path.size()) return *child;
+                    ctype = pdef.value("schema", std::string());
+                }
+                return nlohmann::json();
+            };
+            auto readNestedLeaf = [&](const PartPath& path,
+                                      const std::string& leafPath) -> nlohmann::json {
+                nlohmann::json v = readNestedInstance(path, leafPath);
+                if (!v.is_null()) return v;
+                v = readNestedTemplate(path, leafPath);
+                if (!v.is_null()) return v;
+                const nlohmann::json child = resolveLeafTemplate(path);
+                if (child.is_object()) return getLeafPath(child, leafPath);
+                return nlohmann::json();
+            };
+            auto nestedPartsAt = [&](const PartPath& path) -> nlohmann::json {
+                const nlohmann::json* cur = &partsVal;
+                for (size_t i = 0; i < path.size(); ++i) {
+                    if (!cur->is_object() || !cur->contains(path[i]) ||
+                        !(*cur)[path[i]].is_object()) return nlohmann::json();
+                    cur = &(*cur)[path[i]];
+                    if (i + 1 < path.size()) {
+                        if (!cur->contains("parts") || !(*cur)["parts"].is_object())
+                            return nlohmann::json();
+                        cur = &(*cur)["parts"];
+                    }
+                }
+                if (cur->is_object() && cur->contains("parts") &&
+                    (*cur)["parts"].is_object())
+                    return (*cur)["parts"];
+                return nlohmann::json::object();
+            };
+            auto writeNestedLeaf = [this](const PartPath& path,
+                                          const std::string& leafPath,
+                                          const nlohmann::json& value) {
+                writeNestedComponentPart(m_selectedId, path, leafPath, value);
+            };
+
+            // 组件部件 leaf 的颜色行：与普通控件一致，按 schema 的 colors 组态
+            // 生成 normal/hover/pressed/disabled；未显式设置的态回退 normal 显示。
+            auto renderPartColorRows = [&](const std::string& rowPrefix,
+                                           const std::string& schema,
+                                           const nlohmann::json& pd,
+                                           const std::string& onlyGroup,
+                                           const std::function<nlohmann::json(const std::string&)>& read,
+                                           const std::function<void(const std::string&, const nlohmann::json&)>& write) {
+                std::map<std::string, std::vector<std::string>> groups;
+                if (decls && decls->contains(schema))
+                    groups = resolveColorGroups(*decls, (*decls)[schema]);
+                if (groups.empty()) {
+                    for (const char* grp : { "background", "border", "text", "text-shadow" })
+                        groups[grp] = { "normal" };
+                }
+                for (const auto& [grp, states] : groups) {
+                    if (!onlyGroup.empty() && grp != onlyGroup) continue;
+                    for (const auto& st : states) {
+                        const std::string path = "colors." + grp + "." + st;
+                        if (!allowed(pd, path)) continue;
+                        nlohmann::json v = read(path);
+                        if (v.is_null() && st != "normal")
+                            v = read("colors." + grp + ".normal");
+                        std::string hex = "#00000000";
+                        if (v.is_string()) hex = v.get<std::string>();
+                        else if (v.is_object() && v.contains("normal") &&
+                                 v["normal"].is_string())
+                            hex = v["normal"].get<std::string>();
+                        const bool isNormal = (st == "normal");
+                        const std::string rowKey = rowPrefix + ":color:" + grp +
+                                                   (isNormal ? "" : ":" + st);
+                        const std::string labelKey = rowPrefix + ":color:" + grp +
+                                                     (isNormal ? ":lbl" : ":" + st + ":lbl");
+                        label(labelKey, grp + "." + st);
+                        Control pkCtl = takePoolRow(rowKey, [&] {
+                            return m_ui->CreateColorPicker(kPropInsetX, y, kColorRowW,
+                                                           kPropCtlH, hex.c_str());
+                        });
+                        pkCtl.SetRect(kPropInsetX, y, kColorRowW, kPropCtlH);
+                        pkCtl.SetBool(PropertyNames::kAllowExpression, 0);   // 部件色槽只写 hex
+                        pkCtl.SetString(PropertyNames::kColor, hex);
+                        pkCtl.SetCallback(PropertyNames::kEventColorChanged,
+                                          [this, path, write](const Event& e) {
+                            const UIColor c = e.GetChangedColor();
+                            char h[12];
+                            std::snprintf(h, sizeof(h), "#%02X%02X%02X%02X",
+                                          c.r, c.g, c.b, c.a);
+                            write(path, h);
+                        });
+                        m_compPropRows.push_back(pkCtl);
+                        m_dynamicRows.push_back(pkCtl);
+                        m_dynamicRowY.push_back(y);
+                        m_fixedWidthRows.insert(m_dynamicRows.size() - 1);
+                        y += kPropCtlH + kPropRowGap;
+                    }
+                }
+            };
+
+            // 部件字段分组（常规/背景色/边框色/字体及阴影/轮廓阴影）：
+            // 树模式下映射为子节点；默认收起，展开后才创建对应字段行。
+            auto renderPartFieldGroup = [&](const std::string& leafKey,
+                                            const std::string& group,
+                                            const std::string& title,
+                                            bool anyAllowed,
+                                            const std::string& parentGroup = std::string()) -> bool {
+                if (!anyAllowed) return false;
+                const std::string gkey = "comp:fieldgrp:" + leafKey + "#" + group;
+                const bool expanded = m_expandedCompPartFieldGroups.count(gkey) != 0;
+                if (m_treePropsActive) {
+                    m_compFieldGroupNodes.push_back(
+                        { m_dynamicRows.size(), leafKey, group, title, parentGroup });
+                    return expanded;
+                }
+                Control hb = takePoolRow(gkey, [&] {
+                    return m_ui->CreateButton(u8"", kPropInsetX, y, rowW, kPropCtlH);
+                });
+                hb.SetRect(kPropInsetX, y, rowW, kPropCtlH);
+                hb.SetString(PropertyNames::kCaption,
+                             (expanded ? u8"[-] " : u8"[+] ") + title);
+                hb.SetStateColor(PropertyNames::kBackground,
+                                 UIStateColor{kPropPanelBg, kPropPanelBg,
+                                              kPropPanelBg, kPropPanelBg});
+                hb.SetStateColor(PropertyNames::kBorder,
+                                 UIStateColor{kPropPanelBg, kPropPanelBg,
+                                              kPropPanelBg, kPropPanelBg});
+                hb.SetStateColor(PropertyNames::kText,
+                                 UIStateColor{UIColor{0xB8, 0xB8, 0xB8, 255},
+                                              UIColor{0xE8, 0xE8, 0xE8, 255},
+                                              UIColor{0xE8, 0xE8, 0xE8, 255},
+                                              UIColor{0x90, 0x90, 0x90, 255}});
+                hb.SetCallback(PropertyNames::kEventClick, [this, gkey](const Event&) {
+                    if (m_expandedCompPartFieldGroups.count(gkey))
+                        m_expandedCompPartFieldGroups.erase(gkey);
+                    else
+                        m_expandedCompPartFieldGroups.insert(gkey);
+                    rebuildDynamicRows();
+                });
+                m_compPropRows.push_back(hb);
+                m_dynamicRows.push_back(hb);
+                m_dynamicRowY.push_back(y);
+                y += kPropCtlH + kPropRowGap;
+                return expanded;
+            };
+
+            // 部件阴影行：shadow（文本阴影）+ text-shadow-blur + box-shadow（外阴影/三态）。
+            auto renderPartShadowRows = [&](const std::string& rowPrefix,
+                                            const std::string& leafKey,
+                                            const std::string& schema,
+                                            const nlohmann::json& pd,
+                                            bool includeText,
+                                            bool includeBox,
+                                            const std::function<nlohmann::json(const std::string&)>& read,
+                                            const std::function<void(const std::string&, const nlohmann::json&)>& write) {
+                auto makeNum = [&](const std::string& key, const std::string& title,
+                                   float init, float minV, float maxV,
+                                   const std::function<void(float)>& commit) {
+                    label(rowPrefix + ":" + key + ":lbl", title);
+                    Control nud = takePoolRow(rowPrefix + ":" + key, [&] {
+                        return m_ui->CreateNumericUpDown(kPropInsetX, y, rowW, kPropCtlH);
+                    });
+                    nud.SetRect(kPropInsetX, y, rowW, kPropCtlH);
+                    nud.SetFloat(PropertyNames::kStep, 1.0f);
+                    nud.SetFloat(PropertyNames::kRangeMin, minV);
+                    nud.SetFloat(PropertyNames::kRangeMax, maxV);
+                    nud.SetFloat(PropertyNames::kValue, init);
+                    nud.SetCallback(PropertyNames::kEventValueChanged,
+                                    [this, commit](const Event& e) {
+                        if (m_propSync) return;
+                        commit(e.GetValueChanged());
+                    });
+                    m_compPropRows.push_back(nud);
+                    m_dynamicRows.push_back(nud);
+                    m_dynamicRowY.push_back(y);
+                    y += kPropCtlH + kPropRowGap;
+                };
+                auto makeColor = [&](const std::string& key, const std::string& title,
+                                     const std::string& hex,
+                                     const std::function<void(const std::string&)>& commit) {
+                    label(rowPrefix + ":" + key + ":lbl", title);
+                    Control cp = takePoolRow(rowPrefix + ":" + key, [&] {
+                        return m_ui->CreateColorPicker(kPropInsetX, y, kColorRowW,
+                                                       kPropCtlH, hex.c_str());
+                    });
+                    cp.SetRect(kPropInsetX, y, kColorRowW, kPropCtlH);
+                    cp.SetBool(PropertyNames::kAllowExpression, 0);
+                    cp.SetString(PropertyNames::kColor, hex);
+                    cp.SetCallback(PropertyNames::kEventColorChanged,
+                                   [this, commit](const Event& e) {
+                        if (m_propSync) return;
+                        const UIColor c = e.GetChangedColor();
+                        char h[12];
+                        std::snprintf(h, sizeof(h), "#%02X%02X%02X%02X",
+                                      c.r, c.g, c.b, c.a);
+                        commit(h);
+                    });
+                    m_compPropRows.push_back(cp);
+                    m_dynamicRows.push_back(cp);
+                    m_dynamicRowY.push_back(y);
+                    m_fixedWidthRows.insert(m_dynamicRows.size() - 1);
+                    y += kPropCtlH + kPropRowGap;
+                };
+
+                // shadow：模型可写 bool 或 {enabled,offset:{x,y},blur}；统一写对象。
+                if (includeText) {
+                const bool anyShadow =
+                    allowed(pd, "shadow.enabled") || allowed(pd, "shadow.offset.x") ||
+                    allowed(pd, "shadow.offset.y") || allowed(pd, "shadow.blur");
+                if (anyShadow) {
+                    nlohmann::json sh = read("shadow");
+                    const bool shObj = sh.is_object();
+                    auto shadowSet = [write](const std::string& field,
+                                             const nlohmann::json& value) {
+                        write("shadow." + field, value);
+                    };
+                    if (allowed(pd, "shadow.enabled")) {
+                        const bool on = sh.is_boolean()
+                            ? sh.get<bool>()
+                            : (shObj && sh.value("enabled", false));
+                        label(rowPrefix + ":shadow:enabled:lbl", u8"shadow.enabled");
+                        Control ck = takePoolRow(rowPrefix + ":shadow:enabled", [&] {
+                            return m_ui->CreateCheckBox("", kPropInsetX, y, 24, kPropCheckH);
+                        });
+                        ck.SetRect(kPropInsetX, y, 24, kPropCheckH);
+                        ck.SetBool(PropertyNames::kTriState, false);
+                        ck.SetBool(PropertyNames::kChecked, on);
+                        ck.SetCallback(PropertyNames::kEventCheckChanged,
+                                       [this, shadowSet](const Event& e) {
+                            if (m_propSync) return;
+                            shadowSet("enabled", e.GetCheckState() != 0);
+                        });
+                        m_compPropRows.push_back(ck);
+                        m_dynamicRows.push_back(ck);
+                        m_dynamicRowY.push_back(y);
+                        y += kPropCheckH + kPropRowGap;
+                    }
+                    auto shNum = [&](const std::string& field, const std::string& title,
+                                     float init, float minV, float maxV) {
+                        if (!allowed(pd, "shadow." + field)) return;
+                        nlohmann::json v = shObj ? getPath(sh, field) : nlohmann::json();
+                        float f = v.is_number() ? v.get<float>() : init;
+                        makeNum("shadow:" + field, title, f, minV, maxV,
+                                [shadowSet, field](float x) {
+                            shadowSet(field, x);
+                        });
+                    };
+                    shNum("offset.x", u8"shadow.offset.x", 1.0f, -256.0f, 256.0f);
+                    shNum("offset.y", u8"shadow.offset.y", 1.0f, -256.0f, 256.0f);
+                    shNum("blur", u8"shadow.blur", 0.0f, 0.0f, 64.0f);
+                }
+                if (schema == "label" && allowed(pd, "text-shadow-blur")) {
+                    nlohmann::json v = read("text-shadow-blur");
+                    makeNum("text-shadow-blur", u8"text-shadow-blur",
+                            v.is_number() ? v.get<float>() : 0.0f, 0.0f, 64.0f,
+                            [write](float x) { write("text-shadow-blur", x); });
+                }
+                }
+
+                // box-shadow：color + offsets/blur/spread + hover/pressed/disabled。
+                if (includeBox) {
+                const bool anyBox = allowed(pd, "box-shadow.color") ||
+                                    allowed(pd, "box-shadow.offset-x") ||
+                                    allowed(pd, "box-shadow.offset-y") ||
+                                    allowed(pd, "box-shadow.blur") ||
+                                    allowed(pd, "box-shadow.spread") ||
+                                    boxStateAllowed(pd, "hover") ||
+                                    boxStateAllowed(pd, "pressed") ||
+                                    boxStateAllowed(pd, "disabled");
+                if (anyBox) {
+                    nlohmann::json box = read("box-shadow");
+                    const bool boxObj = box.is_object();
+                    auto boxSet = [write](const std::string& field,
+                                          const nlohmann::json& value) {
+                        write("box-shadow." + field, value);
+                    };
+                    if (allowed(pd, "box-shadow.color")) {
+                        nlohmann::json v = boxObj ? getPath(box, "color") : nlohmann::json();
+                        std::string hex = v.is_string() ? v.get<std::string>() : "#00000066";
+                        makeColor("box-shadow:color", u8"box-shadow.color", hex,
+                                  [boxSet](const std::string& h) {
+                            boxSet("color", h);
+                        });
+                    }
+                    auto boxNum = [&](const std::string& field, const std::string& title,
+                                      float init, float minV, float maxV) {
+                        if (!allowed(pd, "box-shadow." + field)) return;
+                        nlohmann::json v = boxObj ? getPath(box, field) : nlohmann::json();
+                        float f = v.is_number() ? v.get<float>() : init;
+                        makeNum("box-shadow:" + field, title, f, minV, maxV,
+                                [boxSet, field](float x) {
+                            boxSet(field, x);
+                        });
+                    };
+                    boxNum("offset-x", u8"box-shadow.offset-x", 0.0f, -256.0f, 256.0f);
+                    boxNum("offset-y", u8"box-shadow.offset-y", 0.0f, -256.0f, 256.0f);
+                    boxNum("blur", u8"box-shadow.blur", 0.0f, 0.0f, 64.0f);
+                    boxNum("spread", u8"box-shadow.spread", 0.0f, 0.0f, 64.0f);
+
+                    static const char* kStates[] = { "hover", "pressed", "disabled" };
+                    for (const char* st : kStates) {
+                        const std::string state = st;
+                        if (!boxStateAllowed(pd, st)) continue;
+                        if (!renderPartFieldGroup(
+                                leafKey, "box-shadow-" + state,
+                                u8"轮廓阴影 · " + state, true, "box-shadow"))
+                            continue;
+                        nlohmann::json sv = boxObj ? getPath(box, state) : nlohmann::json();
+                        const bool stateObj = sv.is_object();
+                        auto stateSet = [boxSet, state](const std::string& field,
+                                                        const nlohmann::json& value) {
+                            boxSet(state + "." + field, value);
+                        };
+                        auto stateColor = [&](const std::string& sub, const std::string& title,
+                                              const std::string& defHex) {
+                            if (!allowed(pd, "box-shadow." + state + "." + sub)) return;
+                            nlohmann::json v = stateObj ? getPath(sv, sub) : nlohmann::json();
+                            std::string hex = v.is_string() ? v.get<std::string>() : defHex;
+                            makeColor("box-shadow:" + state + ":" + sub, title, hex,
+                                      [stateSet, sub](const std::string& h) {
+                                stateSet(sub, h);
+                            });
+                        };
+                        auto stateNum = [&](const std::string& sub, const std::string& title,
+                                            float init, float minV, float maxV) {
+                            if (!allowed(pd, "box-shadow." + state + "." + sub)) return;
+                            nlohmann::json v = stateObj ? getPath(sv, sub) : nlohmann::json();
+                            float f = v.is_number() ? v.get<float>() : init;
+                            makeNum("box-shadow:" + state + ":" + sub, title, f, minV, maxV,
+                                    [stateSet, sub](float x) { stateSet(sub, x); });
+                        };
+                        stateColor("color", u8"box-shadow." + state + u8".color", "#00000066");
+                        stateNum("offset-x", u8"box-shadow." + state + u8".offset-x",
+                                 0.0f, -256.0f, 256.0f);
+                        stateNum("offset-y", u8"box-shadow." + state + u8".offset-y",
+                                 0.0f, -256.0f, 256.0f);
+                        stateNum("blur", u8"box-shadow." + state + u8".blur",
+                                 0.0f, 0.0f, 64.0f);
+                        stateNum("spread", u8"box-shadow." + state + u8".spread",
+                                 0.0f, 0.0f, 64.0f);
+                    }
+                }
+                }
+            };
+
+            auto renderNestedLeaf = [&](const PartPath& path, const nlohmann::json& pd,
+                                        const std::string& schema,
+                                        const nlohmann::json& templateChild) {
+                const std::string pk = pathKeyOf(path);
+                const nlohmann::json resolvedTemplateChild = substitutePartProps(templateChild);
+                auto readLeaf = [&](const std::string& leafPath) {
+                    nlohmann::json v = readNestedLeaf(path, leafPath);
+                    if (!v.is_null()) return v;
+                    if (resolvedTemplateChild.is_object())
+                        return getLeafPath(resolvedTemplateChild, leafPath);
+                    return nlohmann::json();
+                };
+                auto writeLeaf = [this, path, writeNestedLeaf](
+                                     const std::string& leafPath,
+                                     const nlohmann::json& value) {
+                    writeNestedLeaf(path, leafPath, value);
+                };
+                const std::string rowPrefix = "comp:nested:" + pk;
+                const bool anyCommon = allowed(pd, "caption") ||
+                    (schema == "label" && allowed(pd, "alignment"));
+                const bool anyFont = allowed(pd, "font") || allowed(pd, "font-size") ||
+                    allowed(pd, "font.size");
+                const bool anyBackground = allowed(pd, "colors.background");
+                const bool anyBorder = allowed(pd, "colors.border") ||
+                    ((schema == "button" || schema == "panel") && allowed(pd, "border-visible"));
+                const bool anyTextShadow = allowed(pd, "colors.text") ||
+                    allowed(pd, "colors.text-shadow") ||
+                    allowed(pd, "shadow.enabled") || allowed(pd, "shadow.offset.x") ||
+                    allowed(pd, "shadow.offset.y") || allowed(pd, "shadow.blur") ||
+                    (schema == "label" && allowed(pd, "text-shadow-blur"));
+                const bool anyBox = allowed(pd, "box-shadow.color") ||
+                    allowed(pd, "box-shadow.offset-x") || allowed(pd, "box-shadow.offset-y") ||
+                    allowed(pd, "box-shadow.blur") || allowed(pd, "box-shadow.spread") ||
+                    boxStateAllowed(pd, "hover") || boxStateAllowed(pd, "pressed") ||
+                    boxStateAllowed(pd, "disabled");
+
+                const bool gCommon = renderPartFieldGroup(
+                    pk, "common", u8"常规", anyCommon || anyFont);
+                if (gCommon) {
+                if (allowed(pd, "caption")) {
+                    label("comp:nested:" + pk + ":caption:lbl", u8"文本");
+                    Control eb = takePoolRow("comp:nested:" + pk + ":caption", [&] {
+                        return m_ui->CreateEditBox(kPropInsetX, y, rowW, kPropCtlH);
+                    });
+                    eb.SetRect(kPropInsetX, y, rowW, kPropCtlH);
+                    nlohmann::json v = readLeaf("caption");
+                    eb.SetString(PropertyNames::kTextContent,
+                                 v.is_string() ? v.get<std::string>() : std::string());
+                    eb.SetCallback(PropertyNames::kEventTextChanged,
+                                   [this, path, writeLeaf](const Event& e) {
+                        writeLeaf("caption", e.GetTextChanged());
+                    });
+                    m_compPropRows.push_back(eb);
+                    m_dynamicRows.push_back(eb);
+                    m_dynamicRowY.push_back(y);
+                    y += kPropCtlH + kPropRowGap;
+                }
+                if (allowed(pd, "font")) {
+                    label("comp:nested:" + pk + ":font:lbl", u8"字体");
+                    const auto fontNames = UICornerstone::UICornerstone::GetFontNames();
+                    nlohmann::json v = readLeaf("font.name");
+                    std::string curFont;
+                    if (v.is_string()) curFont = v.get<std::string>();
+                    else {
+                        v = readLeaf("font");
+                        if (v.is_string()) curFont = v.get<std::string>();
+                        else if (v.is_object() && v.contains("name") && v["name"].is_string())
+                            curFont = v["name"].get<std::string>();
+                    }
+                    curFont = normalizeFontName(curFont);
+                    Control fcb = takePoolRow("comp:nested:" + pk + ":font", [&] {
+                        Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, kPropCtlH);
+                        for (const auto& fn : fontNames) m_ui->ComboBoxAddItem(c, fn, fn);
+                        return c;
+                    });
+                    fcb.SetRect(kPropInsetX, y, rowW, kPropCtlH);
+                    int fi = -1;
+                    for (int i = 0; i < (int)fontNames.size(); ++i)
+                        if (ieqNoCase(curFont, fontNames[(size_t)i])) { fi = i; break; }
+                    if (fi < 0 && !fontNames.empty()) fi = 0;
+                    fcb.SetInt(PropertyNames::kSelectedIndex, fi);
+                    fcb.SetCallback(PropertyNames::kEventSelectionChanged,
+                                    [this, path, fontNames, fcb, writeLeaf](const Event&) {
+                        if (m_propSync) return;
+                        const int sel = fcb.GetInt(PropertyNames::kSelectedIndex);
+                        if (sel < 0 || sel >= (int)fontNames.size()) return;
+                        writeLeaf("font.name",
+                                  normalizeFontName(fontNames[(size_t)sel]));
+                    });
+                    m_compPropRows.push_back(fcb);
+                    m_dynamicRows.push_back(fcb);
+                    m_dynamicRowY.push_back(y);
+                    y += kPropCtlH + kPropRowGap;
+                }
+                if (allowed(pd, "font-size")) {
+                    label("comp:nested:" + pk + ":font-size:lbl", u8"字号");
+                    nlohmann::json v = readLeaf("font-size");
+                    int curSize = v.is_number() ? (int)v.get<float>() : 0;
+                    if (curSize <= 0) {
+                        v = readLeaf("font.size");
+                        if (v.is_number()) curSize = (int)v.get<float>();
+                    }
+                    if (curSize <= 0) curSize = 14;
+                    Control nud = takePoolRow("comp:nested:" + pk + ":font-size", [&] {
+                        return m_ui->CreateNumericUpDown(kPropInsetX, y, rowW, kPropCtlH);
+                    });
+                    nud.SetRect(kPropInsetX, y, rowW, kPropCtlH);
+                    nud.SetFloat(PropertyNames::kStep, 1.0f);
+                    nud.SetInt(PropertyNames::kDecimals, 0);
+                    nud.SetFloat(PropertyNames::kValue, (float)curSize);
+                    nud.SetCallback(PropertyNames::kEventValueChanged,
+                                    [this, path, writeLeaf](const Event& e) {
+                        if (m_propSync) return;
+                        writeLeaf("font-size", (int)e.GetValueChanged());
+                    });
+                    m_compPropRows.push_back(nud);
+                    m_dynamicRows.push_back(nud);
+                    m_dynamicRowY.push_back(y);
+                    y += kPropCtlH + kPropRowGap;
+                }
+                if (schema == "label" && allowed(pd, "alignment")) {
+                    label("comp:nested:" + pk + ":alignment:lbl", u8"对齐");
+                    static const char* kAlignNames[] = {
+                        "top-left", "top-center", "top-right",
+                        "mid-left", "center", "mid-right",
+                        "bottom-left", "bottom-center", "bottom-right" };
+                    nlohmann::json v = readLeaf("alignment");
+                    std::string cur = v.is_string() ? v.get<std::string>() : "mid-left";
+                    Control acb = takePoolRow("comp:nested:" + pk + ":alignment", [&] {
+                        Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, kPropCtlH);
+                        for (const char* a : kAlignNames) m_ui->ComboBoxAddItem(c, a, a);
+                        return c;
+                    });
+                    acb.SetRect(kPropInsetX, y, rowW, kPropCtlH);
+                    int ai = 3;
+                    for (int i = 0; i < 9; ++i)
+                        if (cur == kAlignNames[i]) { ai = i; break; }
+                    acb.SetInt(PropertyNames::kSelectedIndex, ai);
+                    acb.SetCallback(PropertyNames::kEventSelectionChanged,
+                                    [this, path, acb, writeLeaf](const Event&) {
+                        if (m_propSync) return;
+                        static const char* names[] = {
+                            "top-left", "top-center", "top-right",
+                            "mid-left", "center", "mid-right",
+                            "bottom-left", "bottom-center", "bottom-right" };
+                        const int idx = acb.GetInt(PropertyNames::kSelectedIndex);
+                        if (idx >= 0 && idx < 9)
+                            writeLeaf("alignment", names[idx]);
+                    });
+                    m_compPropRows.push_back(acb);
+                    m_dynamicRows.push_back(acb);
+                    m_dynamicRowY.push_back(y);
+                    y += kPropCtlH + kPropRowGap;
+                }
+                }   // gCommon
+                if (renderPartFieldGroup(pk, "background", u8"背景色", anyBackground)) {
+                    renderPartColorRows(rowPrefix, schema, pd, "background",
+                        [&](const std::string& leafPath) { return readLeaf(leafPath); },
+                        [writeLeaf](const std::string& leafPath, const nlohmann::json& value) {
+                            writeLeaf(leafPath, value);
+                        });
+                }
+                if (renderPartFieldGroup(pk, "border", u8"边框色", anyBorder)) {
+                    renderPartColorRows(rowPrefix, schema, pd, "border",
+                        [&](const std::string& leafPath) { return readLeaf(leafPath); },
+                        [writeLeaf](const std::string& leafPath, const nlohmann::json& value) {
+                            writeLeaf(leafPath, value);
+                        });
+                    if ((schema == "button" || schema == "panel") && allowed(pd, "border-visible")) {
+                        label(rowPrefix + ":border:lbl", u8"显示边框");
+                        nlohmann::json v = readLeaf("border-visible");
+                        const bool on = v.is_boolean() ? v.get<bool>() : true;
+                        Control ck = takePoolRow(rowPrefix + ":border", [&] {
+                            return m_ui->CreateCheckBox("", kPropInsetX, y, 24, kPropCheckH);
+                        });
+                        ck.SetRect(kPropInsetX, y, 24, kPropCheckH);
+                        ck.SetBool(PropertyNames::kTriState, false);
+                        ck.SetBool(PropertyNames::kChecked, on);
+                        ck.SetCallback(PropertyNames::kEventCheckChanged,
+                                       [this, path, writeLeaf](const Event& e) {
+                            if (m_propSync) return;
+                            writeLeaf("border-visible", e.GetCheckState() != 0);
+                        });
+                        m_compPropRows.push_back(ck);
+                        m_dynamicRows.push_back(ck);
+                        m_dynamicRowY.push_back(y);
+                        y += kPropCheckH + kPropRowGap;
+                    }
+                }
+                if (renderPartFieldGroup(pk, "font", u8"字体及阴影", anyTextShadow)) {
+                    renderPartColorRows(rowPrefix, schema, pd, "text",
+                        [&](const std::string& leafPath) { return readLeaf(leafPath); },
+                        [writeLeaf](const std::string& leafPath, const nlohmann::json& value) {
+                            writeLeaf(leafPath, value);
+                        });
+                    renderPartColorRows(rowPrefix, schema, pd, "text-shadow",
+                        [&](const std::string& leafPath) { return readLeaf(leafPath); },
+                        [writeLeaf](const std::string& leafPath, const nlohmann::json& value) {
+                            writeLeaf(leafPath, value);
+                        });
+                    renderPartShadowRows(rowPrefix, pk, schema, pd, true, false,
+                                         readLeaf, writeLeaf);
+                }
+                if (renderPartFieldGroup(pk, "box-shadow", u8"轮廓阴影", anyBox)) {
+                    renderPartShadowRows(rowPrefix, pk, schema, pd, false, true,
+                                         readLeaf, writeLeaf);
+                }
+            };
+
+            std::function<void(const PartPath&, const std::string&)> renderNestedComponent;
+            renderNestedComponent = [&](const PartPath& path, const std::string& compType) {
+                if (path.size() > 8) {
+                    label("comp:nested:" + pathKeyOf(path) + ":depth",
+                          u8"嵌套部件超过 8 层，已停止展开");
+                    return;
+                }
+                if (!m_components.contains(compType)) {
+                    label("comp:nested:" + pathKeyOf(path) + ":missing",
+                          pathKeyOf(path) + u8"（组件定义缺失；旧值保留）");
+                    return;
+                }
+                const nlohmann::json cdef = m_components[compType];
+                const nlohmann::json cparts = cdef.value("parts", nlohmann::json::object());
+                if (!cparts.is_object() || cparts.empty()) return;
+                const auto orderedParts = orderedComponentPartNames(
+                    cparts, cdef.value("template", nlohmann::json::object()));
+                for (const auto& partName : orderedParts) {
+                    const auto& pd = cparts[partName];
+                    if (!pd.is_object()) continue;
+                    const std::string id = pd.value("id", std::string());
+                    const std::string schema = pd.value("schema", std::string());
+                    PartPath childPath = path;
+                    childPath.push_back(partName);
+                    const std::string pk = pathKeyOf(childPath);
+                    const nlohmann::json targetChild = resolveLeafTemplate(childPath);
+                    if (!targetChild.is_object()) {
+                        label("comp:nested:" + pk + ":orphan",
+                              pk + u8"（目标缺失：" + id + u8"；旧值保留）");
+                        continue;
+                    }
+                    if (m_components.contains(schema)) {
+                        const std::string gkey = "comp:" + pk;
+                        const bool expanded = m_expandedCompPartGroups.count(gkey) != 0;
+                        Control hb = takePoolRow("comp:nested:grp:" + pk, [&] {
+                            return m_ui->CreateButton(u8"", kPropInsetX, y, rowW, kPropCtlH);
+                        });
+                        hb.SetRect(kPropInsetX, y, rowW, kPropCtlH);
+                        hb.SetString(PropertyNames::kCaption,
+                                     (expanded ? u8"[-] " : u8"[+] ") +
+                                     partCaption(partName, id, schema));
+                        hb.SetStateColor(PropertyNames::kBackground,
+                                         UIStateColor{kPropPanelBg, kPropPanelBg,
+                                                      kPropPanelBg, kPropPanelBg});
+                        hb.SetStateColor(PropertyNames::kBorder,
+                                         UIStateColor{kPropPanelBg, kPropPanelBg,
+                                                      kPropPanelBg, kPropPanelBg});
+                        hb.SetStateColor(PropertyNames::kText,
+                                         UIStateColor{UIColor{0xB8, 0xB8, 0xB8, 255},
+                                                      UIColor{0xE8, 0xE8, 0xE8, 255},
+                                                      UIColor{0xE8, 0xE8, 0xE8, 255},
+                                                      UIColor{0x90, 0x90, 0x90, 255}});
+                        hb.SetCallback(PropertyNames::kEventClick,
+                                       [this, gkey](const Event&) {
+                            if (m_expandedCompPartGroups.count(gkey))
+                                m_expandedCompPartGroups.erase(gkey);
+                            else
+                                m_expandedCompPartGroups.insert(gkey);
+                            rebuildDynamicRows();
+                        });
+                        m_compPropRows.push_back(hb);
+                        m_dynamicRows.push_back(hb);
+                        m_dynamicRowY.push_back(y);
+                        y += kPropCtlH + kPropRowGap;
+                        if (!expanded) continue;
+                        renderNestedComponent(childPath, schema);
+                    } else {
+                        label("comp:nested:" + pk + ":lbl",
+                              partCaption(partName, id, schema));
+                        // 树模式下叶子默认收起：首次展开时才创建字段行
+                        if (!m_treePropsActive || m_expandedCompParts.count(pk))
+                            renderNestedLeaf(childPath, pd, schema, targetChild);
+                    }
+                }
+                // 实例里保留但目标组件已不再声明的嵌套键：结构 orphan，显示旧值提示。
+                const nlohmann::json nestedVal = nestedPartsAt(path);
+                if (nestedVal.is_object()) {
+                    for (auto nit = nestedVal.begin(); nit != nestedVal.end(); ++nit) {
+                        if (cparts.contains(nit.key())) continue;
+                        const std::string orphanPath = pathKeyOf(path) + "/" + nit.key();
+                        label("comp:nested:orphan:" + orphanPath,
+                              nit.key() + u8"（未声明/目标已删除；旧值保留）");
+                    }
+                }
+            };
+
+            const auto orderedTopParts = orderedComponentPartNames(partsDef, tmpl);
+            for (const auto& partName : orderedTopParts) {
+                const auto& pd = partsDef[partName];
+                if (!pd.is_object()) continue;
+                const std::string id = pd.value("id", std::string());
+                const std::string schema = pd.value("schema", std::string());
+                if (m_components.contains(schema)) {
+                    const std::string gkey = "comp:" + partName;
+                    const bool expanded = m_expandedCompPartGroups.count(gkey) != 0;
+                    Control hb = takePoolRow("comp:nested:grp:" + partName, [&] {
+                        return m_ui->CreateButton(u8"", kPropInsetX, y, rowW, kPropCtlH);
+                    });
+                    hb.SetRect(kPropInsetX, y, rowW, kPropCtlH);
+                    hb.SetString(PropertyNames::kCaption,
+                                 (expanded ? u8"[-] " : u8"[+] ") +
+                                 partCaption(partName, id, schema));
+                    hb.SetStateColor(PropertyNames::kBackground,
+                                     UIStateColor{kPropPanelBg, kPropPanelBg,
+                                                  kPropPanelBg, kPropPanelBg});
+                    hb.SetStateColor(PropertyNames::kBorder,
+                                     UIStateColor{kPropPanelBg, kPropPanelBg,
+                                                  kPropPanelBg, kPropPanelBg});
+                    hb.SetStateColor(PropertyNames::kText,
+                                     UIStateColor{UIColor{0xB8, 0xB8, 0xB8, 255},
+                                                  UIColor{0xE8, 0xE8, 0xE8, 255},
+                                                  UIColor{0xE8, 0xE8, 0xE8, 255},
+                                                  UIColor{0x90, 0x90, 0x90, 255}});
+                    hb.SetCallback(PropertyNames::kEventClick,
+                                   [this, gkey](const Event&) {
+                        if (m_expandedCompPartGroups.count(gkey))
+                            m_expandedCompPartGroups.erase(gkey);
+                        else
+                            m_expandedCompPartGroups.insert(gkey);
+                        rebuildDynamicRows();
+                    });
+                    m_compPropRows.push_back(hb);
+                    m_dynamicRows.push_back(hb);
+                    m_dynamicRowY.push_back(y);
+                    y += kPropCtlH + kPropRowGap;
+                    if (expanded) renderNestedComponent(PartPath{partName}, schema);
+                    continue;
+                }
+                if (!findTemplateChild(id)) {
+                    label("comp:part:lbl:" + partName + ":orphan",
+                          partName + "（目标缺失：" + id + u8"；旧值保留）");
+                    continue;
+                }
+                label("comp:part:lbl:" + partName,
+                      partCaption(partName, id, schema));
+
+                // 树模式下叶子默认收起：首次展开时才创建字段行（避免一次建满所有节点）
+                if (!m_treePropsActive || m_expandedCompParts.count(partName)) {
+                    const std::string rowPrefix = "comp:part:" + partName;
+                    const bool anyCommon = allowed(pd, "caption") ||
+                        (schema == "label" && allowed(pd, "alignment"));
+                    const bool anyFont = allowed(pd, "font") || allowed(pd, "font-size") ||
+                        allowed(pd, "font.size");
+                    const bool anyBackground = allowed(pd, "colors.background");
+                    const bool anyBorder = allowed(pd, "colors.border") ||
+                        ((schema == "button" || schema == "panel") && allowed(pd, "border-visible"));
+                    const bool anyTextShadow = allowed(pd, "colors.text") ||
+                        allowed(pd, "colors.text-shadow") ||
+                        allowed(pd, "shadow.enabled") || allowed(pd, "shadow.offset.x") ||
+                        allowed(pd, "shadow.offset.y") || allowed(pd, "shadow.blur") ||
+                        (schema == "label" && allowed(pd, "text-shadow-blur"));
+                    const bool anyBox = allowed(pd, "box-shadow.color") ||
+                        allowed(pd, "box-shadow.offset-x") ||
+                        allowed(pd, "box-shadow.offset-y") ||
+                        allowed(pd, "box-shadow.blur") || allowed(pd, "box-shadow.spread") ||
+                        boxStateAllowed(pd, "hover") || boxStateAllowed(pd, "pressed") ||
+                        boxStateAllowed(pd, "disabled");
+
+                    const bool gCommon = renderPartFieldGroup(
+                        partName, "common", u8"常规", anyCommon || anyFont);
+                    if (gCommon) {
+                    if (allowed(pd, "caption")) {
+                        label("comp:part:lbl:" + partName + ":caption", u8"文本");
+                        nlohmann::json v = readPartPath(partName, id, "caption");
+                        Control eb = takePoolRow("comp:part:" + partName + ":caption", [&] {
+                            return m_ui->CreateEditBox(kPropInsetX, y, rowW, kPropCtlH);
+                        });
+                        eb.SetRect(kPropInsetX, y, rowW, kPropCtlH);
+                        eb.SetString(PropertyNames::kTextContent,
+                                     v.is_string() ? v.get<std::string>() : std::string());
+                        eb.SetCallback(PropertyNames::kEventTextChanged,
+                                       [this, partName, writePartPath](const Event& e) {
+                            writePartPath(partName, "caption", e.GetTextChanged());
+                        });
+                        m_compPropRows.push_back(eb);
+                        m_dynamicRows.push_back(eb);
+                        m_dynamicRowY.push_back(y);
+                        y += kPropCtlH + kPropRowGap;
+                    }
+
+                    if (allowed(pd, "font")) {
+                        label("comp:part:lbl:" + partName + ":font", u8"字体");
+                        const auto fontNames = UICornerstone::UICornerstone::GetFontNames();
+                        nlohmann::json v = readPartPath(partName, id, "font.name");
+                        std::string curFont;
+                        if (v.is_string()) curFont = v.get<std::string>();
+                        else {
+                            v = readPartPath(partName, id, "font");
+                            if (v.is_string()) curFont = v.get<std::string>();
+                            else if (v.is_object() && v.contains("name") && v["name"].is_string())
+                                curFont = v["name"].get<std::string>();
+                        }
+                        curFont = normalizeFontName(curFont);
+                        Control fcb = takePoolRow("comp:part:" + partName + ":font", [&] {
+                            Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, kPropCtlH);
+                            for (const auto& fn : fontNames) m_ui->ComboBoxAddItem(c, fn, fn);
+                            return c;
+                        });
+                        fcb.SetRect(kPropInsetX, y, rowW, kPropCtlH);
+                        int fi = -1;
+                        for (int i = 0; i < (int)fontNames.size(); ++i)
+                            if (ieqNoCase(curFont, fontNames[(size_t)i])) { fi = i; break; }
+                        if (fi < 0 && !fontNames.empty()) fi = 0;
+                        fcb.SetInt(PropertyNames::kSelectedIndex, fi);
+                        fcb.SetCallback(PropertyNames::kEventSelectionChanged,
+                                        [this, partName, fontNames, fcb, writePartPath](const Event&) {
+                            if (m_propSync) return;
+                            const int sel = fcb.GetInt(PropertyNames::kSelectedIndex);
+                            if (sel < 0 || sel >= (int)fontNames.size()) return;
+                            writePartPath(partName, "font.name",
+                                          normalizeFontName(fontNames[(size_t)sel]));
+                        });
+                        m_compPropRows.push_back(fcb);
+                        m_dynamicRows.push_back(fcb);
+                        m_dynamicRowY.push_back(y);
+                        y += kPropCtlH + kPropRowGap;
+                    }
+
+                    if (allowed(pd, "font-size") || allowed(pd, "font.size")) {
+                        label("comp:part:lbl:" + partName + ":font-size", u8"字号");
+                        nlohmann::json v = readPartPath(partName, id, "font-size");
+                        if (v.is_null()) v = readPartPath(partName, id, "font.size");
+                        int curSize = v.is_number() ? (int)v.get<float>() : 0;
+                        if (curSize <= 0) {
+                            v = readPartPath(partName, id, "font");
+                            if (v.is_object() && v.contains("size") && v["size"].is_number())
+                                curSize = (int)v["size"].get<float>();
+                        }
+                        if (curSize <= 0) curSize = 14;
+                        Control nud = takePoolRow("comp:part:" + partName + ":font-size", [&] {
+                            return m_ui->CreateNumericUpDown(kPropInsetX, y, rowW, kPropCtlH);
+                        });
+                        nud.SetRect(kPropInsetX, y, rowW, kPropCtlH);
+                        nud.SetFloat(PropertyNames::kStep, 1.0f);
+                        nud.SetInt(PropertyNames::kDecimals, 0);
+                        nud.SetFloat(PropertyNames::kValue, (float)curSize);
+                        nud.SetCallback(PropertyNames::kEventValueChanged,
+                                        [this, partName, writePartPath](const Event& e) {
+                            if (m_propSync) return;
+                            writePartPath(partName, "font-size",
+                                          (int)e.GetValueChanged());
+                        });
+                        m_compPropRows.push_back(nud);
+                        m_dynamicRows.push_back(nud);
+                        m_dynamicRowY.push_back(y);
+                        y += kPropCtlH + kPropRowGap;
+                    }
+
+                    if (schema == "label" && allowed(pd, "alignment")) {
+                        label("comp:part:lbl:" + partName + ":alignment", u8"对齐");
+                        static const char* kAlignNames[] = {
+                            "top-left", "top-center", "top-right",
+                            "mid-left", "center", "mid-right",
+                            "bottom-left", "bottom-center", "bottom-right" };
+                        nlohmann::json v = readPartPath(partName, id, "alignment");
+                        std::string cur = v.is_string() ? v.get<std::string>() : "mid-left";
+                        Control acb = takePoolRow("comp:part:" + partName + ":alignment", [&] {
+                            Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, kPropCtlH);
+                            for (const char* a : kAlignNames) m_ui->ComboBoxAddItem(c, a, a);
+                            return c;
+                        });
+                        acb.SetRect(kPropInsetX, y, rowW, kPropCtlH);
+                        int ai = 3;
+                        for (int i = 0; i < 9; ++i)
+                            if (cur == kAlignNames[i]) { ai = i; break; }
+                        acb.SetInt(PropertyNames::kSelectedIndex, ai);
+                        acb.SetCallback(PropertyNames::kEventSelectionChanged,
+                                        [this, partName, acb, writePartPath](const Event&) {
+                            if (m_propSync) return;
+                            static const char* names[] = {
+                                "top-left", "top-center", "top-right",
+                                "mid-left", "center", "mid-right",
+                                "bottom-left", "bottom-center", "bottom-right" };
+                            const int idx = acb.GetInt(PropertyNames::kSelectedIndex);
+                            if (idx >= 0 && idx < 9)
+                                writePartPath(partName, "alignment", names[idx]);
+                        });
+                        m_compPropRows.push_back(acb);
+                        m_dynamicRows.push_back(acb);
+                        m_dynamicRowY.push_back(y);
+                        y += kPropCtlH + kPropRowGap;
+                    }
+                    }   // gCommon
+                    if (renderPartFieldGroup(partName, "background", u8"背景色",
+                                             anyBackground)) {
+                        renderPartColorRows(rowPrefix, schema, pd, "background",
+                            [&](const std::string& path) {
+                                return readPartPath(partName, id, path);
+                            },
+                            [writePartPath, partName](const std::string& path,
+                                                      const nlohmann::json& value) {
+                                writePartPath(partName, path, value);
+                            });
+                    }
+                    if (renderPartFieldGroup(partName, "border", u8"边框色", anyBorder)) {
+                        renderPartColorRows(rowPrefix, schema, pd, "border",
+                            [&](const std::string& path) {
+                                return readPartPath(partName, id, path);
+                            },
+                            [writePartPath, partName](const std::string& path,
+                                                      const nlohmann::json& value) {
+                                writePartPath(partName, path, value);
+                            });
+                        if ((schema == "button" || schema == "panel") && allowed(pd, "border-visible")) {
+                            label(rowPrefix + ":border:lbl", u8"显示边框");
+                            nlohmann::json v = readPartPath(partName, id, "border-visible");
+                            const bool on = v.is_boolean() ? v.get<bool>() : true;
+                            Control ck = takePoolRow(rowPrefix + ":border", [&] {
+                                return m_ui->CreateCheckBox("", kPropInsetX, y, 24,
+                                                            kPropCheckH);
+                            });
+                            ck.SetRect(kPropInsetX, y, 24, kPropCheckH);
+                            ck.SetBool(PropertyNames::kTriState, false);
+                            ck.SetBool(PropertyNames::kChecked, on);
+                            ck.SetCallback(PropertyNames::kEventCheckChanged,
+                                           [this, partName, writePartPath](const Event& e) {
+                                if (m_propSync) return;
+                                writePartPath(partName, "border-visible",
+                                              e.GetCheckState() != 0);
+                            });
+                            m_compPropRows.push_back(ck);
+                            m_dynamicRows.push_back(ck);
+                            m_dynamicRowY.push_back(y);
+                            y += kPropCheckH + kPropRowGap;
+                        }
+                    }
+                    if (renderPartFieldGroup(partName, "font", u8"字体及阴影",
+                                             anyTextShadow)) {
+                        renderPartColorRows(rowPrefix, schema, pd, "text",
+                            [&](const std::string& path) {
+                                return readPartPath(partName, id, path);
+                            },
+                            [writePartPath, partName](const std::string& path,
+                                                      const nlohmann::json& value) {
+                                writePartPath(partName, path, value);
+                            });
+                        renderPartColorRows(rowPrefix, schema, pd, "text-shadow",
+                            [&](const std::string& path) {
+                                return readPartPath(partName, id, path);
+                            },
+                            [writePartPath, partName](const std::string& path,
+                                                      const nlohmann::json& value) {
+                                writePartPath(partName, path, value);
+                            });
+                        renderPartShadowRows(
+                            rowPrefix, partName, schema, pd, true, false,
+                            [&](const std::string& path) {
+                                return readPartPath(partName, id, path);
+                            },
+                            [writePartPath, partName](const std::string& path,
+                                                      const nlohmann::json& value) {
+                                writePartPath(partName, path, value);
+                            });
+                    }
+                    if (renderPartFieldGroup(partName, "box-shadow", u8"轮廓阴影", anyBox)) {
+                        renderPartShadowRows(
+                            rowPrefix, partName, schema, pd, false, true,
+                            [&](const std::string& path) {
+                                return readPartPath(partName, id, path);
+                            },
+                            [writePartPath, partName](const std::string& path,
+                                                      const nlohmann::json& value) {
+                                writePartPath(partName, path, value);
+                            });
+                    }
+                }   // 叶子展开态
+            }
+        }
+    }
+
     m_dynScrollMax = (y + kPropInsetX) - viewH;
     if (m_dynScrollMax < 0) m_dynScrollMax = 0;
     if (m_dynScroll.IsValid()) {
         m_dynScroll.SetFloat(PropertyNames::kRangeMax, m_dynScrollMax > 0 ? m_dynScrollMax : 1.0f);
         m_dynScroll.SetFloat(PropertyNames::kValue, 0.0f);
-        m_dynScroll.SetBool(PropertyNames::kVisible, m_dynScrollMax > 0);
+        m_dynScroll.SetBool(PropertyNames::kVisible, !m_treePropsActive && m_dynScrollMax > 0);
     }
-    applyDynScroll(0.0f);
+    if (!m_treePropsActive) applyDynScroll(0.0f);
 }
 
 // Shape 顶层属性 → 图形类型生效性（引擎 Shape::draw 语义）。
@@ -5635,6 +7371,7 @@ void CanvasPane::rebuildDynamicRows() {
         ~TreeDeltaReset() { v.clear(); }
     } treeDeltaReset{ m_treeDeltas };
     m_compPropRows.clear();   // 行池复用：仅隐藏，不销毁（销毁随界面/程序结束 ✗）
+    m_compFieldGroupNodes.clear();
     m_dynamicRows.clear();
     m_dynamicRowY.clear();
     m_fixedWidthRows.clear();
@@ -5665,10 +7402,15 @@ void CanvasPane::rebuildDynamicRows() {
     PlacedControl* pc = placedById(m->props.id);
     if (!pc || !pc->ctl.IsValid()) { hideUnusedPoolRows(); return; }
     m_schemaType = m->props.type;   // 必须先于 tree/flat 判定（此前用上一个控件的类型）
-    if (isComponentType(m->props.type)) {   // 组件实例：props 动态行（输入/勾选 ✗）
-        m_treePropsActive = false;
-        setPropTreeMode(false);
+    if (isComponentType(m->props.type)) {   // 组件实例：props + parts，走 TreeView
+        ensurePropTree();
+        m_treePropsActive = m_propTree.IsValid();
+        setPropTreeMode(m_treePropsActive);
         buildComponentPropRows(*const_cast<ControlModel*>(m));
+        if (m_treePropsActive) {
+            setPropTreeMode(true);
+            buildPropertyTree();
+        }
         return;
     }
     // 普通控件：树行模式（bench/组件仍走原平铺行）；树创建失败则回退平铺。
@@ -5804,11 +7546,13 @@ void CanvasPane::rebuildDynamicRows() {
     std::string genKeys;
     // 分类折叠：分组标题行（扁平按钮）——点击展开/收起，收起组不创建行
     // （E 签名含折叠状态：切换组时重建、状态不变时同类 refresh 复用不受影响）
-    auto makeGroupHeader = [&](const std::string& name, float indent = 0.0f) {
+    auto makeGroupHeader = [&](const std::string& name, float indent = 0.0f,
+                               const std::string& displayIn = std::string()) {
+        const std::string display = displayIn.empty() ? name : displayIn;
         const bool collapsed = m_collapsedGroups.count(name) != 0;
         Control hb = takePoolRow("grp:" + name + (collapsed ? ":收" : ":开"), [&] {
             return m_ui->CreateButton(
-                std::string(collapsed ? "[+] " : "[-] ") + name, 0, 0, rowW - indent, kPropCtlH);
+                std::string(collapsed ? "[+] " : "[-] ") + display, 0, 0, rowW - indent, kPropCtlH);
         });
         hb.SetStateColor(PropertyNames::kBackground,
                          UIStateColor{kPropPanelBg, kPropPanelBg, kPropPanelBg, kPropPanelBg});
@@ -5866,245 +7610,6 @@ void CanvasPane::rebuildDynamicRows() {
         }), kvs.end());
     }
     // Dialog/ConfirmPopup 的按钮对象由专项文本行编辑，不再生成通用对象行。
-    if ((m_schemaType == "dialog" || m_schemaType == "confirm-popup") &&
-        m_selIds.size() == 1) {
-        kvs.erase(std::remove_if(kvs.begin(), kvs.end(), [](const auto& kv) {
-            return kv.first == "confirm-button" || kv.first == "cancel-button";
-        }), kvs.end());
-    }
-    // Dialog 的 button-order 使用专项枚举行（中文标签/固定顺序），
-    // 不再重复生成通用 enum 行。
-    if (m_schemaType == "dialog" && m_selIds.size() == 1) {
-        kvs.erase(std::remove_if(kvs.begin(), kvs.end(), [](const auto& kv) {
-            return kv.first == PropertyNames::kButtonOrder;
-        }), kvs.end());
-    }
-    // P2 多选：仅保留全部选中类型的共有键（同类型=全集；交集空则只有组标题/类型行）
-    if (m_selIds.size() > 1) {
-        std::set<std::string> common = schemaKeySet(defs, m->props.type);
-        for (size_t i = 0; i + 1 < m_selIds.size(); ++i) {
-            const ControlModel* mi = findModel(m_selIds[i]);
-            if (!mi) continue;
-            const std::set<std::string> ks = schemaKeySet(defs, mi->props.type);
-            std::set<std::string> inter;
-            for (const auto& k : common)
-                if (ks.count(k)) inter.insert(k);
-            common.swap(inter);
-        }
-        kvs.erase(std::remove_if(kvs.begin(), kvs.end(),
-                                 [&](const auto& kv) { return !common.count(kv.first); }),
-                  kvs.end());
-    }
-    // Shape：多图元分组优先于轮廓阴影（常用），其余控件仍为 阴影→多图元
-    const bool shapeGroupOrder = (m_schemaType == "shape");
-    auto groupOf = [shapeGroupOrder](const std::string& key) -> int {
-        if (key == "colors@background") return 0;                    // 背景色
-        if (key == "colors@close-button") return 0;                  // CR20261203004：关闭按钮背景并入背景色
-        if (key == "colors@border") return 1;                        // 边框色
-        if (key == "colors@text" || key == "colors@text-shadow") return 2;  // 字体及阴影
-        std::string p0 = jsonKeyToProp(key);
-        if (key == "text" || key == "font" || p0 == "font-size" ||
-            key == "text-shadow-blur") return 2;
-        if (key == "primitives") return 4;                           // 多图元（Shape 结构化列表）
-        if (key == "box-shadow") return shapeGroupOrder ? 5 : 4;      // 阴影
-        return 3;                                                    // 常规
-    };
-    std::stable_sort(kvs.begin(), kvs.end(), [&](const auto& a, const auto& b) {
-        const int ga = groupOf(a.first), gb = groupOf(b.first);
-        if (ga != gb) return ga < gb;
-        return !isPathLikeProp(jsonKeyToProp(a.first)) &&
-               isPathLikeProp(jsonKeyToProp(b.first));   // 组内：资源/路径类聚尾
-    });
-    int lastGroup = -1;   // 当前已呈现组序号（-1=尚未）
-    // 类型标识行（选中控件类型一目了然——首字母大写的 schema 类型名；多选显示计数）
-    if (!m_schemaType.empty()) {
-        std::string typeName;
-        if (m_selIds.size() > 1) {
-            typeName = u8"多选 ×" + std::to_string(m_selIds.size());
-        } else {
-            typeName = m_schemaType;
-            typeName[0] = std::toupper((unsigned char)typeName[0]);
-        }
-        Control lb = takePoolRow("type:" + typeName, [&] {
-            return m_ui->CreateLabel(typeName, kPropLblFont, 0, 0, rowW, kPropLblH);
-        });
-        lb.SetColor(PropertyNames::kText, UIColor{0xE8, 0xE8, 0xE8, 255});
-        lb.SetRect(kPropInsetX, y, rowW, kPropLblH);
-        m_dynamicRows.push_back(lb);
-        m_dynamicRowY.push_back(y);
-        y += kPropLblH + kPropRowGap;
-        ++rows;
-        genKeys += " [类型:" + typeName + "]";
-    }
-
-    if (m_schemaType == "context-menu" && m_selIds.size() == 1) {
-        makeLabel(u8"目标控件 id");
-        Control cb = takePoolRow("ctx:target", [&] {
-            return m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
-        });
-        cb.SetRect(kPropInsetX, y, rowW, ctlH);
-        cb.SetBool(PropertyNames::kEditable, true);   // 允许手填 id
-        cb.SetInt(PropertyNames::kFontSize, 18);
-        m_ui->ComboBoxClearItems(cb);   // 行池复用：必须清旧项，否则索引映射错位 ✗
-        std::vector<std::string> targetIds;
-        targetIds.push_back(m_benchId);
-        m_ui->ComboBoxAddItem(cb, u8"画布：" + m_benchId, m_benchId);
-        for (const auto& it : m_items) {
-            if (!it.model || it.model->props.id == m_selectedId) continue;
-            targetIds.push_back(it.model->props.id);
-            m_ui->ComboBoxAddItem(cb, it.model->props.id + u8"  [" + it.model->props.type + u8"]",
-                                  it.model->props.id);
-        }
-        auto it = m_contextMenuTargets.find(m_selectedId);
-        const std::string cur = it == m_contextMenuTargets.end() ? std::string() : it->second;
-        cb.SetString(PropertyNames::kTextContent, cur);
-        auto applyTarget = [this, cb](const std::string& targetIn) {
-            ControlModel* m = findModel(m_selectedId);
-            if (!m || m->props.type != "context-menu") return;
-            const std::string target = targetIn;
-            if (target.empty()) m_contextMenuTargets.erase(m_selectedId);
-            else if (target != m_benchId && !placedById(target)) {
-                setStatusHint(u8"ContextMenu 目标控件不存在：" + target);
-                return;
-            } else m_contextMenuTargets[m_selectedId] = target;
-            bindContextMenuTarget(m_selectedId);
-            commitUndo("ctx-target");
-        };
-        cb.SetCallback(PropertyNames::kEventSelectionChanged,
-                       [this, cb, applyTarget, targetIds](const Event&) {
-            const int idx = cb.GetInt(PropertyNames::kSelectedIndex);
-            const std::string target =
-                (idx >= 0 && idx < (int)targetIds.size()) ? targetIds[(size_t)idx]
-                                                         : cb.GetString(PropertyNames::kTextContent);
-            applyTarget(target);
-        });
-        cb.SetCallback(PropertyNames::kEventTextChanged,
-                       [this, cb, applyTarget](const Event&) {
-            applyTarget(cb.GetString(PropertyNames::kTextContent));
-        });
-        m_dynamicRows.push_back(cb);
-        m_dynamicRowY.push_back(y);
-        y += ctlH + rowGap;
-        ++rows;
-        genKeys += " ctx:target";
-    }
-
-
-    if ((m_schemaType == "dialog" || m_schemaType == "confirm-popup") &&
-        m_selIds.size() == 1) {
-        auto buttonText = [&](const char* key, const char* fallback) {
-            const auto it = m->props.extended.find(key);
-            if (it != m->props.extended.end() && it->is_object())
-                return it->value("text", std::string(fallback));
-            return std::string(fallback);
-        };
-        auto makeButtonTextRow = [&](const char* jsonKey, const char* engineKey,
-                                     const char* label, const char* fallback) {
-            makeLabel(label);
-            Control eb = takePoolRow(std::string("dlgbtn:") + jsonKey, [&] {
-                return m_ui->CreateEditBox(kPropInsetX, y, rowW, ctlH);
-            });
-            eb.SetRect(kPropInsetX, y, rowW, ctlH);
-            eb.SetString(PropertyNames::kTextContent, buttonText(jsonKey, fallback));
-            eb.SetCallback(PropertyNames::kEventTextChanged,
-                           [this, jsonKey, engineKey](const Event& e) {
-                ControlModel* mm = findModel(m_selectedId);
-                if (!mm) return;
-                auto& obj = mm->props.extended[jsonKey];
-                if (!obj.is_object()) obj = nlohmann::json::object();
-                obj["text"] = e.GetTextChanged();
-                if (PlacedControl* pc = placedById(m_selectedId);
-                    pc && pc->ctl.IsValid())
-                    pc->ctl.SetString(engineKey, e.GetTextChanged());
-                commitUndo("t:" + std::string(jsonKey));
-            });
-            m_dynamicRows.push_back(eb);
-            m_dynamicRowY.push_back(y);
-            y += ctlH + rowGap;
-            ++rows;
-            genKeys += " ";
-            genKeys += jsonKey;
-        };
-        makeButtonTextRow("confirm-button", PropertyNames::kConfirmText,
-                          u8"确认按钮文本", u8"确定");
-        if (m_schemaType == "dialog")
-            makeButtonTextRow("cancel-button", PropertyNames::kCancelText,
-                              u8"取消按钮文本", u8"取消");
-        {
-            makeLabel(u8"显示确认按钮");
-            Control ck = takePoolRow("dlgbtn:confirm-visible", [&] {
-                return m_ui->CreateCheckBox("", kPropInsetX, y, 24, kPropCheckH);
-            });
-            ck.SetRect(kPropInsetX, y, 24, kPropCheckH);
-            bool vis = true;
-            const auto it = m->props.extended.find("confirm-button");
-            if (it != m->props.extended.end() && it->is_object())
-                vis = it->value("visible", true);
-            ck.SetBool(PropertyNames::kChecked, vis);
-            ck.SetCallback(PropertyNames::kEventCheckChanged, [this](const Event& e) {
-                ControlModel* mm = findModel(m_selectedId);
-                if (!mm) return;
-                const bool v = e.GetCheckState() != 0;
-                auto& obj = mm->props.extended["confirm-button"];
-                if (!obj.is_object()) obj = nlohmann::json::object();
-                obj["visible"] = v;
-                if (PlacedControl* pc = placedById(m_selectedId);
-                    pc && pc->ctl.IsValid())
-                    pc->ctl.SetBool(PropertyNames::kConfirmVisible, v);
-                commitUndo("t:confirm-button.visible");
-            });
-            m_dynamicRows.push_back(ck);
-            m_dynamicRowY.push_back(y);
-            y += kPropCheckH + rowGap;
-            ++rows;
-            genKeys += " confirm-button.visible";
-        }
-        if (m_schemaType == "dialog") {
-            makeLabel(u8"按钮顺序");
-            Control cb = takePoolRow("dlgbtn:button-order", [&] {
-                Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
-                m_ui->ComboBoxAddItem(c, u8"取消左 / 确认右（默认）",
-                                      PropertyNames::kButtonOrderCancelConfirm);
-                m_ui->ComboBoxAddItem(c, u8"确认左 / 取消右（Windows/KDE）",
-                                      PropertyNames::kButtonOrderConfirmCancel);
-                return c;
-            });
-            cb.SetRect(kPropInsetX, y, rowW, ctlH);
-            const std::vector<std::string> values = {
-                PropertyNames::kButtonOrderCancelConfirm,
-                PropertyNames::kButtonOrderConfirmCancel };
-            std::string cur;
-            if (m->props.extended.contains(PropertyNames::kButtonOrder) &&
-                m->props.extended[PropertyNames::kButtonOrder].is_string())
-                cur = m->props.extended[PropertyNames::kButtonOrder].get<std::string>();
-            if (cur.empty() && m_schemaTarget.IsValid())
-                cur = m_schemaTarget.GetEnum(PropertyNames::kButtonOrder);
-            if (cur.empty()) cur = PropertyNames::kButtonOrderCancelConfirm;
-            int curIdx = 0;
-            for (int i = 0; i < (int)values.size(); ++i)
-                if (ieqNoCase(cur, values[(size_t)i])) { curIdx = i; break; }
-            cb.SetInt(PropertyNames::kSelectedIndex, curIdx);
-            cb.SetCallback(PropertyNames::kEventSelectionChanged,
-                           [this, cb, values](const Event&) {
-                if (m_propSync) return;
-                const int idx = cb.GetInt(PropertyNames::kSelectedIndex);
-                if (idx < 0 || idx >= (int)values.size()) return;
-                ControlModel* mm = findModel(m_selectedId);
-                if (!mm) return;
-                mm->props.extended[PropertyNames::kButtonOrder] = values[(size_t)idx];
-                if (PlacedControl* pc = placedById(m_selectedId);
-                    pc && pc->ctl.IsValid())
-                    pc->ctl.SetEnum(PropertyNames::kButtonOrder,
-                                    values[(size_t)idx].c_str());
-                commitUndo("t:button-order");
-            });
-            m_dynamicRows.push_back(cb);
-            m_dynamicRowY.push_back(y);
-            y += ctlH + rowGap;
-            ++rows;
-            genKeys += " button-order";
-        }
-    }
     if (m_schemaType == "splitter" && m_selIds.size() == 1) {
         auto makeLinkRow = [&](const char* key, const char* label) {
             makeLabel(label);
@@ -6437,6 +7942,138 @@ void CanvasPane::rebuildDynamicRows() {
                 }
             }
     }
+    // 行池：本趟未用行隐藏（保留常驻）；复用行统一刷值（读当前选中回填——
+    // 新建行的创建期赋值冗余但无害，复用行由此拿到新控件值）
+    if ((m_schemaType == "dialog" || m_schemaType == "confirm-popup") &&
+        m_selIds.size() == 1) {
+        kvs.erase(std::remove_if(kvs.begin(), kvs.end(), [](const auto& kv) {
+            return kv.first == "confirm-button" || kv.first == "cancel-button";
+        }), kvs.end());
+    }
+    // P2 多选：仅保留全部选中类型的共有键（同类型=全集；交集空则只有组标题/类型行）
+    if (m_selIds.size() > 1) {
+        std::set<std::string> common = schemaKeySet(defs, m->props.type);
+        for (size_t i = 0; i + 1 < m_selIds.size(); ++i) {
+            const ControlModel* mi = findModel(m_selIds[i]);
+            if (!mi) continue;
+            const std::set<std::string> ks = schemaKeySet(defs, mi->props.type);
+            std::set<std::string> inter;
+            for (const auto& k : common)
+                if (ks.count(k)) inter.insert(k);
+            common.swap(inter);
+        }
+        kvs.erase(std::remove_if(kvs.begin(), kvs.end(),
+                                 [&](const auto& kv) { return !common.count(kv.first); }),
+                  kvs.end());
+    }
+    // border-visible 开关紧随边框色槽（同一“边框色”组；通用 bool 行生成）。
+    // 仅重排 kvs，不单独生成行——组件模板表达式/多选/撤销复用通用 bool 路径。
+    if (auto bv = std::find_if(kvs.begin(), kvs.end(),
+                               [](const auto& kv) { return kv.first == "border-visible"; });
+        bv != kvs.end()) {
+        auto item = std::move(*bv);
+        kvs.erase(bv);
+        auto border = std::find_if(kvs.begin(), kvs.end(),
+                                   [](const auto& kv) { return kv.first == "colors@border"; });
+        if (border != kvs.end()) kvs.insert(border + 1, std::move(item));
+        else kvs.push_back(std::move(item));
+    }
+    // Shape：多图元分组优先于轮廓阴影（常用），其余控件仍为 阴影→多图元
+    const bool shapeGroupOrder = (m_schemaType == "shape");
+    auto groupOf = [shapeGroupOrder](const std::string& key) -> int {
+        if (key == "colors@background") return 0;                    // 背景色
+        if (key == "colors@close-button") return 0;                  // CR20261203004：关闭按钮背景并入背景色
+        if (key == "colors@border") return 1;                        // 边框色
+        if (key == "border-visible") return 1;                       // 边框可见（槽后开关）
+        if (key == "colors@text" || key == "colors@text-shadow") return 2;  // 字体及阴影
+        std::string p0 = jsonKeyToProp(key);
+        if (key == "text" || key == "font" || p0 == "font-size" ||
+            key == "text-shadow-blur") return 2;
+        if (key == "primitives") return 4;                           // 多图元（Shape 结构化列表）
+        if (key == "box-shadow") return shapeGroupOrder ? 5 : 4;      // 阴影
+        return 3;                                                    // 常规
+    };
+    std::stable_sort(kvs.begin(), kvs.end(), [&](const auto& a, const auto& b) {
+        const int ga = groupOf(a.first), gb = groupOf(b.first);
+        if (ga != gb) return ga < gb;
+        return !isPathLikeProp(jsonKeyToProp(a.first)) &&
+               isPathLikeProp(jsonKeyToProp(b.first));   // 组内：资源/路径类聚尾
+    });
+    int lastGroup = -1;   // 当前已呈现组序号（-1=尚未）
+    // 类型标识行（选中控件类型一目了然——首字母大写的 schema 类型名；多选显示计数）
+    if (!m_schemaType.empty()) {
+        std::string typeName;
+        if (m_selIds.size() > 1) {
+            typeName = u8"多选 ×" + std::to_string(m_selIds.size());
+        } else {
+            typeName = m_schemaType;
+            typeName[0] = std::toupper((unsigned char)typeName[0]);
+        }
+        Control lb = takePoolRow("type:" + typeName, [&] {
+            return m_ui->CreateLabel(typeName, kPropLblFont, 0, 0, rowW, kPropLblH);
+        });
+        lb.SetColor(PropertyNames::kText, UIColor{0xE8, 0xE8, 0xE8, 255});
+        lb.SetRect(kPropInsetX, y, rowW, kPropLblH);
+        m_dynamicRows.push_back(lb);
+        m_dynamicRowY.push_back(y);
+        y += kPropLblH + kPropRowGap;
+        ++rows;
+        genKeys += " [类型:" + typeName + "]";
+    }
+
+    if (m_schemaType == "context-menu" && m_selIds.size() == 1) {
+        makeLabel(u8"目标控件 id");
+        Control cb = takePoolRow("ctx:target", [&] {
+            return m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
+        });
+        cb.SetRect(kPropInsetX, y, rowW, ctlH);
+        cb.SetBool(PropertyNames::kEditable, true);   // 允许手填 id
+        cb.SetInt(PropertyNames::kFontSize, 18);
+        m_ui->ComboBoxClearItems(cb);   // 行池复用：必须清旧项，否则索引映射错位 ✗
+        std::vector<std::string> targetIds;
+        targetIds.push_back(m_benchId);
+        m_ui->ComboBoxAddItem(cb, u8"画布：" + m_benchId, m_benchId);
+        for (const auto& it : m_items) {
+            if (!it.model || it.model->props.id == m_selectedId) continue;
+            targetIds.push_back(it.model->props.id);
+            m_ui->ComboBoxAddItem(cb, it.model->props.id + u8"  [" + it.model->props.type + u8"]",
+                                  it.model->props.id);
+        }
+        auto it = m_contextMenuTargets.find(m_selectedId);
+        const std::string cur = it == m_contextMenuTargets.end() ? std::string() : it->second;
+        cb.SetString(PropertyNames::kTextContent, cur);
+        auto applyTarget = [this, cb](const std::string& targetIn) {
+            ControlModel* m = findModel(m_selectedId);
+            if (!m || m->props.type != "context-menu") return;
+            const std::string target = targetIn;
+            if (target.empty()) m_contextMenuTargets.erase(m_selectedId);
+            else if (target != m_benchId && !placedById(target)) {
+                setStatusHint(u8"ContextMenu 目标控件不存在：" + target);
+                return;
+            } else m_contextMenuTargets[m_selectedId] = target;
+            bindContextMenuTarget(m_selectedId);
+            commitUndo("ctx-target");
+        };
+        cb.SetCallback(PropertyNames::kEventSelectionChanged,
+                       [this, cb, applyTarget, targetIds](const Event&) {
+            const int idx = cb.GetInt(PropertyNames::kSelectedIndex);
+            const std::string target =
+                (idx >= 0 && idx < (int)targetIds.size()) ? targetIds[(size_t)idx]
+                                                         : cb.GetString(PropertyNames::kTextContent);
+            applyTarget(target);
+        });
+        cb.SetCallback(PropertyNames::kEventTextChanged,
+                       [this, cb, applyTarget](const Event&) {
+            applyTarget(cb.GetString(PropertyNames::kTextContent));
+        });
+        m_dynamicRows.push_back(cb);
+        m_dynamicRowY.push_back(y);
+        y += ctlH + rowGap;
+        ++rows;
+        genKeys += " ctx:target";
+    }
+
+
     for (const auto& kv : kvs) {
         std::string key = kv.first;
         if (m_slotPropEditActive && key == "id") continue;   // 临时属性对象不可重命名
@@ -7729,11 +9366,20 @@ void CanvasPane::rebuildDynamicRows() {
                 if (ev.is_string()) enumVals.push_back(ev.get<std::string>());
             if (!enumVals.empty()) {
                 const std::string enumProp = jsonKeyToProp(key);
-                makeLabel(key == "shape" ? u8"图形类型" : key);
+                const bool btnOrder = (key == PropertyNames::kButtonOrder);
+                makeLabel(key == "shape" ? u8"图形类型" : (btnOrder ? u8"按钮顺序" : key));
+                auto enumLabel = [btnOrder](const std::string& v) -> std::string {
+                    if (!btnOrder) return v;
+                    if (v == PropertyNames::kButtonOrderCancelConfirm)
+                        return u8"取消左 / 确认右（默认）";
+                    if (v == PropertyNames::kButtonOrderConfirmCancel)
+                        return u8"确认左 / 取消右（Windows/KDE）";
+                    return v;
+                };
                 Control ecb = takePoolRow("enum:" + key, [&] {
                     Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
                     for (int i = 0; i < (int)enumVals.size(); ++i)
-                        m_ui->ComboBoxAddItem(c, enumVals[i], enumVals[i]);
+                        m_ui->ComboBoxAddItem(c, enumLabel(enumVals[i]), enumVals[i]);
                     return c;
                 });
                 ecb.SetRect(kPropInsetX, y, rowW, ctlH);
@@ -7853,7 +9499,6 @@ void CanvasPane::rebuildDynamicRows() {
         // schema 键 → 运行时属性：kebab 规则 + 引擎命名差异特例
         std::string prop = jsonKeyToProp(key);
         if (key == "text" && textIsCaption) prop = PropertyNames::kCaption;
-        if (key == "border-visible") continue;   // 已并入边框色组（槽后开关行）——通用循环不生成
 
         // CR20261129003：控件级悬停提示（通用属性；单行文本；空串回退自动截断提示）
         if (key == "tooltip") {
@@ -7897,7 +9542,10 @@ void CanvasPane::rebuildDynamicRows() {
 
         // （path→animation 特判已删：引擎 P0-24 别名生效，path 即运行时键）
         // UI 标签统一使用层级点号；运行时属性仍用 kebab-case。
-        makeLabel(key == "text-shadow-blur" ? u8"text-shadow.blur" : key);
+        std::string rowLabel = key;
+        if (key == "border-visible") rowLabel = u8"边框可见";
+        else if (key == "text-shadow-blur") rowLabel = u8"text-shadow.blur";
+        makeLabel(rowLabel);
 
         if (effT == "string") {
             // TextArea：多行值（如 Label 文本含换行）直接输入真实换行，
@@ -8171,7 +9819,8 @@ void CanvasPane::rebuildDynamicRows() {
             y += ctlH + rowGap;
         } else {
             Control cb = takePoolRow("chk:" + key, [&] {
-                return m_ui->CreateCheckBox(key, 0, 0, rowW, kPropCheckH);
+                return m_ui->CreateCheckBox(key == "border-visible" ? "" : key,
+                                            0, 0, rowW, kPropCheckH);
             });
             cb.SetRect(kPropInsetX, y, rowW, kPropCheckH);
             cb.SetBool(PropertyNames::kTriState, false);   // bool 属性两态（引擎缺省三态循环）
@@ -8278,6 +9927,11 @@ void CanvasPane::rebuildDynamicRows() {
                 writeColorSlotTo(m_selectedId, "text-shadow", "text-shadow", UIColor{0, 0, 0, 120});
         };
         for (const auto& kv : merged.items()) {
+            // CR20261211002：Dialog/ConfirmPopup 按钮由上方专项按钮样式组处理，
+            // 不再走通用标量组（否则 schema 注解会生成重复 text/visible/font-size 行）。
+            if ((m_schemaType == "dialog" || m_schemaType == "confirm-popup") &&
+                (kv.key() == "confirm-button" || kv.key() == "cancel-button"))
+                continue;
             const nlohmann::json& spec = kv.value();
             if (!spec.is_object() || !spec.contains("x-embedded-control") ||
                 !spec["x-embedded-control"].is_object())
@@ -8313,8 +9967,10 @@ void CanvasPane::rebuildDynamicRows() {
                 return ec.contains("exclude") && pathMatch(p, ec["exclude"]);
             };
             auto inc = [&](const std::string& p) {
+                // CR20261211004：空 include 不再表示“全部允许”；
+                // 只开放 descriptor 显式列出的内嵌专有字段。
                 if (!ec.contains("include") || !ec["include"].is_array() || ec["include"].empty())
-                    return true;
+                    return false;
                 return pathMatch(p, ec["include"]);
             };
             auto runtimeOf = [&](const std::string& p) -> std::string {
@@ -8332,8 +9988,7 @@ void CanvasPane::rebuildDynamicRows() {
                 if (fwd(path) || exc(path) || !inc(path)) return;
                 static const char* kUnsafe[] = {
                     "type", "clickable", "debug-draw", "expand", "offset", "size", "style",
-                    "font-file", "font-resource", "caption", "font", "font-size", "colors",
-                    "text-shadow-blur",
+                    "font-file", "font-resource",
                 };
                 for (const char* u : kUnsafe)
                     if (path == u) return;
@@ -8661,8 +10316,294 @@ void CanvasPane::rebuildDynamicRows() {
     // 例外：list-view/tree-view 的阴影为 item 级专用键（cell/item-text-shadow），
     //   通用 shadow 键不适用——暂不生成（后续单独行）
 
-    // 行池：本趟未用行隐藏（保留常驻）；复用行统一刷值（读当前选中回填——
-    // 新建行的创建期赋值冗余但无害，复用行由此拿到新控件值）
+    if ((m_schemaType == "dialog" || m_schemaType == "confirm-popup") &&
+        m_selIds.size() == 1) {
+        // CR20261211002：Dialog/ConfirmPopup 按钮样式组（首批字段表）。
+        // 所有行写同一个 extended[button-key] 对象；text/rect/visible 沿用宿主字段。
+        // 引擎 schema 注解/fixture 落地前，本表是设计器侧的临时字段白名单。
+        auto buttonObjC = [&](const std::string& key) -> const nlohmann::json* {
+            const auto it = m->props.extended.find(key);
+            if (it == m->props.extended.end() || !it->is_object()) return nullptr;
+            return &(*it);
+        };
+        auto innerOf = [&](const std::string& key) -> Control {
+            if (!m_schemaTarget.IsValid()) return Control();
+            void* h = m_schemaTarget.GetPtr(key.c_str());
+            return h ? m_viewport->FromHandle(h) : Control();
+        };
+        auto defaultColorOf = [](const char* grp) -> UIColor {
+            if (std::strcmp(grp, "background") == 0) return designerFaceColors().normal;
+            if (std::strcmp(grp, "border") == 0) return designerBorderColors().normal;
+            if (std::strcmp(grp, "text") == 0) return designerTextColors().normal;
+            return designerShadowColors().normal;
+        };
+        auto explicitColorOf = [&](const nlohmann::json* obj, const char* grp,
+                                   const char* state, UIColor& out) -> bool {
+            if (!obj || !obj->contains("colors") || !(*obj)["colors"].is_object()) return false;
+            const auto& cs = (*obj)["colors"];
+            if (!cs.contains(grp) || !cs[grp].is_object() ||
+                !cs[grp].contains(state) || !cs[grp][state].is_string()) return false;
+            out = hexToColor(cs[grp][state].get<std::string>());
+            return true;
+        };
+        auto readButtonColor = [&](const std::string& key, const char* grp,
+                                   const char* state) -> UIColor {
+            const nlohmann::json* obj = buttonObjC(key);
+            UIColor c;
+            if (explicitColorOf(obj, grp, state, c)) return c;
+            if (std::strcmp(state, "normal") != 0 &&
+                explicitColorOf(obj, grp, "normal", c)) return c;
+            // 未显式设置的非 normal 态显示 normal（与通用颜色槽一致）
+            Control in = innerOf(key);
+            if (in.IsValid()) return in.GetColor(grp);
+            return defaultColorOf(grp);
+        };
+        auto makeButtonGroup = [&](const std::string& key, const char* groupLabel,
+                                   const char* engineText, const char* engineVisible,
+                                   const char* fallbackText) {
+            makeGroupHeader(groupLabel);
+            if (groupCollapsed(groupLabel)) return;
+
+            const nlohmann::json* obj = buttonObjC(key);
+            makeLabel(u8"按钮文本");
+            Control eb = takePoolRow("dlgbtn:" + key, [&] {
+                return m_ui->CreateEditBox(kPropInsetX, y, rowW, ctlH);
+            });
+            eb.SetRect(kPropInsetX, y, rowW, ctlH);
+            eb.SetString(PropertyNames::kTextContent, obj
+                ? obj->value("text", std::string(fallbackText))
+                : std::string(fallbackText));
+            eb.SetCallback(PropertyNames::kEventTextChanged,
+                           [this, key, engineText](const Event& e) {
+                ControlModel* mm = findModel(m_selectedId);
+                if (!mm) return;
+                auto& o = mm->props.extended[key];
+                if (!o.is_object()) o = nlohmann::json::object();
+                o["text"] = e.GetTextChanged();
+                if (PlacedControl* pc = placedById(m_selectedId);
+                    pc && pc->ctl.IsValid())
+                    pc->ctl.SetString(engineText, e.GetTextChanged());
+                commitUndo("t:" + key);
+            });
+            m_dynamicRows.push_back(eb);
+            m_dynamicRowY.push_back(y);
+            y += ctlH + rowGap;
+            ++rows;
+            genKeys += " " + key;
+
+            if (engineVisible) {
+                makeLabel(u8"显示按钮");
+                Control ck = takePoolRow("dlgbtn:confirm-visible", [&] {
+                    return m_ui->CreateCheckBox("", kPropInsetX, y, 24, kPropCheckH);
+                });
+                ck.SetRect(kPropInsetX, y, 24, kPropCheckH);
+                ck.SetBool(PropertyNames::kTriState, false);   // 显示按钮仅两态
+                ck.SetBool(PropertyNames::kChecked,
+                           obj ? obj->value("visible", true) : true);
+                ck.SetCallback(PropertyNames::kEventCheckChanged,
+                               [this, key, engineVisible](const Event& e) {
+                    ControlModel* mm = findModel(m_selectedId);
+                    if (!mm) return;
+                    const bool v = e.GetCheckState() != 0;
+                    auto& o = mm->props.extended[key];
+                    if (!o.is_object()) o = nlohmann::json::object();
+                    o["visible"] = v;
+                    if (PlacedControl* pc = placedById(m_selectedId);
+                        pc && pc->ctl.IsValid()) {
+                        pc->ctl.SetBool(engineVisible, v);
+                        if (v)
+                            applyDialogButtonObject(pc->ctl, key.c_str(), o,
+                                                    m_viewport.get());
+                    }
+                    commitUndo("t:" + key + ".visible");
+                });
+                m_dynamicRows.push_back(ck);
+                m_dynamicRowY.push_back(y);
+                y += kPropCheckH + rowGap;
+                ++rows;
+                genKeys += " " + key + ".visible";
+            }
+
+            auto makeColorGroup = [&](const char* grp) {
+                static const char* kStates[] = {"normal", "hover", "pressed", "disabled"};
+                for (const char* st : kStates) {
+                    const UIColor cc = readButtonColor(key, grp, st);
+                    char hex[12];
+                    std::snprintf(hex, sizeof(hex), "#%02X%02X%02X%02X",
+                                  cc.r, cc.g, cc.b, cc.a);
+                    const std::string lbl = std::string(grp) + "." + st;
+                    makeLabel(lbl);
+                    const std::string rowKey = "dlgbtn:" + key + ":color:" +
+                                               grp + ":" + st;
+                    Control cp = takePoolRow(rowKey, [&] {
+                        return m_ui->CreateColorPicker(kPropInsetX, y, kColorRowW,
+                                                       ctlH, hex);
+                    });
+                    cp.SetRect(kPropInsetX, y, kColorRowW, ctlH);
+                    cp.SetString(PropertyNames::kColor, hex);
+                    cp.SetCallback(PropertyNames::kEventColorChanged,
+                                   [this, key, grp, st](const Event& e) {
+                        writeDialogButtonColor(m_selectedId, key, grp, st,
+                                               e.GetChangedColor());
+                    });
+                    m_fixedWidthRows.insert(m_dynamicRows.size());
+                    m_dynamicRows.push_back(cp);
+                    m_dynamicRowY.push_back(y);
+                    y += ctlH + rowGap;
+                    ++rows;
+                    genKeys += " " + rowKey;
+                }
+            };
+            makeColorGroup("background");
+            makeColorGroup("border");
+
+            makeLabel(u8"显示边框");
+            bool borderVisible = true;
+            if (obj && obj->contains("border-visible") &&
+                (*obj)["border-visible"].is_boolean())
+                borderVisible = (*obj)["border-visible"].get<bool>();
+            else {
+                Control in = innerOf(key);
+                if (in.IsValid()) borderVisible = in.GetBool(PropertyNames::kBorderVisible) != 0;
+            }
+            Control bck = takePoolRow("dlgbtn:" + key + ":border-visible", [&] {
+                return m_ui->CreateCheckBox("", kPropInsetX, y, 24, kPropCheckH);
+            });
+            bck.SetRect(kPropInsetX, y, 24, kPropCheckH);
+            bck.SetBool(PropertyNames::kTriState, false);
+            bck.SetBool(PropertyNames::kChecked, borderVisible);
+            bck.SetCallback(PropertyNames::kEventCheckChanged,
+                            [this, key](const Event& e) {
+                if (m_propSync) return;
+                ControlModel* mm = findModel(m_selectedId);
+                PlacedControl* pc = placedById(m_selectedId);
+                if (!mm || !pc || !pc->ctl.IsValid()) return;
+                const bool v = e.GetCheckState() != 0;
+                auto& o = mm->props.extended[key];
+                if (!o.is_object()) o = nlohmann::json::object();
+                o["border-visible"] = v;
+                if (void* h = pc->ctl.GetPtr(key.c_str())) {
+                    Control btn = m_viewport->FromHandle(h);
+                    if (btn.IsValid()) btn.SetBool(PropertyNames::kBorderVisible, v);
+                }
+                commitUndo("t:" + key + ".border-visible");
+            });
+            m_dynamicRows.push_back(bck);
+            m_dynamicRowY.push_back(y);
+            y += kPropCheckH + rowGap;
+            ++rows;
+            genKeys += " " + key + ".border-visible";
+
+            const std::string textGroup = std::string(groupLabel) + u8" · 内嵌文本";
+            makeGroupHeader(textGroup, 12.0f, u8"内嵌文本");
+            if (groupCollapsed(textGroup)) return;
+
+            makeColorGroup("text");
+            makeColorGroup("text-shadow");
+
+            makeLabel(u8"字体");
+            const auto fontNames = UICornerstone::UICornerstone::GetFontNames();
+            std::string curFont;
+            if (obj && obj->contains("font")) {
+                const auto& f = (*obj)["font"];
+                if (f.is_string()) curFont = f.get<std::string>();
+                else if (f.is_object() && f.contains("name") && f["name"].is_string())
+                    curFont = f["name"].get<std::string>();
+            }
+            if (curFont.empty()) {
+                Control in = innerOf(key);
+                if (in.IsValid()) curFont = in.GetString(PropertyNames::kFont);
+            }
+            curFont = normalizeFontName(curFont);
+            Control fcb = takePoolRow("dlgbtn:" + key + ":font", [&] {
+                Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
+                for (const auto& fn : fontNames) m_ui->ComboBoxAddItem(c, fn, fn);
+                return c;
+            });
+            fcb.SetRect(kPropInsetX, y, rowW, ctlH);
+            int fontIdx = -1;
+            for (int i = 0; i < (int)fontNames.size(); ++i)
+                if (ieqNoCase(curFont, fontNames[(size_t)i])) { fontIdx = i; break; }
+            if (fontIdx < 0 && !fontNames.empty()) fontIdx = 0;
+            fcb.SetInt(PropertyNames::kSelectedIndex, fontIdx);
+            fcb.SetCallback(PropertyNames::kEventSelectionChanged,
+                            [this, key, fontNames, fcb](const Event&) {
+                if (m_propSync) return;
+                PlacedControl* pc = placedById(m_selectedId);
+                ControlModel* mm = findModel(m_selectedId);
+                if (!pc || !pc->ctl.IsValid() || !mm) return;
+                const int sel = fcb.GetInt(PropertyNames::kSelectedIndex);
+                if (sel < 0 || sel >= (int)fontNames.size()) return;
+                const std::string name = normalizeFontName(fontNames[(size_t)sel]);
+                auto& o = mm->props.extended[key];
+                if (!o.is_object()) o = nlohmann::json::object();
+                if (o["font"].is_object()) o["font"]["name"] = name;
+                else o["font"] = nlohmann::json{{"name", name}};
+                if (void* h = pc->ctl.GetPtr(key.c_str())) {
+                    Control btn = m_viewport->FromHandle(h);
+                    if (btn.IsValid()) btn.SetString(PropertyNames::kFont, name.c_str());
+                }
+                commitUndo("t:" + key + ".font");
+            });
+            m_dynamicRows.push_back(fcb);
+            m_dynamicRowY.push_back(y);
+            y += ctlH + rowGap;
+            ++rows;
+            genKeys += " " + key + ".font";
+
+            makeLabel(u8"字号");
+            int curSize = 0;
+            if (obj && obj->contains("font-size") && (*obj)["font-size"].is_number())
+                curSize = (int)(*obj)["font-size"].get<float>();
+            else if (obj && obj->contains("font") && (*obj)["font"].is_object() &&
+                     (*obj)["font"].contains("size") && (*obj)["font"]["size"].is_number())
+                curSize = (int)(*obj)["font"]["size"].get<float>();
+            else {
+                Control in = innerOf(key);
+                if (in.IsValid()) curSize = in.GetInt(PropertyNames::kFontSize);
+            }
+            if (curSize <= 0) curSize = 14;
+            Control nud = takePoolRow("dlgbtn:" + key + ":font-size", [&] {
+                return m_ui->CreateNumericUpDown(kPropInsetX, y, rowW, kPropCtlH);
+            });
+            nud.SetRect(kPropInsetX, y, rowW, kPropCtlH);
+            nud.SetFloat(PropertyNames::kStep, 1.0f);
+            nud.SetInt(PropertyNames::kDecimals, 0);
+            nud.SetFloat(PropertyNames::kRangeMin, 6.0f);
+            nud.SetFloat(PropertyNames::kRangeMax, 96.0f);
+            nud.SetFloat(PropertyNames::kValue, (float)curSize);
+            nud.SetCallback(PropertyNames::kEventValueChanged,
+                            [this, key](const Event& e) {
+                if (m_propSync) return;
+                ControlModel* mm = findModel(m_selectedId);
+                PlacedControl* pc = placedById(m_selectedId);
+                if (!mm || !pc || !pc->ctl.IsValid()) return;
+                const int v = (int)e.GetValueChanged();
+                auto& o = mm->props.extended[key];
+                if (!o.is_object()) o = nlohmann::json::object();
+                o["font-size"] = v;
+                if (o["font"].is_object()) o["font"].erase("size");
+                if (void* h = pc->ctl.GetPtr(key.c_str())) {
+                    Control btn = m_viewport->FromHandle(h);
+                    if (btn.IsValid()) btn.SetInt(PropertyNames::kFontSize, v);
+                }
+                commitUndo("t:" + key + ".font-size");
+            });
+            m_dynamicRows.push_back(nud);
+            m_dynamicRowY.push_back(y);
+            y += kPropCtlH + rowGap;
+            ++rows;
+            genKeys += " " + key + ".font-size";
+        };
+        makeButtonGroup("confirm-button", u8"内嵌按钮(confirm)",
+                        PropertyNames::kConfirmText, PropertyNames::kConfirmVisible,
+                        u8"确定");
+        if (m_schemaType == "dialog")
+            makeButtonGroup("cancel-button", u8"内嵌按钮(cancel)",
+                            PropertyNames::kCancelText, nullptr, u8"取消");
+
+    }
+
     hideUnusedPoolRows();
     // 折叠/展开增量重建：行值未变化——跳过 refresher，保留当前编辑器焦点/未提交文本（P2-1）
     if (m_treeDeltas.empty() && !m_rowRefreshers.empty())
@@ -10266,6 +12207,22 @@ static nlohmann::json modelPropsJson(const ControlModel& m, const nlohmann::json
         if (!isSupported(k)) continue;   // 类型不支持的键不外发（strict）
         if (!j.contains(k)) j[k] = v;
     }
+    // CR20261211002：按钮对象内 font 归一为 kebab，并兼容旧式字符串形态。
+    if (m.props.type == "dialog" || m.props.type == "confirm-popup") {
+        for (const char* bk : { "confirm-button", "cancel-button" }) {
+            if (!j.contains(bk) || !j[bk].is_object()) continue;
+            auto& o = j[bk];
+            if (!o.contains("font")) continue;
+            if (o["font"].is_string()) {
+                o["font"] = nlohmann::json{
+                    { "name", normalizeFontName(o["font"].get<std::string>()) } };
+            } else if (o["font"].is_object() && o["font"].contains("name") &&
+                       o["font"]["name"].is_string()) {
+                o["font"]["name"] =
+                    normalizeFontName(o["font"]["name"].get<std::string>());
+            }
+        }
+    }
     return j;
 }
 
@@ -10296,6 +12253,9 @@ nlohmann::json CanvasPane::serializeLayoutJson(bool stripThemeDefaults) const {
                 for (auto it = pv.begin(); it != pv.end(); ++it) jj[it.key()] = it.value();
             if (m.props.extended.contains("events") && m.props.extended["events"].is_object())
                 jj["events"] = m.props.extended["events"];
+            // CR20261211003：实例 parts 顶层导出（引擎解析；不写回模板）
+            const auto& parts = m.props.extended.value("parts", nlohmann::json::object());
+            if (parts.is_object() && !parts.empty()) jj["parts"] = parts;
         }
         // ListView 旧列/行 icon（解析 deferred）→ 导出原生 leadingControl 图片
         if (m.props.type == "list-view") {
@@ -10367,8 +12327,9 @@ nlohmann::json CanvasPane::serializeLayoutJson(bool stripThemeDefaults) const {
             rp.push_back({ { "name", p.first }, { "path", p.second } });
         j["resourceProviders"] = std::move(rp);
     }
-    if (stripThemeDefaults && !m_theme.empty() && j.contains("controls")) {
-        for (auto& ctl : j["controls"]) stripDesignerDefaultColors(ctl);
+    if (stripThemeDefaults && j.contains("controls")) {
+        const bool stripThemeColors = !m_theme.empty();
+        for (auto& ctl : j["controls"]) stripDesignerDefaultColors(ctl, stripThemeColors);
     }
     return j;
 }
@@ -10682,6 +12643,22 @@ void CanvasPane::applyModelToEngine(PlacedControl& pc) {
     ControlModel& m = *pc.model;
     Control ctl = pc.ctl;
     auto& ex = m.props.extended;
+    // CheckBox 通用 border 色组只控制整块外框（勾选盒走 box-border-color）。
+    // 旧工程可能残留设计器默认边框色，载入时归一移除并确保外框默认关闭。
+    if (m.props.type == "check-box") {
+        if (ex.contains("colors") && ex["colors"].is_object()) {
+            auto& colors = ex["colors"];
+            stripDefaultColorGroup(colors, "border", designerBorderColors());
+            if (colors.empty()) ex.erase("colors");
+        }
+        if (ex.contains("border-visible") && ex["border-visible"].is_boolean())
+            ctl.SetBool(PropertyNames::kBorderVisible,
+                        ex["border-visible"].get<bool>());
+        else {
+            ex["border-visible"] = false;
+            ctl.SetBool(PropertyNames::kBorderVisible, false);
+        }
+    }
     if (m.props.type == "win-frame") {
         // 旧工程固定区“文本”行写的是 caption；载入时迁移到 title。
         if (!ex.contains("title") && ex.contains("caption") && ex["caption"].is_string())
@@ -10732,12 +12709,13 @@ void CanvasPane::applyModelToEngine(PlacedControl& pc) {
     } else if (ex.contains("caption") && ex["caption"].is_string()) {
         applyCaptionTo(m.props.id, ex["caption"].get<std::string>());
     }
-    // P0-109/模板：阴影 {enabled,offset}（bool/字符串占位/对象）→ 引擎
+    // P0-109/模板：阴影 {enabled,offset,blur}（bool/字符串占位/对象）→ 引擎
     if (ex.contains("shadow")) {
         const auto& sv = ex["shadow"];
-        bool on = false, hasOn = false, hasOff = false;
+        bool on = false, hasOn = false, hasOff = false, hasBlur = false;
         float ox = ex.value("shadow-offset-x", 1.0f);
         float oy = ex.value("shadow-offset-y", 1.0f);
+        float blur = 0.0f;
         if (sv.is_boolean()) { on = sv.get<bool>(); hasOn = true; }
         else if (sv.is_string()) {
             const std::string ss = sv.get<std::string>();
@@ -10762,8 +12740,12 @@ void CanvasPane::applyModelToEngine(PlacedControl& pc) {
                 oy = sv["offset"].value("y", oy);
                 hasOff = true;
             }
+            if (sv.contains("blur") && sv["blur"].is_number()) {
+                blur = sv["blur"].get<float>();
+                hasBlur = true;
+            }
         }
-        if (hasOn || hasOff) {
+        if (hasOn || hasOff || hasBlur) {
             Control target = ctl;
             if (m.props.type == "win-frame") {
                 void* h = ctl.GetPtr(PropertyNames::kTitleLabel);
@@ -10784,6 +12766,8 @@ void CanvasPane::applyModelToEngine(PlacedControl& pc) {
                     target.SetFloat(PropertyNames::kShadowOffsetY, oy);
                 }
             }
+            if (hasBlur && target.IsValid())
+                target.SetFloat(PropertyNames::kTextShadowBlur, blur);
         }
     }
     // box-shadow 对象（CR20261112001）：重建/撤销恢复时回放分键属性
@@ -11052,6 +13036,19 @@ void CanvasPane::applyModelToEngine(PlacedControl& pc) {
         m.props.type == "dialog" || m.props.type == "confirm-popup" ||
         m.props.type == "win-frame")
         ctl.SetBool(PropertyNames::kVisible, 1);
+
+    // CR20261211002：按钮样式必须在 Dialog open/layoutContent 之后应用；
+    // 否则 visible 切换会把按钮 rect/状态重新布局覆盖。
+    if (m.props.type == "dialog" || m.props.type == "confirm-popup") {
+        auto applyPartStyle = [&](const char* key) {
+            const auto it = ex.find(key);
+            if (it != ex.end() && it->is_object())
+                applyDialogButtonObject(ctl, key, *it, m_viewport.get());
+        };
+        applyPartStyle("confirm-button");
+        if (m.props.type == "dialog")
+            applyPartStyle("cancel-button");
+    }
 }
 
 
@@ -11268,6 +13265,12 @@ bool CanvasPane::buildFromLayoutJson(const nlohmann::json& layout, bool useViewp
     m_components = (layout.contains("components") && layout["components"].is_object())
                        ? layout["components"] : nlohmann::json::object();
     stripGhostJson(m_components);   // C4：旧版泄漏净化 ✗
+    if (m_partMigration < 3) {
+        if (m_partMigration < 2)
+            migrateComponentPartIncludes();   // 旧工程叶 part 补 shadow 系允许字段
+        migrateComponentPartPropertyMaps();   // 补 schema 别名映射（alignment/shadow.blur）
+        m_partMigration = 3;
+    }
     m_theme = (layout.contains("theme") && layout["theme"].is_object())
                        ? layout["theme"] : nlohmann::json::object();
     bool ok = true;
@@ -11414,6 +13417,7 @@ bool CanvasPane::SaveProject(const std::string& path) {
         for (const auto& [mid, tid] : m_contextMenuTargets) ct[mid] = tid;
         meta["contextMenuTargets"] = std::move(ct);
     }
+    meta["partMigration"] = m_partMigration;
     csd["metadata"] = std::move(meta);
     csd["layout"] = serializeLayoutJson();
     std::ofstream f(utf8Path(path), std::ios::binary);   // 宽字符路径
@@ -11471,6 +13475,8 @@ bool CanvasPane::OpenProject(const std::string& path) {
              it != csd["metadata"]["contextMenuTargets"].end(); ++it)
             if (it.value().is_string()) m_contextMenuTargets[it.key()] = it.value().get<std::string>();
     m_tooltipCallbacks.clear();
+    m_partMigration = csd.contains("metadata") && csd["metadata"].is_object()
+        ? csd["metadata"].value("partMigration", 1) : 1;
     if (!buildFromLayoutJson(csd["layout"], false)) {
         setStatusHint(u8"打开失败：layout 无效");
         return false;
@@ -12464,6 +14470,7 @@ bool CanvasPane::ImportLayout(const std::string& path) {
         return false;
     }
     m_tooltipCallbacks.clear();   // 导入布局 = 控件 id 可能变化，旧绑定不保留
+    m_partMigration = 1;          // 外部布局可能来自旧版本：执行全部 part 迁移
     if (!buildFromLayoutJson(j, true)) {
         setStatusHint(u8"导入失败：controls 无效");
         return false;
@@ -16001,9 +18008,10 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                   "switch: tree hidden on bench");
             check(m_treeAttachedHandles.empty(), "switch: editors detached on bench");
             selectItem(compId);
-            check(!m_propTree.GetBool(PropertyNames::kVisible),
-                  "switch: tree hidden on component");
-            check(m_treeAttachedHandles.empty(), "switch: editors detached on component");
+            check(m_propTree.GetBool(PropertyNames::kVisible),
+                  "switch: tree visible on component");
+            check(!m_treeAttachedHandles.empty(),
+                  "switch: editors attached on component");
             selectItem(btnId);
             check(m_propTree.GetBool(PropertyNames::kVisible),
                   "switch: tree visible again");
@@ -16417,6 +18425,59 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             }
         }
     }
+    // 通用「边框可见」行（border-visible）：边框色组槽后开关，读写 live/模型/导出
+    const auto savedCollapsedGroups = m_collapsedGroups;
+    const int savedSeq = m_seq;   // 放置序号影响瀑布位置；测试后恢复，避免影响后续 splitter 夹具
+    const std::string savedPlaceTarget = m_placeTargetId;
+    {
+        NewProject();
+        placeControl("tBtn", 60, 60, false);
+        const std::string id = m_items.back().model->props.id;
+        PlacedControl* pc = placedById(id);
+        m_collapsedGroups.clear();
+        selectItem(id);
+        m_rowsBuiltSig.clear();
+        rebuildDynamicRows();
+        auto rowIt = m_rowPool.find("chk:border-visible");
+        check(rowIt != m_rowPool.end() && rowIt->second.IsValid(),
+              "border-visible: property row built");
+        check(m_rowPoolUsed.count("lbl:边框可见") != 0,
+              "border-visible: Chinese label built");
+        auto borderSlot = m_rowPool.find("color:border.disabled:border");
+        check(borderSlot != m_rowPool.end() && borderSlot->second.IsValid() &&
+                  rowIt->second.GetRect().y > borderSlot->second.GetRect().y,
+              "border-visible: row follows border color slots");
+        check(pc && pc->ctl.IsValid(), "border-visible: button valid");
+        if (rowIt != m_rowPool.end() && rowIt->second.IsValid() &&
+            pc && pc->ctl.IsValid()) {
+            const bool live = pc->ctl.GetBool(PropertyNames::kBorderVisible) != 0;
+            check(rowIt->second.GetBool(PropertyNames::kChecked) == (live ? 1 : 0),
+                  "border-visible: row reflects live");
+        }
+    }
+    // CheckBox 默认无外框：行仍存在且未勾选（可随时开启）
+    {
+        NewProject();
+        placeControl("tCheck", 60, 60, false);
+        PlacedControl* pc = placedById(m_items.back().model->props.id);
+        m_collapsedGroups.clear();
+        selectItem(m_items.back().model->props.id);
+        m_rowsBuiltSig.clear();
+        rebuildDynamicRows();
+        auto rowIt = m_rowPool.find("chk:border-visible");
+        check(rowIt != m_rowPool.end() && rowIt->second.IsValid(),
+              "border-visible: checkbox row built");
+        check(pc && pc->ctl.IsValid() &&
+                  !pc->ctl.GetBool(PropertyNames::kBorderVisible),
+              "border-visible: checkbox default off");
+        check(rowIt != m_rowPool.end() &&
+                  !rowIt->second.GetBool(PropertyNames::kChecked),
+              "border-visible: checkbox row unchecked");
+    }
+    NewProject();   // 清掉测试控件，避免恢复 m_seq 后残留高号 id
+    m_collapsedGroups = savedCollapsedGroups;
+    m_seq = savedSeq;
+    m_placeTargetId = savedPlaceTarget;
     // CR20261130003：Button 宿主 / 内嵌 caption 柔光（新引擎交付）
     {
         NewProject();
@@ -17178,18 +19239,19 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                       PropertyNames::kButtonOrderConfirmCancel,
                   "dialog button-order: engine confirm-cancel");
 
+            m_collapsedGroups.erase(u8"常规");
             selectItem(did);
             m_rowsBuiltSig.clear();
             rebuildDynamicRows();
-            const auto rowIt = m_rowPool.find("dlgbtn:button-order");
+            const auto rowIt = m_rowPool.find("enum:button-order");
 
             check(rowIt != m_rowPool.end(),
-                  "dialog button-order: property row");
+                  "dialog button-order: regular-group row");
             check(rowIt != m_rowPool.end() &&
                       rowIt->second.GetInt(PropertyNames::kSelectedIndex) == 1,
                   "dialog button-order: row shows confirm-cancel");
-            check(m_rowPool.count("enum:button-order") == 0,
-                  "dialog button-order: no duplicate generic row");
+            check(m_rowPool.count("dlgbtn:button-order") == 0,
+                  "dialog button-order: no separate dlg group row");
 
             const nlohmann::json lay = serializeLayoutJson();
             const nlohmann::json* dlgNode = nullptr;
@@ -17243,6 +19305,1161 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
         }
     }
 
+    // CR20261211002：Dialog/ConfirmPopup 按钮样式对象（颜色/字体/字号/边框/rect）
+    {
+        auto expandDlgPartGroups = [&] {
+            m_collapsedGroups.erase(u8"内嵌按钮(confirm)");
+            m_collapsedGroups.erase(u8"内嵌按钮(cancel)");
+            m_collapsedGroups.erase(u8"内嵌按钮(confirm) · 内嵌文本");
+            m_collapsedGroups.erase(u8"内嵌按钮(cancel) · 内嵌文本");
+        };
+        NewProject();
+        SetCanvasSize(800.0f, 600.0f);
+        placeControl("tDialog", 100.0f, 100.0f, false);
+        check(!m_items.empty() && m_items.back().model->props.type == "dialog",
+              "dialog buttons: placed");
+        const std::string did = m_items.empty() ? std::string()
+                                               : m_items.back().model->props.id;
+        ControlModel* dm = findModel(did);
+        PlacedControl* dp = placedById(did);
+        check(dm && dp && dp->ctl.IsValid(), "dialog buttons: control exists");
+        if (dm && dp && dp->ctl.IsValid()) {
+            auto& obj = dm->props.extended["confirm-button"];
+            obj = nlohmann::json::object();
+            obj["text"] = "OK2";
+            obj["visible"] = true;
+            obj["rect"] = { { "x", 10 }, { "y", 20 }, { "w", 90 }, { "h", 30 } };
+            obj["colors"]["background"] = {
+                { "normal", "#112233FF" }, { "hover", "#223344FF" },
+                { "pressed", "#334455FF" }, { "disabled", "#445566FF" } };
+            obj["colors"]["text"] = { { "normal", "#AABBCCFF" } };
+            obj["font"] = { { "name", "maplemono-nf-cn-regular" },
+                            { "style", nlohmann::json::array({ "bold", "italic" }) } };
+            obj["font-size"] = 18;
+            obj["border-visible"] = false;
+
+            // 默认折叠：初次选中只建组标题，按钮顺序不属于按钮样式组
+            // （自测前序段落 clear 过折叠集合，这里恢复缺省三项）
+            m_collapsedGroups.insert(u8"内嵌按钮(confirm)");
+            m_collapsedGroups.insert(u8"内嵌按钮(cancel)");
+            m_collapsedGroups.insert(u8"内嵌按钮(confirm) · 内嵌文本");
+            m_collapsedGroups.insert(u8"内嵌按钮(cancel) · 内嵌文本");
+            m_collapsedGroups.insert(u8"常规");
+            selectItem(did);
+            m_rowsBuiltSig.clear();
+            rebuildDynamicRows();
+            check(m_collapsedGroups.count(u8"内嵌按钮(confirm)") > 0 &&
+                      m_collapsedGroups.count(u8"内嵌按钮(cancel)") > 0,
+                  "dialog buttons: style groups default collapsed");
+            check(m_collapsedGroups.count(u8"常规") > 0,
+                  "dialog buttons: button-order in collapsed regular group");
+            m_collapsedGroups.erase(u8"常规");
+            m_rowsBuiltSig.clear();
+            rebuildDynamicRows();
+            auto orderRow = m_rowPool.find("enum:button-order");
+            check(orderRow != m_rowPool.end() &&
+                      orderRow->second.GetBool(PropertyNames::kVisible),
+                  "dialog buttons: button-order regular row");
+
+            applyModelToEngine(*dp);
+            void* bh = dp->ctl.GetPtr("confirm-button");
+            Control btn = bh ? m_viewport->FromHandle(bh) : Control();
+            check(btn.IsValid(), "dialog buttons: confirm handle");
+            if (btn.IsValid()) {
+                const UIColor bg = btn.GetColor(PropertyNames::kBackground);
+                const UIColor tx = btn.GetColor(PropertyNames::kText);
+                const UIRect br = btn.GetRect();
+                check(btn.GetString(PropertyNames::kFont) ==
+                          "maplemono-nf-cn-regular",
+                      "dialog buttons: live font");
+                check(btn.GetInt(PropertyNames::kFontSize) == 18,
+                      "dialog buttons: live font size");
+                {
+                    void* ch = btn.GetPtr(PropertyNames::kCaptionLabel);
+                    Control cap = ch ? m_viewport->FromHandle(ch) : Control();
+                    check(cap.IsValid() &&
+                              cap.GetBool(PropertyNames::kFontBold) &&
+                              cap.GetBool(PropertyNames::kFontItalic) &&
+                              !cap.GetBool(PropertyNames::kFontUnderline),
+                          "dialog buttons: live font style bits");
+                }
+                check(btn.GetBool(PropertyNames::kBorderVisible) == 0,
+                      "dialog buttons: live border-visible");
+                check(bg.r == 0x11 && bg.g == 0x22 && bg.b == 0x33 && bg.a == 0xFF,
+                      "dialog buttons: live background");
+                check(tx.r == 0xAA && tx.g == 0xBB && tx.b == 0xCC,
+                      "dialog buttons: live text color");
+                check(br.x == 10 && br.y == 20 && br.w == 90 && br.h == 30,
+                      "dialog buttons: live rect");
+            }
+
+            expandDlgPartGroups();
+            selectItem(did);
+            m_rowsBuiltSig.clear();
+            rebuildDynamicRows();
+            auto row = [&](const char* k) { return m_rowPool.find(k); };
+            check(row("dlgbtn:confirm-button") != m_rowPool.end(),
+                  "dialog buttons: confirm text row");
+            check(row("dlgbtn:confirm-button") != m_rowPool.end() &&
+                      row("dlgbtn:confirm-button")->second.GetString(
+                          PropertyNames::kTextContent) == "OK2",
+                  "dialog buttons: text row value");
+            check(row("dlgbtn:confirm-visible") != m_rowPool.end() &&
+                      row("dlgbtn:confirm-visible")->second.GetBool(
+                          PropertyNames::kChecked),
+                  "dialog buttons: visible row value");
+            check(row("dlgbtn:confirm-visible") != m_rowPool.end() &&
+                      !row("dlgbtn:confirm-visible")->second.GetBool(
+                          PropertyNames::kTriState),
+                  "dialog buttons: visible row two-state");
+            check(row("dlgbtn:confirm-button:color:background:normal") !=
+                      m_rowPool.end() &&
+                      row("dlgbtn:confirm-button:color:background:normal")
+                              ->second.GetString(PropertyNames::kColor) ==
+                          "#112233FF",
+                  "dialog buttons: color row value");
+            check(row("dlgbtn:confirm-button:font") != m_rowPool.end(),
+                  "dialog buttons: font row");
+            check(row("dlgbtn:confirm-button:font-size") != m_rowPool.end() &&
+                      (int)row("dlgbtn:confirm-button:font-size")->second.GetFloat(
+                          PropertyNames::kValue) == 18,
+                  "dialog buttons: font-size row value");
+            check(row("dlgbtn:confirm-button:border-visible") != m_rowPool.end() &&
+                      !row("dlgbtn:confirm-button:border-visible")->second.GetBool(
+                          PropertyNames::kChecked),
+                  "dialog buttons: border row value");
+            check(row("dlgbtn:cancel-button") != m_rowPool.end(),
+                  "dialog buttons: cancel text row");
+            check(row("dlgbtn:cancel-button:color:background:normal") !=
+                      m_rowPool.end(),
+                  "dialog buttons: cancel color row");
+
+            // 字体名行即时写入内部 Button（不是 Dialog 宿主）
+            auto fontRow = row("dlgbtn:confirm-button:font");
+            if (fontRow != m_rowPool.end()) {
+                const auto fontNames = UICornerstone::UICornerstone::GetFontNames();
+                int oldIdx = fontRow->second.GetInt(PropertyNames::kSelectedIndex);
+                int newIdx = -1;
+                for (int i = 0; i < (int)fontNames.size(); ++i)
+                    if (ieqNoCase(fontNames[(size_t)i], "quando-regular")) { newIdx = i; break; }
+                if (newIdx >= 0) {
+                    fontRow->second.SetInt(PropertyNames::kSelectedIndex, newIdx);
+                    void* fh = dp->ctl.GetPtr("confirm-button");
+                    Control fbtn = fh ? m_viewport->FromHandle(fh) : Control();
+                    check(fbtn.IsValid() &&
+                              fbtn.GetString(PropertyNames::kFont) == "quando-regular",
+                          "dialog buttons: font name immediate");
+                    check(dm->props.extended["confirm-button"]["font"].value(
+                              "name", "") == "quando-regular",
+                          "dialog buttons: font name model immediate");
+                    fontRow->second.SetInt(PropertyNames::kSelectedIndex, oldIdx);
+                }
+            }
+
+            const nlohmann::json lay = serializeLayoutJson();
+            const nlohmann::json* dlgNode = nullptr;
+            std::function<const nlohmann::json*(const nlohmann::json&)> findNode =
+                [&](const nlohmann::json& arr) -> const nlohmann::json* {
+                    if (!arr.is_array()) return nullptr;
+                    for (const auto& n : arr) {
+                        if (n.value("id", "") == did) return &n;
+                        if (n.contains("children")) {
+                            if (const auto* hit = findNode(n["children"])) return hit;
+                        }
+                    }
+                    return nullptr;
+                };
+            if (lay.contains("controls")) dlgNode = findNode(lay["controls"]);
+            check(dlgNode && dlgNode->contains("confirm-button") &&
+                      (*dlgNode)["confirm-button"].is_object(),
+                  "dialog buttons: exported object");
+            if (dlgNode && dlgNode->contains("confirm-button")) {
+                const auto& cb = (*dlgNode)["confirm-button"];
+                check(cb.value("text", std::string()) == "OK2" &&
+                          cb.value("visible", false) &&
+                          cb.contains("rect") &&
+                          cb["rect"].value("w", 0) == 90,
+                      "dialog buttons: exported text/rect/visible");
+                check(cb.contains("colors") &&
+                          cb["colors"]["background"].value("normal", "") ==
+                              "#112233FF",
+                      "dialog buttons: exported colors");
+                check(cb.contains("font") &&
+                          cb["font"].value("name", "") ==
+                              "maplemono-nf-cn-regular" &&
+                          cb["font"].contains("style") &&
+                          cb["font"]["style"].is_array() &&
+                          cb["font"]["style"].size() == 2,
+                      "dialog buttons: exported font");
+                check(cb.value("font-size", 0) == 18 &&
+                          cb.contains("border-visible") &&
+                          !cb["border-visible"].get<bool>(),
+                      "dialog buttons: exported font-size/border");
+            }
+
+            const std::string expPath = dir + "/selftest_dialog_buttons_export.json";
+            check(ExportLayout(expPath), "dialog buttons: runtime export");
+            auto readTextFile = [&](const std::string& p2) {
+                std::ifstream f(utf8Path(p2), std::ios::binary);
+                return std::string((std::istreambuf_iterator<char>(f)),
+                                   std::istreambuf_iterator<char>());
+            };
+            const std::string codeDir = dir + "/selftest_dialog_buttons_code";
+            check(ExportCode(codeDir), "dialog buttons: C export");
+            check(readTextFile(codeDir + "/layout.json").find("\"confirm-button\"") !=
+                      std::string::npos &&
+                      readTextFile(codeDir + "/layout.json").find("#112233FF") !=
+                          std::string::npos,
+                  "dialog buttons: C export carries part");
+            const std::string cppDir = dir + "/selftest_dialog_buttons_code_cpp";
+            check(ExportCodeCpp(cppDir), "dialog buttons: C++ export");
+            check(readTextFile(cppDir + "/layout.json").find("\"confirm-button\"") !=
+                      std::string::npos &&
+                      readTextFile(cppDir + "/layout.json").find("maplemono-nf-cn-regular") !=
+                          std::string::npos,
+                  "dialog buttons: C++ export carries part");
+            const std::string path = dir + "/selftest_dialog_buttons.csd";
+            check(SaveProject(path), "dialog buttons: save");
+            check(OpenProject(path), "dialog buttons: reopen");
+            ControlModel* dm2 = findModel(did);
+            PlacedControl* dp2 = placedById(did);
+            check(dm2 && dm2->props.extended.contains("confirm-button") &&
+                      dm2->props.extended["confirm-button"].value("text", "") == "OK2",
+                  "dialog buttons: reopen model");
+            if (dm2 && dp2 && dp2->ctl.IsValid()) {
+                void* bh2 = dp2->ctl.GetPtr("confirm-button");
+                Control btn2 = bh2 ? m_viewport->FromHandle(bh2) : Control();
+                check(btn2.IsValid() &&
+                          btn2.GetString(PropertyNames::kFont) ==
+                              "maplemono-nf-cn-regular" &&
+                          btn2.GetInt(PropertyNames::kFontSize) == 18,
+                      "dialog buttons: reopen live font");
+                if (btn2.IsValid()) {
+                    const UIColor bg2 = btn2.GetColor(PropertyNames::kBackground);
+                    check(bg2.r == 0x11 && bg2.g == 0x22 && bg2.b == 0x33,
+                          "dialog buttons: reopen live color");
+                    void* ch2 = btn2.GetPtr(PropertyNames::kCaptionLabel);
+                    Control cap2 = ch2 ? m_viewport->FromHandle(ch2) : Control();
+                    check(cap2.IsValid() &&
+                              cap2.GetBool(PropertyNames::kFontBold) &&
+                              cap2.GetBool(PropertyNames::kFontItalic),
+                          "dialog buttons: reopen live font style");
+                }
+                writeDialogButtonColor(did, "confirm-button", "background",
+                                       "disabled", UIColor{0x55, 0x66, 0x77, 0x88});
+                check(dm2->props.extended["confirm-button"]["colors"]["background"]
+                              .value("disabled", "") == "#55667788",
+                      "dialog buttons: color writer model");
+                if (btn2.IsValid()) {
+                    const UIColor dis = btn2.GetColor("background.disabled");
+                    check(dis.r == 0x55 && dis.g == 0x66 && dis.b == 0x77 &&
+                              dis.a == 0x88,
+                          "dialog buttons: color writer live");
+                }
+                dm2->props.extended["confirm-button"]["font"]["name"] =
+                    "Muyao_Softbrush";
+                const nlohmann::json lay2 = serializeLayoutJson();
+                const nlohmann::json* n2 = nullptr;
+                if (lay2.contains("controls")) n2 = findNode(lay2["controls"]);
+                check(n2 && n2->contains("confirm-button") &&
+                          (*n2)["confirm-button"]["font"].value("name", "") ==
+                              "muyao-softbrush",
+                      "dialog buttons: export normalizes font name");
+
+                // D3：隐藏确认按钮时保留模型/行，显示后回放样式
+                dm2->props.extended["confirm-button"]["visible"] = false;
+                applyModelToEngine(*dp2);
+                check(dp2->ctl.GetBool(PropertyNames::kConfirmVisible) == 0,
+                      "dialog buttons: hidden confirm");
+                expandDlgPartGroups();
+                selectItem(did);
+                m_rowsBuiltSig.clear();
+                rebuildDynamicRows();
+                check(row("dlgbtn:confirm-button:color:background:normal") !=
+                          m_rowPool.end() &&
+                          row("dlgbtn:confirm-button:color:background:normal")
+                              ->second.GetBool(PropertyNames::kVisible),
+                      "dialog buttons: hidden rows kept");
+                dm2->props.extended["confirm-button"]["visible"] = true;
+                dp2->ctl.SetBool(PropertyNames::kConfirmVisible, 1);
+                applyDialogButtonObject(dp2->ctl, "confirm-button",
+                                        dm2->props.extended["confirm-button"],
+                                        m_viewport.get());
+                void* h3 = dp2->ctl.GetPtr("confirm-button");
+                Control btn3 = h3 ? m_viewport->FromHandle(h3) : Control();
+                check(btn3.IsValid(), "dialog buttons: shown confirm");
+                if (btn3.IsValid()) {
+                    const UIColor bg3 = btn3.GetColor(PropertyNames::kBackground);
+                    check(bg3.r == 0x11 && bg3.g == 0x22 && bg3.b == 0x33,
+                          "dialog buttons: shown replay color");
+                }
+            }
+        }
+
+        // ConfirmPopup 只有 confirm-button，不得生成 cancel 行/对象
+        NewProject();
+        SetCanvasSize(800.0f, 600.0f);
+        placeControl("tConfirm", 100.0f, 100.0f, false);
+        const std::string cid = m_items.empty() ? std::string()
+                                               : m_items.back().model->props.id;
+        ControlModel* cm = findModel(cid);
+        check(cm && cm->props.type == "confirm-popup", "confirm-popup: placed");
+        expandDlgPartGroups();
+        selectItem(cid);
+        m_rowsBuiltSig.clear();
+        rebuildDynamicRows();
+        auto cit = m_rowPool.find("dlgbtn:confirm-button");
+        auto xit = m_rowPool.find("dlgbtn:cancel-button");
+        check(cit != m_rowPool.end() && cit->second.GetBool(PropertyNames::kVisible),
+              "confirm-popup: confirm rows present");
+        check(xit == m_rowPool.end() || !xit->second.GetBool(PropertyNames::kVisible),
+              "confirm-popup: no cancel rows");
+        check(cm && !cm->props.extended.contains("cancel-button"),
+              "confirm-popup: no cancel model");
+        const nlohmann::json clay = serializeLayoutJson();
+        const nlohmann::json* cnode = nullptr;
+        if (clay.contains("controls") && clay["controls"].is_array()) {
+            for (const auto& n : clay["controls"])
+                if (n.value("id", "") == cid) cnode = &n;
+        }
+        check(cnode && !cnode->contains("cancel-button"),
+              "confirm-popup: no cancel export");
+    }
+
+
+    // CR20261211003：组件 parts 声明 / 实例行 / 幽灵合并 / 导出。
+    {
+        NewProject();
+        SetCanvasSize(800.0f, 600.0f);
+        placeControl("tPanel", 40.0f, 40.0f, false);
+        const std::string pid = m_items.back().model->props.id;
+        m_placeTargetId = pid;
+        placeControl("tLabel", 20.0f, 20.0f, false);
+        placeControl("tBtn", 20.0f, 70.0f, false);
+        m_placeTargetId.clear();
+        std::string titleId, okId;
+        for (auto& it : m_items) {
+            if (it.parentId != pid) continue;
+            if (it.model->props.type == "label") titleId = it.model->props.id;
+            if (it.model->props.type == "button") okId = it.model->props.id;
+        }
+        check(!titleId.empty() && !okId.empty(), "m3: component children");
+        check(createComponentFromSelection("PartComp", pid), "m3: component created");
+        check(EnterComponentEdit("PartComp"), "m3: enter component edit");
+
+        nlohmann::json parts = {
+            { "title", { { "id", titleId }, { "schema", "label" },
+                         { "include", { "caption", "colors", "font", "font-size" } } } },
+            { "ok", { { "id", okId }, { "schema", "button" },
+                      { "include", { "caption", "colors", "border-visible" } } } }
+        };
+        auto badSchema = parts; badSchema["title"]["schema"] = "panel";
+        check(!applyComponentPartsText(badSchema.dump()), "m3: reject unsupported schema");
+        auto badType = parts; badType["title"]["schema"] = "button";
+        check(!applyComponentPartsText(badType.dump()), "m3: reject type mismatch");
+        auto badMap = parts; badMap["title"]["propertyMap"] = "x";
+        check(!applyComponentPartsText(badMap.dump()), "m3: reject propertyMap non-object");
+        check(applyComponentPartsText(parts.dump()), "m3: apply parts declaration");
+        ShowComponentPartsDialog();
+        check(m_compPartsDlg.IsValid() && m_compPartsChild.IsValid() &&
+                  m_compPartsDraft.contains("title"),
+              "m3: parts visual dialog");
+        check(m_compPartsChecks.size() == 9,
+              "m3: part field options include shadow");
+        if (m_compPartsDlg.IsValid()) {
+            m_compPartsChild.SetInt(PropertyNames::kSelectedIndex, 1);   // 0=模板根；1=title
+            m_compPartsName.SetString(PropertyNames::kTextContent, "migratedTitle");
+            saveComponentPartFromEditor();
+            check(m_compPartsDraft.contains("migratedTitle") &&
+                      m_compPartsDraft["migratedTitle"].value("id", "") == titleId,
+                  "m3: visual part save/migrate");
+            m_compPartsDraft["old"] = { { "id", "gone" }, { "schema", "label" },
+                                        { "include", { "caption" } } };
+            refreshComponentPartSummary();
+            check(m_compPartsSummary.GetString(PropertyNames::kCaption).find(
+                      u8"目标缺失") != std::string::npos,
+                  "m3: orphan part diagnostic");
+            m_compPartsChild.SetInt(PropertyNames::kSelectedIndex, 1);
+            m_compPartsName.SetString(PropertyNames::kTextContent, "old");
+            saveComponentPartFromEditor();
+            check(m_compPartsDraft["old"].value("id", "") == titleId,
+                  "m3: orphan part migrate id");
+            m_compPartsDlg.SetBool(PropertyNames::kVisible, 0);
+        }
+        ExitComponentEdit(true);
+
+        placeControl("PartComp", 300.0f, 200.0f, false);
+        std::string iid;
+        for (auto& it : m_items)
+            if (it.model && it.model->props.type == "PartComp" &&
+                !it.model->props.extended.contains("_compGhost"))
+                iid = it.model->props.id;
+        check(!iid.empty(), "m3: component instance");
+        ControlModel* im = findModel(iid);
+        check(im != nullptr, "m3: instance model");
+        if (im) {
+            im->props.extended["parts"] = {
+                { "title", { { "caption", "Hello" }, { "font-size", 20 },
+                             { "colors", { { "text", { { "normal", "#112233FF" } } } } } } },
+                { "ok", { { "colors", { { "background", { { "normal", "#445566FF" } } } } } } }
+            };
+            expandComponentGhosts(iid);
+            bool ghostTitle = false, ghostButton = false;
+            for (auto& g : m_items) {
+                if (!g.model || g.model->props.extended.value("_compGhost", "") != iid) continue;
+                if (g.model->props.type == "label" &&
+                    g.model->props.extended.value("caption", "") == "Hello")
+                    ghostTitle = true;
+                if (g.model->props.type == "button" &&
+                    g.model->props.extended["colors"]["background"].value("normal", "") ==
+                        "#445566FF")
+                    ghostButton = true;
+            }
+            check(ghostTitle, "m3: ghost title override");
+            check(ghostButton, "m3: ghost button color override");
+
+            selectItem(iid);
+            {
+                auto lit = m_propTreeChildren.find("cpl:title");
+                const bool collapsed = lit != m_propTreeChildren.end() &&
+                    lit->second.size() == 1 && lit->second[0] == "ph:cpl:title";
+                check(collapsed &&
+                          m_rowPool.find("comp:part:ok:color:background") == m_rowPool.end(),
+                      "m3: part leaf collapsed by default");
+            }
+            m_expandedCompParts.insert("title");
+            m_expandedCompParts.insert("ok");
+            m_rowsBuiltSig.clear();
+            rebuildDynamicRows();
+            auto row = [&](const char* k) { return m_rowPool.find(k); };
+            check(row("comp:part:title:caption") == m_rowPool.end(),
+                  "m3: part field rows lazy until group expand");
+            {
+                auto git = m_propTreeChildren.find("cfg:title#common");
+                const bool groupCollapsed = git != m_propTreeChildren.end() &&
+                    git->second.size() == 1 &&
+                    git->second[0] == "ph:cfg:title#common";
+                check(groupCollapsed, "m3: part field groups default collapsed");
+            }
+            m_expandedCompPartFieldGroups.insert("comp:fieldgrp:title#common");
+            m_expandedCompPartFieldGroups.insert("comp:fieldgrp:ok#background");
+            m_rowsBuiltSig.clear();
+            rebuildDynamicRows();
+            check(!m_propColor.GetBool(PropertyNames::kVisible) &&
+                      !m_propCaption.GetBool(PropertyNames::kVisible),
+                  "m3: component fixed color/caption rows hidden");
+            check(row("comp:part:title:caption") != m_rowPool.end() &&
+                      row("comp:part:title:caption")->second.GetString(
+                          PropertyNames::kTextContent) == "Hello",
+                  "m3: part caption row");
+            check(row("comp:part:title:font-size") != m_rowPool.end() &&
+                      (int)row("comp:part:title:font-size")->second.GetFloat(
+                          PropertyNames::kValue) == 20,
+                  "m3: part font-size row");
+            check(row("comp:part:ok:color:background") != m_rowPool.end() &&
+                      row("comp:part:ok:color:background")->second.GetString(
+                          PropertyNames::kColor) == "#445566FF",
+                  "m3: part color row");
+            bool m3States = true;
+            for (const char* st : { "hover", "pressed", "disabled" }) {
+                const std::string k = std::string("comp:part:ok:color:background:") + st;
+                auto it = m_rowPool.find(k);
+                if (it == m_rowPool.end() || !it->second.IsValid() ||
+                    it->second.GetString(PropertyNames::kColor).empty())
+                    m3States = false;
+            }
+            check(m3States, "m3: part color state rows present");
+            {
+                auto git = m_propTreeChildren.find("cfg:title#common");
+                bool mergedLabels = git != m_propTreeChildren.end() && !git->second.empty();
+                if (mergedLabels)
+                    for (const auto& cid : git->second)
+                        if (cid.rfind("pe:", 0) != 0) { mergedLabels = false; break; }
+                check(mergedLabels, "m3: part field label and editor on same tree row");
+                check(m_rowPoolUsed.count("comp:fieldgrp:title#common") == 0,
+                      "m3: part field group is pure tree parent node");
+            }
+            {
+                bool idMerged = false, partMerged = false;
+                auto capIt = m_rowPool.find("comp:part:title:caption");
+                emitPropertyTreeSpec([&](const std::string&, const std::string&,
+                                         const std::string& label, bool,
+                                         const Control& editor) {
+                    if (!editor.IsValid()) return;
+                    if (editor.Handle() == m_idRenameEdit.Handle() &&
+                        label == u8"控件 id（代码引用）")
+                        idMerged = true;
+                    if (capIt != m_rowPool.end() &&
+                        editor.Handle() == capIt->second.Handle() &&
+                        label == u8"文本")
+                        partMerged = true;
+                });
+                check(idMerged, "m3: component id label and editor on same tree row");
+                check(partMerged, "m3: part field label matches editor row");
+            }
+
+            const nlohmann::json lay = serializeLayoutJson();
+            const nlohmann::json* node = nullptr;
+            for (const auto& n : lay["controls"])
+                if (n.value("id", "") == iid) node = &n;
+            check(node && node->contains("parts") && (*node)["parts"].is_object() &&
+                      !node->contains("props"),
+                  "m3: instance parts exported");
+            const std::string exp = dir + "/selftest_component_parts_m3_export.json";
+            check(ExportLayout(exp), "m3: runtime export");
+            auto readM3 = [&](const std::string& p2) {
+                std::ifstream f(utf8Path(p2), std::ios::binary);
+                return std::string((std::istreambuf_iterator<char>(f)),
+                                   std::istreambuf_iterator<char>());
+            };
+            const std::string codeDir = dir + "/selftest_component_parts_m3_code";
+            check(ExportCode(codeDir), "m3: C export");
+            check(readM3(codeDir + "/layout.json").find("\"parts\"") != std::string::npos &&
+                      readM3(codeDir + "/layout.json").find("\"PartComp\"") != std::string::npos,
+                  "m3: C export carries parts");
+            const std::string cppDir = dir + "/selftest_component_parts_m3_code_cpp";
+            check(ExportCodeCpp(cppDir), "m3: C++ export");
+            check(readM3(cppDir + "/layout.json").find("\"parts\"") != std::string::npos,
+                  "m3: C++ export carries parts");
+            const std::string path = dir + "/selftest_component_parts_m3.csd";
+            check(SaveProject(path), "m3: save");
+            check(OpenProject(path), "m3: reopen");
+            ControlModel* im2 = findModel(iid);
+            check(im2 && im2->props.extended.contains("parts") &&
+                      im2->props.extended["parts"].contains("title"),
+                  "m3: parts reopen model");
+            // C7 多选 gate：两个实例同类型可显示只读提示，不生成可写部件行
+            placeControl("PartComp", 450.0f, 350.0f, false);
+            std::string iid2;
+            for (auto& it : m_items)
+                if (it.model && it.model->props.type == "PartComp" &&
+                    !it.model->props.extended.contains("_compGhost") &&
+                    it.model->props.id != iid)
+                    iid2 = it.model->props.id;
+            check(!iid2.empty(), "m3: second instance");
+            setSelection({ iid, iid2 });
+            m_rowsBuiltSig.clear();
+            rebuildDynamicRows();
+            auto multi = m_rowPool.find("comp:parts:multi");
+            float mx = 0, my = 0, mw = 0, mh = 0;
+            check(multi != m_rowPool.end() &&
+                      m_ui->TreeViewGetNodeRect(m_propTree, "cmulti", mx, my, mw, mh),
+                  "m3: multi-select parts readonly hint");
+            auto capRow = m_rowPool.find("comp:part:title:caption");
+            check(capRow == m_rowPool.end() ||
+                      !capRow->second.GetBool(PropertyNames::kVisible),
+                  "m3: multi-select part rows hidden");
+        }
+    }
+
+    // CR20261213001：嵌套组件部件 v4——组件目标声明/实例嵌套行/幽灵/导出
+    {
+        NewProject();
+        SetCanvasSize(900.0f, 700.0f);
+        m_components["A"] = {
+            { "props", nlohmann::json::object() },
+            { "parts", {
+                { "btn1", { { "id", "btn1" }, { "schema", "button" },
+                            { "include", { "caption", "colors", "font", "font-size",
+                                           "border-visible", "shadow", "box-shadow" } } } },
+                { "btn2", { { "id", "btn2" }, { "schema", "button" },
+                            { "include", { "caption", "colors", "font", "font-size",
+                                           "border-visible" } } } }
+            } },
+            { "template", {
+                { "type", "panel" }, { "id", "rootA" },
+                { "rect", { { "x", 0 }, { "y", 0 }, { "w", 300 }, { "h", 120 } } },
+                { "children", {
+                    { { "type", "button" }, { "id", "btn1" },
+                      { "rect", { { "x", 10 }, { "y", 10 }, { "w", 120 }, { "h", 30 } } },
+                      { "caption", "A1" } },
+                    { { "type", "button" }, { "id", "btn2" },
+                      { "rect", { { "x", 10 }, { "y", 50 }, { "w", 120 }, { "h", 30 } } },
+                      { "caption", "A2" } }
+                } }
+            } }
+        };
+        m_components["B"] = {
+            { "props", nlohmann::json::object() },
+            { "parts", {
+                { "inst_A_1", { { "id", "inst_A_1" }, { "schema", "A" } } },
+                { "inst_A_2", { { "id", "inst_A_2" }, { "schema", "A" } } }
+            } },
+            { "template", {
+                { "type", "panel" }, { "id", "rootB" },
+                { "rect", { { "x", 0 }, { "y", 0 }, { "w", 320 }, { "h", 200 } } },
+                { "children", {
+                    { { "type", "A" }, { "id", "inst_A_1" },
+                      { "rect", { { "x", 10 }, { "y", 10 }, { "w", 300 }, { "h", 80 } } },
+                      { "parts", { { "btn1", { { "colors", { { "background",
+                          { { "normal", "{{bg1}}" } } } } } } } } } },
+                    { { "type", "A" }, { "id", "inst_A_2" },
+                      { "rect", { { "x", 10 }, { "y", 100 }, { "w", 300 }, { "h", 80 } } } }
+                } }
+            } }
+        };
+        placeControl("B", 300.0f, 240.0f, false);
+        std::string bid;
+        for (const auto& it : m_items)
+            if (it.model && it.model->props.type == "B" &&
+                !it.model->props.extended.contains("_compGhost")) {
+                bid = it.model->props.id;
+                break;
+            }
+        ControlModel* bm = findModel(bid);
+        check(bm && bm->props.type == "B", "m4: B instance placed");
+        if (bm) {
+            bm->props.extended["props"]["bg1"] = "#FF0000FF";
+            bm->props.extended["parts"] = {
+                { "inst_A_1", { { "parts", {
+                    { "btn2", { { "colors", { { "background", { { "normal", "#0000FFFF" } } } } } } }
+                } } } },
+                { "inst_A_2", { { "parts", {
+                    { "btn1", { { "colors", { { "background", { { "normal", "#00FF00FF" } } } } } } },
+                    { "btn2", { { "colors", { { "background", { { "normal", "#FFFF00FF" } } } } } } }
+                } } } }
+            };
+            selectItem(bid);
+            m_rowsBuiltSig.clear();
+            m_expandedCompPartGroups.clear();
+            rebuildDynamicRows();
+            auto row = [&](const char* k) { return m_rowPool.find(k); };
+            float gx = 0, gy = 0, gw = 0, gh = 0;
+            check(row("comp:nested:grp:inst_A_1") != m_rowPool.end() &&
+                      m_ui->TreeViewGetNodeRect(m_propTree, "cpg:inst_A_1", gx, gy, gw, gh),
+                  "m4: nested component group header");
+            check(row("comp:nested:grp:inst_A_2") != m_rowPool.end() &&
+                      m_ui->TreeViewGetNodeRect(m_propTree, "cpg:inst_A_2", gx, gy, gw, gh),
+                  "m4: second nested component group header");
+            m_expandedCompPartGroups.insert("comp:inst_A_1");
+            m_expandedCompPartGroups.insert("comp:inst_A_2");
+            m_rowsBuiltSig.clear();
+            rebuildDynamicRows();
+            check(row("comp:nested:inst_A_1/btn1:lbl") != m_rowPool.end() &&
+                      row("comp:nested:inst_A_1/btn2:lbl") != m_rowPool.end(),
+                  "m4: nested leaf labels");
+            {
+                const std::string gcap =
+                    row("comp:nested:grp:inst_A_1")->second.GetString(
+                        PropertyNames::kCaption);
+                const std::string lcap =
+                    row("comp:nested:inst_A_1/btn1:lbl")->second.GetString(
+                        PropertyNames::kCaption);
+                check(gcap.find(u8"inst_A_1（A）") != std::string::npos &&
+                          gcap.find(u8"inst_A_1 · inst_A_1") == std::string::npos &&
+                          lcap == u8"btn1（button）",
+                      "m4: part captions omit parent path/duplicate id");
+            }
+            {
+                auto lit = m_propTreeChildren.find("cpl:inst_A_1/btn1");
+                const bool collapsed = lit != m_propTreeChildren.end() &&
+                    lit->second.size() == 1 &&
+                    lit->second[0] == "ph:cpl:inst_A_1/btn1";
+                check(collapsed &&
+                          m_rowPool.find("comp:nested:inst_A_1/btn1:color:background") ==
+                              m_rowPool.end(),
+                      "m4: nested leaf collapsed by default");
+            }
+            m_expandedCompParts.insert("inst_A_1/btn1");
+            m_expandedCompParts.insert("inst_A_1/btn2");
+            m_expandedCompParts.insert("inst_A_2/btn1");
+            m_expandedCompParts.insert("inst_A_2/btn2");
+            m_rowsBuiltSig.clear();
+            rebuildDynamicRows();
+            {
+                auto git = m_propTreeChildren.find("cfg:inst_A_1/btn1#background");
+                const bool collapsed = git != m_propTreeChildren.end() &&
+                    git->second.size() == 1 &&
+                    git->second[0] == "ph:cfg:inst_A_1/btn1#background";
+                check(collapsed &&
+                          m_rowPool.find("comp:nested:inst_A_1/btn1:color:background") ==
+                              m_rowPool.end(),
+                      "m4: nested field groups collapsed by default");
+            }
+            m_expandedCompPartFieldGroups.insert(
+                "comp:fieldgrp:inst_A_1/btn1#background");
+            m_expandedCompPartFieldGroups.insert(
+                "comp:fieldgrp:inst_A_1/btn2#background");
+            m_expandedCompPartFieldGroups.insert(
+                "comp:fieldgrp:inst_A_2/btn1#background");
+            m_expandedCompPartFieldGroups.insert(
+                "comp:fieldgrp:inst_A_2/btn2#background");
+            m_rowsBuiltSig.clear();
+            rebuildDynamicRows();
+            check(row("comp:nested:inst_A_1/btn1:color:background") != m_rowPool.end() &&
+                      row("comp:nested:inst_A_1/btn1:color:background")
+                              ->second.GetString(PropertyNames::kColor) == "#FF0000FF",
+                  "m4: nested color row reads instance value");
+            check(row("comp:nested:inst_A_2/btn2:color:background") != m_rowPool.end() &&
+                      row("comp:nested:inst_A_2/btn2:color:background")
+                              ->second.GetString(PropertyNames::kColor) == "#FFFF00FF",
+                  "m4: nested second A instance color row");
+            bool nestedStates = true;
+            for (const char* st : { "hover", "pressed", "disabled" }) {
+                const std::string k =
+                    std::string("comp:nested:inst_A_1/btn1:color:background:") + st;
+                auto it = m_rowPool.find(k);
+                if (it == m_rowPool.end() || !it->second.IsValid() ||
+                    it->second.GetString(PropertyNames::kColor) != "#FF0000FF")
+                    nestedStates = false;
+            }
+            check(nestedStates, "m4: nested color state rows fallback to normal");
+            {
+                auto lit = m_propTreeChildren.find("cfg:inst_A_1/btn1#background");
+                bool mergedLabels = lit != m_propTreeChildren.end() && !lit->second.empty();
+                if (mergedLabels)
+                    for (const auto& cid : lit->second)
+                        if (cid.rfind("pe:", 0) != 0) { mergedLabels = false; break; }
+                check(mergedLabels, "m4: nested field label and editor on same tree row");
+            }
+            m_expandedCompPartFieldGroups.insert("comp:fieldgrp:inst_A_1/btn1#font");
+            m_expandedCompPartFieldGroups.insert(
+                "comp:fieldgrp:inst_A_1/btn1#box-shadow");
+            m_rowsBuiltSig.clear();
+            rebuildDynamicRows();
+            check(row("comp:nested:inst_A_1/btn1:shadow:enabled") != m_rowPool.end() &&
+                      row("comp:nested:inst_A_1/btn1:box-shadow:color") != m_rowPool.end(),
+                  "m4: part shadow rows");
+            {
+                auto bgit = m_propTreeChildren.find("cfg:inst_A_1/btn1#box-shadow");
+                bool stateChild = false;
+                if (bgit != m_propTreeChildren.end())
+                    for (const auto& cid : bgit->second)
+                        if (cid == "cfg:inst_A_1/btn1#box-shadow-hover") stateChild = true;
+                auto hgit = m_propTreeChildren.find("cfg:inst_A_1/btn1#box-shadow-hover");
+                const bool stateCollapsed = hgit != m_propTreeChildren.end() &&
+                    hgit->second.size() == 1 &&
+                    hgit->second[0] == "ph:cfg:inst_A_1/btn1#box-shadow-hover";
+                check(stateChild && stateCollapsed &&
+                          m_rowPool.find("comp:nested:inst_A_1/btn1:box-shadow:hover:color") ==
+                              m_rowPool.end(),
+                      "m4: box-shadow state is nested collapsed tree group");
+            }
+            m_expandedCompPartFieldGroups.insert(
+                "comp:fieldgrp:inst_A_1/btn1#box-shadow-hover");
+            m_rowsBuiltSig.clear();
+            rebuildDynamicRows();
+            check(row("comp:nested:inst_A_1/btn1:box-shadow:hover:color") != m_rowPool.end(),
+                  "m4: expanded box-shadow hover state group rows");
+            {
+                auto hgit = m_propTreeChildren.find("cfg:inst_A_1/btn1#box-shadow-hover");
+                bool merged = hgit != m_propTreeChildren.end() && !hgit->second.empty();
+                if (merged)
+                    for (const auto& cid : hgit->second)
+                        if (cid.rfind("pe:", 0) != 0) { merged = false; break; }
+                check(merged, "m4: box-shadow state fields are children of state group");
+            }
+            writeNestedComponentPart(bid, { "inst_A_1", "btn1" },
+                                     "shadow.enabled", true);
+            writeNestedComponentPart(bid, { "inst_A_1", "btn1" },
+                                     "box-shadow.color", "#112233FF");
+            writeNestedComponentPart(bid, { "inst_A_1", "btn1" },
+                                     "shadow.blur", 7.0f);
+            expandComponentGhosts(bid);
+            bool ghostShadow = false, ghostBlur = false;
+            for (auto& it : m_items)
+                if (it.model && it.model->props.type == "button" &&
+                    it.model->props.extended.value("_compGhost", "") == bid) {
+                    const auto& sh = it.model->props.extended["shadow"];
+                    const bool shadowOn = sh.is_boolean()
+                        ? sh.get<bool>() : (sh.is_object() && sh.value("enabled", false));
+                    if (shadowOn &&
+                        it.model->props.extended["box-shadow"].value("color", "") ==
+                            "#112233FF")
+                        ghostShadow = true;
+                    if (shadowOn && it.ctl.IsValid() &&
+                        std::fabs(it.ctl.GetFloat(PropertyNames::kTextShadowBlur) - 7.0f) <
+                            0.01f)
+                        ghostBlur = true;
+                }
+            check(ghostShadow, "m4: part shadow ghost replay");
+            check(ghostBlur, "m4: part shadow.blur ghost replay");
+            {
+                auto git = m_propTreeChildren.find("cpg:inst_A_1");
+                bool child = false;
+                if (git != m_propTreeChildren.end())
+                    for (const auto& id : git->second)
+                        if (id == "cpl:inst_A_1/btn1") child = true;
+                check(child, "m4: nested leaf is child of component tree node");
+            }
+            {
+                nlohmann::json pj = {
+                    { "z_first", { { "id", "c2" }, { "schema", "button" } } },
+                    { "a_second", { { "id", "c1" }, { "schema", "button" } } }
+                };
+                nlohmann::json tj = { { "children", {
+                    { { "id", "c1" } }, { { "id", "c2" } } } } };
+                const auto ordered = orderedComponentPartNames(pj, tj);
+                check(ordered.size() == 2 && ordered[0] == "a_second" &&
+                          ordered[1] == "z_first",
+                      "m4: part order follows template child order");
+            }
+
+            const nlohmann::json lay = serializeLayoutJson();
+            const nlohmann::json* node = nullptr;
+            std::function<void(const nlohmann::json&)> findB = [&](const nlohmann::json& n) {
+                if (!n.is_object()) return;
+                if (n.value("id", std::string()) == bid) node = &n;
+                for (const char* arr : { "controls", "children" })
+                    if (n.contains(arr) && n[arr].is_array())
+                        for (const auto& c : n[arr]) findB(c);
+            };
+            findB(lay);
+            check(node && node->contains("parts") &&
+                      (*node)["parts"]["inst_A_1"]["parts"]["btn2"]["colors"]
+                              ["background"]["normal"] == "#0000FFFF" &&
+                      (*node)["parts"]["inst_A_2"]["parts"]["btn2"]["colors"]
+                              ["background"]["normal"] == "#FFFF00FF",
+                  "m4: nested parts exported");
+            check(m_components["B"]["template"]["children"][0]["parts"]["btn1"]
+                      ["colors"]["background"]["normal"] == "{{bg1}}",
+                  "m4: template default nested part placeholder");
+
+            expandComponentGhosts(bid);
+            std::set<std::string> ghostColors;
+            for (const auto& it : m_items)
+                if (it.model && it.model->props.extended.value("_compGhost", "") == bid &&
+                    it.model->props.type == "button")
+                    ghostColors.insert(it.model->props.extended["colors"]["background"]
+                                           .value("normal", std::string()));
+            check(ghostColors.count("#FF0000FF") && ghostColors.count("#0000FFFF") &&
+                      ghostColors.count("#00FF00FF") && ghostColors.count("#FFFF00FF"),
+                  "m4: nested ghost colors");
+            writeNestedComponentPart(bid, { "inst_A_1", "btn2" },
+                                     "colors.background.normal", "#ABCDEFFF");
+            expandComponentGhosts(bid);
+            bool liveGhostColor = false;
+            for (auto& it : m_items)
+                if (it.model && it.model->props.type == "button" &&
+                    it.model->props.extended.value("_compGhost", "") == bid) {
+                    const UIColor c = it.ctl.GetColor(PropertyNames::kBackground);
+                    if (c.r == 0xAB && c.g == 0xCD && c.b == 0xEF) liveGhostColor = true;
+                }
+            check(liveGhostColor, "m4: nested ghost live color after write");
+
+        }
+
+        // C→B→A 三级：设计器嵌套行路径与读取
+        m_components["C"] = {
+            { "props", nlohmann::json::object() },
+            { "parts", {
+                { "inst_B_1", { { "id", "inst_B_1" }, { "schema", "B" } } }
+            } },
+            { "template", {
+                { "type", "panel" }, { "id", "rootC" },
+                { "rect", { { "x", 0 }, { "y", 0 }, { "w", 340 }, { "h", 240 } } },
+                { "children", {
+                    { { "type", "B" }, { "id", "inst_B_1" },
+                      { "rect", { { "x", 10 }, { "y", 10 }, { "w", 320 }, { "h", 200 } } } }
+                } }
+            } }
+        };
+        placeControl("C", 700.0f, 300.0f, false);
+        std::string cid;
+        for (const auto& it : m_items)
+            if (it.model && it.model->props.type == "C" &&
+                !it.model->props.extended.contains("_compGhost")) {
+                cid = it.model->props.id;
+                break;
+            }
+        ControlModel* cm = findModel(cid);
+        check(cm && cm->props.type == "C", "m4: C instance placed");
+        if (cm) {
+            cm->props.extended["parts"] = {
+                { "inst_B_1", { { "parts", {
+                    { "inst_A_1", { { "parts", {
+                        { "btn1", { { "colors", { { "background",
+                            { { "normal", "#123456FF" } } } } } } }
+                    } } } }
+                } } } }
+            };
+            selectItem(cid);
+            m_rowsBuiltSig.clear();
+            m_expandedCompPartGroups.insert("comp:inst_B_1");
+            m_expandedCompPartGroups.insert("comp:inst_B_1/inst_A_1");
+            m_expandedCompParts.insert("inst_B_1/inst_A_1/btn1");
+            m_expandedCompPartFieldGroups.insert(
+                "comp:fieldgrp:inst_B_1/inst_A_1/btn1#background");
+            m_rowsBuiltSig.clear();
+            rebuildDynamicRows();
+            auto row = [&](const char* k) { return m_rowPool.find(k); };
+            check(row("comp:nested:inst_B_1/inst_A_1/btn1:color:background") !=
+                      m_rowPool.end() &&
+                      row("comp:nested:inst_B_1/inst_A_1/btn1:color:background")
+                              ->second.GetString(PropertyNames::kColor) == "#123456FF",
+                  "m4: three-level nested color row");
+            writeNestedComponentPart(cid, { "inst_B_1", "inst_A_1", "btn1" },
+                                     "colors.background.normal", "#654321FF");
+            check(cm->props.extended["parts"]["inst_B_1"]["parts"]["inst_A_1"]
+                      ["parts"]["btn1"]["colors"]["background"]["normal"] ==
+                      "#654321FF",
+                  "m4: nested color write path");
+            // 结构 orphan：实例保留但 A 已删除 part → 行组提示
+            cm->props.extended["parts"]["inst_B_1"]["parts"]["inst_A_1"]["parts"]["btnX"] = {
+                { "colors", { { "background", { { "normal", "#ABCDEFFF" } } } } }
+            };
+            selectItem(cid);
+            m_rowsBuiltSig.clear();
+            rebuildDynamicRows();
+            check(m_rowPool.find("comp:nested:orphan:inst_B_1/inst_A_1/btnX") !=
+                      m_rowPool.end(),
+                  "m4: nested orphan hint");
+            // 多选：嵌套部件只读提示，不生成可写行
+            if (!bid.empty()) {
+                setSelection({ bid, cid });
+                m_rowsBuiltSig.clear();
+                rebuildDynamicRows();
+                auto multi = m_rowPool.find("comp:parts:multi");
+                float mx = 0, my = 0, mw = 0, mh = 0;
+                check(multi != m_rowPool.end() &&
+                          m_ui->TreeViewGetNodeRect(m_propTree, "cmulti", mx, my, mw, mh),
+                      "m4: multi-select nested parts readonly hint");
+            }
+        }
+
+        // 组件定义声明：组件目标仅 id/schema；禁止 include；叶子禁止 parts
+        check(EnterComponentEdit("B"), "m4: enter B component edit");
+        if (IsEditingComponent()) {
+            check(applyComponentPartsText(
+                      "{\"inst_A_1\":{\"id\":\"inst_A_1\",\"schema\":\"A\"}}"),
+                  "m4: component target declaration accepted");
+            check(!applyComponentPartsText(
+                      "{\"inst_A_1\":{\"id\":\"inst_A_1\",\"schema\":\"A\","
+                      "\"include\":[\"colors\"]}}"),
+                  "m4: component target rejects include");
+            check(!applyComponentPartsText(
+                      "{\"inst_A_1\":{\"id\":\"inst_A_1\",\"schema\":\"button\"}}"),
+                  "m4: component target rejects wrong schema");
+            ShowComponentPartsDialog();
+            check(m_compPartsChildIds.size() == 3 &&
+                      m_compPartsChildTypes.size() == 3 &&
+                      m_compPartsChildIds[0] == "$root" &&
+                      m_compPartsChildTypes[0] == "panel" &&
+                      m_compPartsChildTypes[1] == "A",
+                  "m4: parts selector includes root + component children");
+            m_compPartsChild.SetInt(PropertyNames::kSelectedIndex, 1);   // 组件目标
+            if (!m_compPartsChecks.empty())
+                check(!m_compPartsChecks[0].GetBool(PropertyNames::kEnabled),
+                      "m4: component target fields disabled");
+            m_compPartsName.SetString(PropertyNames::kTextContent, "a1");
+            saveComponentPartFromEditor();
+            check(m_compPartsDraft.contains("a1") &&
+                      m_compPartsDraft["a1"].value("schema", "") == "A" &&
+                      !m_compPartsDraft["a1"].contains("include"),
+                  "m4: component target saves only id/schema");
+            if (m_compPartsDlg.IsValid())
+                m_compPartsDlg.SetBool(PropertyNames::kVisible, 0);
+            ExitComponentEdit(false);
+        }
+        // CR20261214003/14004：根/Panel part + 注册表驱动 UI
+        {
+            NewProject();
+            SetCanvasSize(800.0f, 600.0f);
+            m_components["RP"] = {
+                { "props", nlohmann::json::object() },
+                { "parts", {
+                    { "rootPart", { { "id", "$root" }, { "schema", "panel" },
+                                    { "include", { "colors", "border-visible", "box-shadow" } } } },
+                    { "bg", { { "id", "bg" }, { "schema", "panel" },
+                              { "include", { "colors", "border-visible", "box-shadow" } } } }
+                } },
+                { "template", {
+                    { "type", "panel" }, { "id", "rootRP" },
+                    { "rect", { { "x", 0 }, { "y", 0 }, { "w", 240 }, { "h", 140 } } },
+                    { "children", {
+                        { { "type", "panel" }, { "id", "bg" },
+                          { "rect", { { "x", 10 }, { "y", 10 }, { "w", 220 }, { "h", 80 } } },
+                          { "colors", { { "background", { { "normal", "#FAFAFAFF" } } } } } },
+                        { { "type", "button" }, { "id", "btn" },
+                          { "rect", { { "x", 10 }, { "y", 100 }, { "w", 100 }, { "h", 28 } } },
+                          { "caption", "B" } }
+                    } }
+                } }
+            };
+            placeControl("RP", 100.0f, 100.0f, false);
+            std::string rpid;
+            for (const auto& it : m_items)
+                if (it.model && it.model->props.type == "RP" &&
+                    !it.model->props.extended.contains("_compGhost")) {
+                    rpid = it.model->props.id;
+                    break;
+                }
+            ControlModel* rpm = findModel(rpid);
+            check(rpm && rpm->props.type == "RP", "m5: root panel component placed");
+            if (rpm) {
+                rpm->props.extended["parts"] = {
+                    { "rootPart", nlohmann::json{
+                        { "colors", { { "background", { { "normal", "#112233FF" } } } } },
+                        { "border-visible", false },
+                        { "box-shadow", { { "color", "#010203FF" }, { "offset-x", 1 } } } } },
+                    { "bg", { { "colors", { { "background", { { "normal", "#445566FF" } } } } } } }
+                };
+                selectItem(rpid);
+                m_expandedCompParts.insert("rootPart");
+                m_expandedCompParts.insert("bg");
+                m_expandedCompPartFieldGroups.insert("comp:fieldgrp:rootPart#background");
+                m_expandedCompPartFieldGroups.insert("comp:fieldgrp:rootPart#border");
+                m_expandedCompPartFieldGroups.insert("comp:fieldgrp:bg#background");
+                m_rowsBuiltSig.clear();
+                rebuildDynamicRows();
+                auto row = [&](const char* k) { return m_rowPool.find(k); };
+                check(row("comp:part:lbl:rootPart") != m_rowPool.end() &&
+                          row("comp:part:lbl:rootPart")->second.GetString(
+                              PropertyNames::kCaption) == u8"rootPart（panel）" &&
+                          row("comp:part:lbl:bg") != m_rowPool.end() &&
+                          row("comp:part:lbl:bg")->second.GetString(
+                              PropertyNames::kCaption) == u8"bg（panel）",
+                      "m5: panel part captions");
+                check(row("comp:part:rootPart:color:background") != m_rowPool.end() &&
+                          row("comp:part:rootPart:color:background")->second.GetString(
+                              PropertyNames::kColor) == "#112233FF" &&
+                          row("comp:part:bg:color:background") != m_rowPool.end() &&
+                          row("comp:part:bg:color:background")->second.GetString(
+                              PropertyNames::kColor) == "#445566FF",
+                      "m5: root/panel color rows");
+                check(row("comp:part:rootPart:border") != m_rowPool.end() &&
+                          !row("comp:part:rootPart:border")->second.GetBool(
+                              PropertyNames::kChecked),
+                      "m5: root border-visible row");
+                expandComponentGhosts(rpid);
+                bool rootGhostColor = false, bgGhostColor = false;
+                for (auto& it : m_items) {
+                    if (!it.model || it.model->props.extended.value("_compGhost", "") != rpid)
+                        continue;
+                    const UIColor c = it.model->props.type == "panel" && it.ctl.IsValid()
+                        ? it.ctl.GetColor(PropertyNames::kBackground) : UIColor{};
+                    if (it.model->props.type == "panel" && it.parentId == rpid &&
+                        c.r == 0x11 && c.g == 0x22 && c.b == 0x33)
+                        rootGhostColor = true;
+                    if (it.model->props.type == "panel" && it.parentId != rpid &&
+                        c.r == 0x44 && c.g == 0x55 && c.b == 0x66)
+                        bgGhostColor = true;
+                }
+                check(rootGhostColor && bgGhostColor, "m5: root/panel ghost colors");
+                // 导出
+                const nlohmann::json lay = serializeLayoutJson();
+                const nlohmann::json* node = nullptr;
+                for (const auto& n : lay["controls"])
+                    if (n.value("id", "") == rpid) node = &n;
+                check(node && node->contains("parts") &&
+                          (*node)["parts"]["rootPart"]["colors"]["background"]["normal"] ==
+                              "#112233FF" &&
+                          (*node)["parts"]["bg"]["colors"]["background"]["normal"] ==
+                              "#445566FF",
+                      "m5: root/panel parts exported");
+            }
+            // 注册表驱动对话框 + $root/panel 校验
+            check(EnterComponentEdit("RP"), "m5: enter RP component edit");
+            if (IsEditingComponent()) {
+                ShowComponentPartsDialog();
+                check(m_compPartsChildIds.size() == 3 &&
+                          m_compPartsChildIds[0] == "$root" &&
+                          m_compPartsChildTypes[0] == "panel" &&
+                          m_compPartsChildIds[1] == "bg",
+                      "m5: dialog lists root + panel targets");
+                m_compPartsChild.SetInt(PropertyNames::kSelectedIndex, 0);
+                int panelFields = 0;
+                for (size_t i = 0; i < m_compPartsChecks.size(); ++i)
+                    if (m_compPartsChecks[i].GetBool(PropertyNames::kVisible) &&
+                        m_compPartsChecks[i].GetBool(PropertyNames::kEnabled))
+                        ++panelFields;
+                check(panelFields == 3, "m5: panel field list from registry");
+                check(applyComponentPartsText(
+                          "{\"rootPart\":{\"id\":\"$root\",\"schema\":\"panel\","
+                          "\"include\":[\"colors\",\"border-visible\",\"box-shadow\"]},"
+                          "\"bg\":{\"id\":\"bg\",\"schema\":\"panel\",\"include\":[\"colors\"]}}"),
+                      "m5: root/panel parts declaration accepted");
+                check(!applyComponentPartsText(
+                          "{\"bad\":{\"id\":\"$root\",\"schema\":\"button\"}}"),
+                      "m5: root part rejects non-panel schema");
+                check(!applyComponentPartsText(
+                          "{\"bad\":{\"id\":\"$root\",\"schema\":\"panel\",\"parts\":{}}}"),
+                      "m5: root part rejects parts value");
+                check(!applyComponentPartsText(
+                          "{\"$root\":{\"id\":\"$root\",\"schema\":\"panel\"}}"),
+                      "m5: reject $root part name");
+                check(!applyComponentPartsText(
+                          "{\"bad\":{\"id\":\"bg\",\"schema\":\"panel\","
+                          "\"include\":[\"caption\"]}}"),
+                      "m5: panel rejects label-only field");
+                if (m_compPartsDlg.IsValid())
+                    m_compPartsDlg.SetBool(PropertyNames::kVisible, 0);
+                ExitComponentEdit(false);
+            }
+        }
+
+        // CR20261214003 兼容迁移：旧工程叶 part include 无 shadow 系时补全
+        {
+            nlohmann::json oldLayout = {
+                { "components", {
+                    { "OldComp", {
+                        { "props", nlohmann::json::object() },
+                        { "parts", {
+                            { "btn", { { "id", "btn" }, { "schema", "button" },
+                                       { "include", { "caption", "colors", "font",
+                                                      "font-size", "border-visible" } } } }
+                        } },
+                        { "template", {
+                            { "type", "panel" }, { "id", "oldRoot" },
+                            { "rect", { { "x", 0 }, { "y", 0 }, { "w", 200 }, { "h", 100 } } },
+                            { "children", {
+                                { { "type", "button" }, { "id", "btn" },
+                                  { "rect", { { "x", 10 }, { "y", 10 }, { "w", 100 }, { "h", 28 } } },
+                                  { "caption", "Old" } }
+                            } }
+                        } }
+                    } }
+                } },
+                { "controls", {
+                    { { "type", "OldComp" }, { "id", "oldInst" },
+                      { "rect", { { "x", 100 }, { "y", 100 }, { "w", 200 }, { "h", 100 } } } }
+                } }
+            };
+            nlohmann::json oldCsd = {
+                { "app", "CornerstoneDesigner" }, { "version", 1 },
+                { "metadata", { { "canvas", { { "width", 800 }, { "height", 600 } } } } },
+                { "layout", oldLayout }
+            };
+            const std::string migPath = dir + "/selftest_part_migration.csd";
+            {
+                std::ofstream mf(utf8Path(migPath), std::ios::binary);
+                mf << oldCsd.dump(2);
+            }
+            check(OpenProject(migPath), "m6: open old project for part migration");
+            bool migrated = false;
+            if (m_components.contains("OldComp") &&
+                m_components["OldComp"].contains("parts") &&
+                m_components["OldComp"]["parts"].contains("btn")) {
+                const auto& inc = m_components["OldComp"]["parts"]["btn"]["include"];
+                bool hasShadow = false, hasBox = false;
+                for (const auto& e : inc) {
+                    if (!e.is_string()) continue;
+                    if (e.get<std::string>() == "shadow") hasShadow = true;
+                    if (e.get<std::string>() == "box-shadow") hasBox = true;
+                }
+                migrated = hasShadow && hasBox;
+            }
+            check(migrated, "m6: old part include gains shadow fields");
+            bool mapped = false;
+            if (m_components.contains("OldComp") &&
+                m_components["OldComp"].contains("parts") &&
+                m_components["OldComp"]["parts"].contains("btn") &&
+                m_components["OldComp"]["parts"]["btn"].contains("propertyMap"))
+                mapped = m_components["OldComp"]["parts"]["btn"]["propertyMap"]
+                             .value("shadow.blur", std::string()) == "text-shadow-blur";
+            check(mapped, "m6: old part gains default propertyMap");
+            selectItem("oldInst");
+            m_expandedCompParts.insert("btn");
+            m_expandedCompPartFieldGroups.insert("comp:fieldgrp:btn#font");
+            m_rowsBuiltSig.clear();
+            rebuildDynamicRows();
+            check(m_rowPool.find("comp:part:btn:shadow:enabled") != m_rowPool.end() &&
+                      m_rowPool.find("comp:part:btn:shadow:offset.x") != m_rowPool.end() &&
+                      m_rowPool.find("comp:part:btn:shadow:blur") != m_rowPool.end(),
+                  "m6: migrated part shows shadow offset/blur rows");
+        }
+    }
+
     std::printf("[SELFTEST-IO] pass=%d fail=%d\n", pass, fail);
     return fail == 0;
 }
@@ -17252,12 +20469,145 @@ void CanvasPane::SelfTestPlaceSample() {
     NewProject();
     placeControl("tBtn", 200, 150, false);
     placeControl("tLabel", 420, 150, false);
+    placeControl("tCheck", 420, 250, false);
     placeControl("tList", 300, 350, false);
     placeControl("tStatus", 200, 500, false);
     placeControl("tImage", 700, 150, false);
     placeControl("tAni", 700, 350, false);
     placeControl("tMenu", 200, 60, false);
     placeControl("tTabs", 900, 500, false);   // P0-96 预览拖拽旗标联测（模型置可重排）
+    // CR20261211002：Dialog/ConfirmPopup 按钮样式预览回归（引擎 fixture 端到端）
+    placeControl("tDialog", 120, 120, false);
+    placeControl("tConfirm", 560, 120, false);
+    // CR20261211003：组件 parts 预览（引擎实例化 + parts 覆盖）
+    m_components["PreviewCard"] = {
+        { "props", nlohmann::json::object() },
+        { "parts", {
+            { "title", { { "id", "titleLabel" }, { "schema", "label" },
+                         { "include", { "caption", "colors", "font", "font-size", "alignment" } },
+                         { "propertyMap", { { "alignment", "align" } } } } },
+            { "ok", { { "id", "okBtn" }, { "schema", "button" },
+                      { "include", { "caption", "colors", "shadow", "box-shadow" } },
+                      { "propertyMap", { { "shadow.blur", "text-shadow-blur" } } } } }
+        } },
+        { "template", {
+            { "type", "panel" }, { "id", "previewRoot" },
+            { "rect", { { "x", 0 }, { "y", 0 }, { "w", 240 }, { "h", 100 } } },
+            { "children", {
+                { { "type", "label" }, { "id", "titleLabel" },
+                  { "rect", { { "x", 10 }, { "y", 8 }, { "w", 220 }, { "h", 28 } } },
+                  { "caption", "Preview" }, { "font-size", 20 } },
+                { { "type", "button" }, { "id", "okBtn" },
+                  { "rect", { { "x", 150 }, { "y", 60 }, { "w", 80 }, { "h", 28 } } },
+                  { "caption", "OK" } }
+            } }
+        } }
+    };
+    placeControl("PreviewCard", 900, 200, false);
+    placeControl("PreviewCard", 900, 360, false);   // C6：空 part no-op 回归
+    int previewCardCount = 0;
+    for (auto& it : m_items) {
+        if (it.model && it.model->props.type == "PreviewCard" &&
+            !it.model->props.extended.contains("_compGhost")) {
+            ++previewCardCount;
+            if (previewCardCount == 1) {
+                it.model->props.extended["parts"] = {
+                    { "title", { { "caption", "PartHello" },
+                                 { "alignment", "mid-right" },
+                                 { "font", { { "size", 20 } } },
+                                 { "colors", { { "text", { { "normal", "#112233FF" } } } } } } },
+                    { "ok", nlohmann::json{
+                        { "colors", { { "background", { { "normal", "#445566FF" } } } } },
+                        { "shadow", { { "enabled", true },
+                                      { "offset", { { "x", 2 }, { "y", 3 } } },
+                                      { "blur", 4 } } },
+                        { "box-shadow", { { "color", "#112233FF" },
+                                          { "offset-x", 2 },
+                                          { "offset-y", 3 },
+                                          { "blur", 4 },
+                                          { "spread", 1 },
+                                          { "hover", { { "color", "#AABBCCFF" } } },
+                                          { "pressed", { { "color", "#DDEEFFFF" } } },
+                                          { "disabled", { { "color", "#010203FF" } } } } } } }
+                };
+            } else if (previewCardCount == 2) {
+                it.model->props.extended["parts"] = {
+                    { "title", { { "font", { { "size", 18 } } } } },
+                    { "ok", nlohmann::json::object() }   // 空 part：应为 no-op
+                };
+            }
+        }
+    }
+    // CR20261214003：模板根/Panel 叶 part 预览
+    m_components["PanelCard"] = {
+        { "props", nlohmann::json::object() },
+        { "parts", {
+            { "root", { { "id", "$root" }, { "schema", "panel" },
+                        { "include", { "colors", "border-visible", "box-shadow" } } } },
+            { "bg", { { "id", "bg" }, { "schema", "panel" },
+                      { "include", { "colors" } } } }
+        } },
+        { "template", {
+            { "type", "panel" }, { "id", "panelCardRoot" },
+            { "rect", { { "x", 0 }, { "y", 0 }, { "w", 200 }, { "h", 100 } } },
+            { "children", {
+                { { "type", "panel" }, { "id", "bg" },
+                  { "rect", { { "x", 10 }, { "y", 10 }, { "w", 180 }, { "h", 80 } } } }
+            } }
+        } }
+    };
+    placeControl("PanelCard", 700, 550, false);
+    for (auto& it : m_items) {
+        if (it.model && it.model->props.type == "PanelCard" &&
+            !it.model->props.extended.contains("_compGhost")) {
+            it.model->props.extended["parts"] = {
+                { "root", nlohmann::json{
+                    { "colors", { { "background", { { "normal", "#112233FF" } } } } },
+                    { "border-visible", false },
+                    { "box-shadow", { { "color", "#AABBCCFF" } } } } },
+                { "bg", { { "colors", { { "background", { { "normal", "#445566FF" } } } } } } }
+            };
+            break;
+        }
+    }
+    for (auto& it : m_items) {
+        auto& ex = it.model->props.extended;
+        if (it.model->props.type == "dialog") {
+            ex["font"] = "harmonyos-sans-sc-thin";   // 父字体：embedded 应覆盖
+            ex["font-size"] = 12;
+            ex["confirm-button"] = {
+                { "text", "DlgOK" }, { "visible", true },
+                { "rect", { { "x", 20 }, { "y", 120 }, { "w", 90 }, { "h", 26 } } },
+                { "border-visible", false },
+                { "font", { { "name", "maplemono-nf-cn-regular" },
+                            { "size", 18 },
+                            { "style", nlohmann::json::array({ "bold", "italic" }) } } },
+                { "colors", { { "background", { { "normal", "#AA0000FF" } } },
+                              { "text", { { "normal", "#FFFFFFFF" } } } } }
+            };
+            ex["cancel-button"] = {
+                { "text", "DlgCancel" },
+                { "rect", { { "x", 120 }, { "y", 120 }, { "w", 90 }, { "h", 26 } } },
+                { "border-visible", true },
+                { "font", { { "name", "asul-bold" }, { "size", 14 } } },
+                { "colors", { { "background", { { "normal", "#00AA00FF" } } },
+                              { "text", { { "normal", "#000000FF" } } } } }
+            };
+        } else if (it.model->props.type == "confirm-popup") {
+            ex["font"] = "harmonyos-sans-sc-thin";   // 父字体：embedded 应覆盖
+            ex["font-size"] = 12;
+            ex["confirm-button"] = {
+                { "text", "PopOK" },
+                { "rect", { { "x", 20 }, { "y", 120 }, { "w", 90 }, { "h", 26 } } },
+                { "border-visible", true },
+                { "font", { { "name", "harmonyos-sans-sc-regular" },
+                            { "size", 16 },
+                            { "style", nlohmann::json::array({ "bold" }) } } },
+                { "colors", { { "background", { { "normal", "#112233FF" } } },
+                              { "text", { { "normal", "#FFEE00FF" } } } } }
+            };
+        }
+    }
     // 预览冒烟数据（用户场景回归）：StatusBar **仅设 hover**（部分对象语义——引擎
     // 曾把未给出的 normal 重置为黑，构造缺省 VSCode 蓝丢失；P0-74④ 修复后应保持蓝）
     for (auto& it : m_items) {
@@ -17305,6 +20655,7 @@ void CanvasPane::NewProject() {
     }
     clearCanvas();
     m_components = nlohmann::json::object();   // 组件系统：新工程无组件定义 ✗
+    m_partMigration = 3;
     m_contextMenuTargets.clear();
     m_theme = nlohmann::json::object();        // 新工程无全局主题
     syncToolboxComponents();
@@ -22334,6 +25685,44 @@ static void substituteGhostJson(nlohmann::json& j, const nlohmann::json& props,
         for (auto& v : j) substituteGhostJson(v, props, colorCtx);
 }
 
+// CR20261211003：组件 parts 的幽灵合并（模板 → props → parts，inner wins）。
+static void mergeGhostPartValue(nlohmann::json& dst, const nlohmann::json& ov) {
+    if (!dst.is_object() || !ov.is_object()) { dst = ov; return; }
+    for (auto it = ov.begin(); it != ov.end(); ++it) {
+        if (it.value().is_object() && dst.contains(it.key()) && dst[it.key()].is_object())
+            mergeGhostPartValue(dst[it.key()], it.value());
+        else
+            dst[it.key()] = it.value();
+    }
+}
+
+// 只把 parts 覆盖到组件模板的直接子控件；嵌套组件由 buildGhostNode 内部自行处理。
+static void applyComponentPartOverrides(nlohmann::json& tmpl,
+                                        const nlohmann::json& partsDef,
+                                        const nlohmann::json& partsVal) {
+    if (!tmpl.is_object() || !partsDef.is_object() || !partsVal.is_object()) return;
+    // CR20261214003：$root part 覆盖模板根自身（colors/border-visible/box-shadow）。
+    for (auto pit = partsDef.begin(); pit != partsDef.end(); ++pit) {
+        if (!pit.value().is_object()) continue;
+        if (pit.value().value("id", std::string()) != "$root") continue;
+        if (!partsVal.contains(pit.key()) || !partsVal[pit.key()].is_object()) continue;
+        mergeGhostPartValue(tmpl, partsVal[pit.key()]);
+    }
+    if (!tmpl.contains("children") || !tmpl["children"].is_array()) return;
+    for (auto& ch : tmpl["children"]) {
+        if (!ch.is_object()) continue;
+        const std::string cid = ch.value("id", std::string());
+        if (cid.empty()) continue;
+        for (auto pit = partsDef.begin(); pit != partsDef.end(); ++pit) {
+            if (!pit.value().is_object()) continue;
+            if (pit.value().value("id", std::string()) != cid) continue;
+            if (!partsVal.contains(pit.key()) || !partsVal[pit.key()].is_object()) break;
+            mergeGhostPartValue(ch, partsVal[pit.key()]);
+            break;
+        }
+    }
+}
+
 std::string CanvasPane::buildGhostNode(const nlohmann::json& raw, const std::string& parentId,
                                        const std::string& owner, const nlohmann::json& props,
                                        int depth, bool rootOverride, float rootW, float rootH,
@@ -22390,7 +25779,10 @@ std::string CanvasPane::buildGhostNode(const nlohmann::json& raw, const std::str
                     np[it.key()] = j[it.key()];
         }
         stack.insert(type);
-        const nlohmann::json tmpl = m_components[type].value("template", nlohmann::json::object());
+        nlohmann::json tmpl = m_components[type].value("template", nlohmann::json::object());
+        const auto nestedPartsDef = m_components[type].value("parts", nlohmann::json::object());
+        const auto nestedPartsVal = j.value("parts", nlohmann::json::object());
+        applyComponentPartOverrides(tmpl, nestedPartsDef, nestedPartsVal);
         if (tmpl.is_object())
             buildGhostNode(tmpl, nid, owner, np, depth + 1, true, w, h, stack);
         stack.erase(type);
@@ -22498,6 +25890,11 @@ void CanvasPane::expandComponentGhosts(const std::string& instanceId) {
     if (pv.is_object())
         for (auto it = pv.begin(); it != pv.end(); ++it)
             if (!it.value().is_null()) props[it.key()] = it.value();   // null=未提供 → default ✗
+    const auto partsDef = m_components.contains(name)
+        ? m_components[name].value("parts", nlohmann::json::object())
+        : nlohmann::json::object();
+    const auto partsVal = inst->model->props.extended.value("parts", nlohmann::json::object());
+    applyComponentPartOverrides(tmpl, partsDef, partsVal);
     bool built = false;
     if (tmpl.is_object() && !tmpl.empty()) {
         UndoSuspendGuard undoSuspend(m_undoSuspended);
@@ -22528,7 +25925,8 @@ void CanvasPane::expandComponentGhosts(const std::string& instanceId) {
     m_ghostSig[instanceId] = std::hash<std::string>{}(m_components.dump()) ^
         (std::hash<std::string>{}(name) << 1) ^
         (std::hash<std::string>{}(pv.dump()) << 2) ^
-        (std::hash<std::string>{}(std::to_string((int)iw) + "x" + std::to_string((int)ih)) << 3);
+        (std::hash<std::string>{}(partsVal.dump()) << 3) ^
+        (std::hash<std::string>{}(std::to_string((int)iw) + "x" + std::to_string((int)ih)) << 4);
 }
 
 void CanvasPane::expandAllComponentGhosts() {
@@ -22553,10 +25951,12 @@ void CanvasPane::tickComponentGhosts() {
         const std::string id = it.model->props.id;
         alive.insert(id);
         const auto pv = it.model->props.extended.value("props", nlohmann::json::object());
+        const auto partsVal = it.model->props.extended.value("parts", nlohmann::json::object());
         const size_t sig = compHash ^ (std::hash<std::string>{}(it.model->props.type) << 1) ^
             (std::hash<std::string>{}(pv.dump()) << 2) ^
+            (std::hash<std::string>{}(partsVal.dump()) << 3) ^
             (std::hash<std::string>{}(std::to_string((int)it.model->props.rect.w) + "x" +
-                                      std::to_string((int)it.model->props.rect.h)) << 3);
+                                      std::to_string((int)it.model->props.rect.h)) << 4);
         bool have = false;
         for (auto& g : m_items)
             if (g.parentId == id && g.model && g.model->props.extended.contains("_compGhost")) {
@@ -22879,12 +26279,19 @@ void CanvasPane::ensureCompBar() {
     if (!m_compBar.IsValid()) return;
     m_compBar.SetColor(PropertyNames::kBackground, UIColor{ 0x22, 0x26, 0x2E, 0xFF });
     m_compBarLabel = m_ui->CreateLabel(u8"", 15.0f, 8, 6, 300, 24);
-    m_compBarProps = m_ui->CreateButton(u8"组件属性…", 316, 4, 110, 28);
-    m_compBarExit = m_ui->CreateButton(u8"返回画布", 434, 4, 110, 28);
+    m_compBarParts = m_ui->CreateButton(u8"组件部件…", 316, 4, 110, 28);
+    m_compBarProps = m_ui->CreateButton(u8"组件属性…", 434, 4, 110, 28);
+    m_compBarExit = m_ui->CreateButton(u8"返回画布", 552, 4, 110, 28);
     if (m_compBarLabel.IsValid()) {
         m_compBarLabel.SetBool(PropertyNames::kVisible, 1);
         m_compBarLabel.SetColor(PropertyNames::kText, UIColor{ 0x8F, 0xC8, 0xFF, 0xFF });
         m_compBar.AddChild(m_compBarLabel);
+    }
+    if (m_compBarParts.IsValid()) {
+        m_compBarParts.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
+            ShowComponentPartsDialog();
+        });
+        m_compBar.AddChild(m_compBarParts);
     }
     if (m_compBarProps.IsValid()) {
         m_compBarProps.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
@@ -23111,6 +26518,451 @@ bool CanvasPane::applyComponentPropsText(const std::string& text) {
     return true;
 }
 
+void CanvasPane::refreshComponentPartSummary() {
+    if (!m_compPartsSummary.IsValid()) return;
+    std::string text;
+    if (m_compPartsDraft.is_object()) {
+        std::set<std::string> childIds(m_compPartsChildIds.begin(), m_compPartsChildIds.end());
+        for (auto it = m_compPartsDraft.begin(); it != m_compPartsDraft.end(); ++it) {
+            if (!it.value().is_object()) continue;
+            if (!text.empty()) text += "；";
+            text += it.key() + "(" + it.value().value("id", std::string()) + ")";
+            if (!childIds.count(it.value().value("id", std::string())))
+                text += u8"[目标缺失]";
+        }
+    }
+    m_compPartsSummary.SetString(PropertyNames::kCaption,
+                                 text.empty() ? u8"（未声明部件）" : (u8"已声明：" + text));
+}
+
+void CanvasPane::loadComponentPartEditor(int index) {
+    if (index < 0 || index >= (int)m_compPartsChildIds.size()) return;
+    const std::string id = m_compPartsChildIds[(size_t)index];
+    const std::string type = m_compPartsChildTypes[(size_t)index];
+    const bool componentTarget = m_components.contains(type);
+    const PartTypeInfo* ptype = findPartType(type);
+    std::string partName = (id == "$root") ? std::string("root") : id;
+    std::set<std::string> include;
+    if (m_compPartsDraft.is_object()) {
+        for (auto it = m_compPartsDraft.begin(); it != m_compPartsDraft.end(); ++it) {
+            if (!it.value().is_object() ||
+                it.value().value("id", std::string()) != id) continue;
+            partName = it.key();
+            if (it.value().contains("include") && it.value()["include"].is_array())
+                for (const auto& e : it.value()["include"])
+                    if (e.is_string()) include.insert(e.get<std::string>());
+            break;
+        }
+    }
+    if (!componentTarget && include.empty() && ptype) {
+        for (const auto& f : ptype->fields) include.insert(f);
+    }
+    m_compPartsName.SetString(PropertyNames::kTextContent, partName);
+    int visIdx = 0;
+    for (int i = 0; i < (int)m_compPartsChecks.size(); ++i) {
+        const std::string path = i < (int)m_compPartsCheckFields.size()
+            ? m_compPartsCheckFields[(size_t)i] : std::string();
+        bool fieldAllowed = false;
+        if (!componentTarget && ptype)
+            for (const auto& f : ptype->fields)
+                if (path == f) { fieldAllowed = true; break; }
+        bool on = false;
+        if (!componentTarget && fieldAllowed)
+            for (const auto& s : include)
+                if (path == s ||
+                    (path.size() > s.size() && path.compare(0, s.size(), s) == 0 &&
+                     path[s.size()] == '.') ||
+                    (s.size() > path.size() && s.compare(0, path.size(), path) == 0 &&
+                     s[path.size()] == '.'))
+                    { on = true; break; }
+        m_compPartsChecks[(size_t)i].SetBool(PropertyNames::kChecked, on);
+        m_compPartsChecks[(size_t)i].SetBool(PropertyNames::kEnabled,
+                                             !componentTarget && fieldAllowed);
+        if (componentTarget) {
+            m_compPartsChecks[(size_t)i].SetBool(PropertyNames::kVisible, true);
+            m_compPartsChecks[(size_t)i].SetRect(
+                150 + (i % 2) * 190, 100 + (i / 2) * 30, 175, 26);
+        } else {
+            m_compPartsChecks[(size_t)i].SetBool(PropertyNames::kVisible, fieldAllowed);
+            if (fieldAllowed) {
+                m_compPartsChecks[(size_t)i].SetRect(
+                    150 + (visIdx % 2) * 190, 100 + (visIdx / 2) * 30, 175, 26);
+                ++visIdx;
+            }
+        }
+    }
+    refreshComponentPartSummary();
+}
+
+void CanvasPane::saveComponentPartFromEditor() {
+    const int idx = m_compPartsChild.GetInt(PropertyNames::kSelectedIndex);
+    if (idx < 0 || idx >= (int)m_compPartsChildIds.size()) return;
+    const std::string id = m_compPartsChildIds[(size_t)idx];
+    const std::string schema = m_compPartsChildTypes[(size_t)idx];
+    const bool componentTarget = m_components.contains(schema);
+    std::string name = m_compPartsName.GetString(PropertyNames::kTextContent);
+    while (!name.empty() && std::isspace((unsigned char)name.front())) name.erase(name.begin());
+    while (!name.empty() && std::isspace((unsigned char)name.back())) name.pop_back();
+    if (name.empty() || name == "$root" ||
+        name.find('.') != std::string::npos ||
+        name.find("__") != std::string::npos ||
+        name.find('/') != std::string::npos || name.find('\\') != std::string::npos) {
+        setStatusHint(u8"部件名必须是单 token（不能为 $root，无 . / __ / 路径）");
+        return;
+    }
+    nlohmann::json include = nlohmann::json::array();
+    for (int i = 0; i < (int)m_compPartsChecks.size(); ++i) {
+        if (!m_compPartsChecks[(size_t)i].GetBool(PropertyNames::kEnabled)) continue;
+        if (m_compPartsChecks[(size_t)i].GetBool(PropertyNames::kChecked)) {
+            if (i < (int)m_compPartsCheckFields.size())
+                include.push_back(m_compPartsCheckFields[(size_t)i]);
+        }
+    }
+    nlohmann::json prev;
+    if (m_compPartsDraft.is_object()) {
+        if (m_compPartsDraft.contains(name) && m_compPartsDraft[name].is_object())
+            prev = m_compPartsDraft[name];
+        else
+            for (auto it = m_compPartsDraft.begin(); it != m_compPartsDraft.end(); ++it)
+                if (it.value().is_object() &&
+                    it.value().value("id", std::string()) == id) { prev = it.value(); break; }
+    }
+    // 同一目标 id 只保留一个 part 名；改名时清理旧键。
+    for (auto it = m_compPartsDraft.begin(); it != m_compPartsDraft.end();) {
+        if (it.key() != name && it.value().is_object() &&
+            it.value().value("id", std::string()) == id)
+            it = m_compPartsDraft.erase(it);
+        else ++it;
+    }
+    if (componentTarget) {
+        m_compPartsDraft[name] = {
+            { "id", id }, { "schema", schema }
+        };
+    } else {
+        nlohmann::json pd = {
+            { "id", id }, { "schema", schema }, { "include", include }
+        };
+        if (prev.is_object()) {
+            if (prev.contains("propertyMap") && prev["propertyMap"].is_object())
+                pd["propertyMap"] = prev["propertyMap"];
+            if (prev.contains("exclude") && prev["exclude"].is_array())
+                pd["exclude"] = prev["exclude"];
+        }
+        ensurePartRuntimeMap(pd);
+        m_compPartsDraft[name] = std::move(pd);
+    }
+    refreshComponentPartSummary();
+    std::string hint = componentTarget
+        ? u8"已保存组件目标部件：" + name + u8"(" + id + u8")；子部件由目标组件定义"
+        : u8"已保存组件部件：" + name + u8"(" + id + u8")";
+    setStatusHint(hint);
+}
+
+void CanvasPane::deleteComponentPartFromEditor() {
+    const int idx = m_compPartsChild.GetInt(PropertyNames::kSelectedIndex);
+    std::string name;
+    if (idx >= 0 && idx < (int)m_compPartsChildIds.size()) {
+        const std::string id = m_compPartsChildIds[(size_t)idx];
+        for (auto it = m_compPartsDraft.begin(); it != m_compPartsDraft.end(); ++it)
+            if (it.value().is_object() &&
+                it.value().value("id", std::string()) == id) { name = it.key(); break; }
+    }
+    if (name.empty()) name = m_compPartsName.GetString(PropertyNames::kTextContent);
+    if (!name.empty() && m_compPartsDraft.contains(name)) {
+        m_compPartsDraft.erase(name);
+        refreshComponentPartSummary();
+        setStatusHint(u8"已删除组件部件：" + name);
+    }
+}
+
+void CanvasPane::ShowComponentPartsDialog() {
+    if (!IsEditingComponent()) {
+        setStatusHint(u8"请先进入组件编辑（双击实例或 编辑 → 编辑组件…）");
+        return;
+    }
+    const auto tmpl = m_components[m_editingComponent].value(
+        "template", nlohmann::json::object());
+    if (m_partTypeInfos.empty()) {
+        setStatusHint(u8"part-types.json 未加载，请在 schema 目录放置引擎 part-types.json");
+        ShowMessageDialog(u8"part-types.json 未加载：无法确定叶 part 类型/字段白名单。");
+        return;
+    }
+    m_compPartsChildIds.clear();
+    m_compPartsChildTypes.clear();
+    if (tmpl.is_object() && tmpl.value("type", std::string()) == "panel") {
+        const PartTypeInfo* rootInfo = findPartType("panel");
+        if (rootInfo && rootInfo->root) {
+            m_compPartsChildIds.push_back("$root");
+            m_compPartsChildTypes.push_back("panel");
+        }
+    }
+    if (tmpl.is_object() && tmpl.contains("children") && tmpl["children"].is_array()) {
+        for (const auto& ch : tmpl["children"]) {
+            if (!ch.is_object()) continue;
+            const std::string type = ch.value("type", std::string());
+            const std::string id = ch.value("id", std::string());
+            if (id.empty() || id == "$root") continue;
+            const bool componentTarget = m_components.contains(type) &&
+                                         type != m_editingComponent;
+            const PartTypeInfo* info = findPartType(type);
+            const bool leafTarget = info && info->child;
+            if (!leafTarget && !componentTarget) continue;
+            m_compPartsChildIds.push_back(id);
+            m_compPartsChildTypes.push_back(type);
+        }
+    }
+    if (m_compPartsChildIds.empty()) {
+        setStatusHint(u8"组件模板没有可声明的目标（模板根/直接子控件/子组件）");
+        return;
+    }
+    if (!m_compPartsDlg.IsValid()) {
+        m_compPartsDlg = m_ui->CreateDialog(u8"完成", u8"取消", 0, 0, 560, 430);
+        if (!m_compPartsDlg.IsValid()) return;
+        auto addLabel = [&](const char* text, float x, float y, float w) {
+            auto lb = m_ui->CreateLabel(text, 14.0f, x, y, w, 22);
+            if (lb.IsValid()) m_compPartsDlg.AddChild(lb);
+        };
+        addLabel(u8"目标子控件", 20, 20, 130);
+        m_compPartsChild = m_ui->CreateComboBox(150, 18, 370, 28);
+        if (m_compPartsChild.IsValid()) m_compPartsDlg.AddChild(m_compPartsChild);
+        addLabel(u8"部件名称", 20, 60, 130);
+        m_compPartsName = m_ui->CreateEditBox(150, 55, 370, kDlgEditH);
+        if (m_compPartsName.IsValid()) m_compPartsDlg.AddChild(m_compPartsName);
+        addLabel(u8"允许字段", 20, 100, 130);
+        if (m_compPartsCheckFields.empty()) {
+            for (const auto& t : m_partTypeInfos)
+                for (const auto& f : t.fields)
+                    if (std::find(m_compPartsCheckFields.begin(),
+                                  m_compPartsCheckFields.end(), f) ==
+                        m_compPartsCheckFields.end())
+                        m_compPartsCheckFields.push_back(f);
+        }
+        m_compPartsChecks.clear();
+        for (int i = 0; i < (int)m_compPartsCheckFields.size(); ++i) {
+            Control cb = m_ui->CreateCheckBox(m_compPartsCheckFields[(size_t)i].c_str(),
+                                              150 + (i % 2) * 190,
+                                              100 + (i / 2) * 30, 175, 26);
+            if (cb.IsValid()) {
+                cb.SetBool(PropertyNames::kTriState, false);
+                m_compPartsDlg.AddChild(cb);
+                m_compPartsChecks.push_back(cb);
+            }
+        }
+        m_compPartsSummary = m_ui->CreateLabel(u8"", 13.0f, 20, 256, 520, 66);
+        if (m_compPartsSummary.IsValid()) m_compPartsDlg.AddChild(m_compPartsSummary);
+        Control save = m_ui->CreateButton(u8"保存部件", 150, 335, 120, 30);
+        if (save.IsValid()) {
+            save.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
+                saveComponentPartFromEditor();
+            });
+            m_compPartsDlg.AddChild(save);
+        }
+        Control del = m_ui->CreateButton(u8"删除部件", 290, 335, 120, 30);
+        if (del.IsValid()) {
+            del.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
+                deleteComponentPartFromEditor();
+            });
+            m_compPartsDlg.AddChild(del);
+        }
+        if (m_compPartsChild.IsValid()) {
+            m_compPartsChild.SetCallback(PropertyNames::kEventSelectionChanged,
+                                         [this](const Event&) {
+                loadComponentPartEditor(m_compPartsChild.GetInt(PropertyNames::kSelectedIndex));
+            });
+        }
+        m_compPartsDlg.SetCallback(PropertyNames::kEventClose, [this](const Event& e) {
+            if (e.GetCloseResult() == 1) {
+                m_components[m_editingComponent]["parts"] = m_compPartsDraft;
+                setStatusHint(u8"已更新组件部件声明：" + m_editingComponent);
+            }
+        });
+    }
+    m_compPartsDraft = m_components[m_editingComponent].value(
+        "parts", nlohmann::json::object());
+    if (!m_compPartsDraft.is_object()) m_compPartsDraft = nlohmann::json::object();
+    m_ui->ComboBoxClearItems(m_compPartsChild);
+    for (size_t i = 0; i < m_compPartsChildIds.size(); ++i) {
+        const std::string label = m_compPartsChildIds[i] == "$root"
+            ? u8"模板根（$root） [" + m_compPartsChildTypes[i] + "]"
+            : m_compPartsChildIds[i] + " [" + m_compPartsChildTypes[i] + "]";
+        m_ui->ComboBoxAddItem(m_compPartsChild, label, m_compPartsChildIds[i]);
+    }
+    m_compPartsChild.SetInt(PropertyNames::kSelectedIndex, 0);
+    loadComponentPartEditor(0);
+    m_compPartsDlg.SetBool(PropertyNames::kVisible, 1);
+    setStatusHint(u8"组件部件声明：选择模板根/直接子控件/子组件，勾选允许字段后保存；组件目标仅保存 id/schema");
+}
+
+bool CanvasPane::applyComponentPartsText(const std::string& text) {
+    if (!IsEditingComponent()) return false;
+    nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) {
+        setStatusHint(u8"组件部件：需为 JSON 对象 { \"part\": { \"id\":..., \"schema\":... } }");
+        return false;
+    }
+    auto tokenOk = [](const std::string& s) {
+        return !s.empty() && s.find('.') == std::string::npos &&
+               s.find("__") == std::string::npos &&
+               s.find('/') == std::string::npos && s.find('\\') == std::string::npos;
+    };
+    std::map<std::string, std::string> directChildren;
+    const auto tmpl = m_components[m_editingComponent].value(
+        "template", nlohmann::json::object());
+    const std::string rootType = tmpl.is_object()
+        ? tmpl.value("type", std::string()) : std::string();
+    if (tmpl.is_object() && tmpl.contains("children") && tmpl["children"].is_array())
+        for (const auto& ch : tmpl["children"])
+            if (ch.is_object() && ch.contains("id") && ch["id"].is_string()) {
+                const std::string cid = ch["id"].get<std::string>();
+                if (cid == "$root") {
+                    setStatusHint(u8"组件模板直接子控件 id 不得使用 $root");
+                    return false;
+                }
+                directChildren[cid] = ch.value("type", std::string());
+            }
+    auto fieldAllowedByTable = [](const PartTypeInfo& info, const std::string& path) {
+        if (path.empty()) return false;
+        for (const auto& f : info.fields)
+            if (path == f ||
+                (path.size() > f.size() && path.compare(0, f.size(), f) == 0 &&
+                 path[f.size()] == '.'))
+                return true;
+        return false;
+    };
+    for (auto it = j.begin(); it != j.end(); ++it) {
+        const std::string pname = it.key();
+        if (pname == "$root") {
+            setStatusHint(u8"部件名不得使用 $root（$root 仅为 parts.id 特殊目标）");
+            return false;
+        }
+        if (!tokenOk(pname)) {
+            setStatusHint(u8"组件部件名必须是单 token（无 . / __ / 路径）：" + pname);
+            return false;
+        }
+        if (!it.value().is_object()) {
+            setStatusHint(u8"组件部件“" + pname + u8"”定义必须是 object");
+            return false;
+        }
+        const auto& pd = it.value();
+        const std::string id = pd.value("id", std::string());
+        const std::string schema = pd.value("schema", std::string());
+        const bool rootTarget = (id == "$root");
+        if (!rootTarget && !tokenOk(id)) {
+            setStatusHint(u8"组件部件“" + pname + u8"”id 必须是单 token");
+            return false;
+        }
+        std::string targetType;
+        if (rootTarget) {
+            if (rootType != "panel") {
+                setStatusHint(u8"组件模板根不是 Panel，不能声明 $root 部件");
+                return false;
+            }
+            const PartTypeInfo* rootInfo = findPartType("panel");
+            if (!rootInfo || !rootInfo->root) {
+                setStatusHint(u8"part-types 注册表未开放 Panel 根 part");
+                return false;
+            }
+            if (schema != "panel") {
+                setStatusHint(u8"根部件“" + pname + u8"”schema 必须为 panel");
+                return false;
+            }
+            targetType = "panel";
+        } else {
+            auto cit = directChildren.find(id);
+            if (cit == directChildren.end()) {
+                setStatusHint(u8"组件部件“" + pname + u8"”id 不是模板直接子控件：" + id);
+                return false;
+            }
+            targetType = cit->second;
+            const bool componentTarget = m_components.contains(targetType);
+            if (componentTarget) {
+                if (targetType == m_editingComponent) {
+                    setStatusHint(u8"组件部件“" + pname + u8"”不能引用当前组件自身");
+                    return false;
+                }
+                if (schema != targetType) {
+                    setStatusHint(u8"组件部件“" + pname + u8"”schema 与目标类型不匹配：" +
+                                  schema + " vs " + targetType);
+                    return false;
+                }
+                for (auto kit = pd.begin(); kit != pd.end(); ++kit)
+                    if (kit.key() != "id" && kit.key() != "schema") {
+                        setStatusHint(u8"组件目标部件“" + pname +
+                                      u8"”仅允许 id/schema，禁止 " + kit.key());
+                        return false;
+                    }
+                continue;
+            }
+            const PartTypeInfo* info = findPartType(targetType);
+            if (!info || !info->child) {
+                setStatusHint(u8"组件部件“" + pname + u8"”目标类型未在叶 part 注册表开放：" +
+                              targetType);
+                return false;
+            }
+            if (schema != targetType) {
+                setStatusHint(u8"组件部件“" + pname + u8"”schema 与目标类型不匹配：" +
+                              schema + " vs " + targetType);
+                return false;
+            }
+        }
+        const PartTypeInfo* leafInfo = findPartType(schema);
+        if (!leafInfo) {
+            setStatusHint(u8"组件部件“" + pname + u8"”schema 未在叶 part 注册表：" + schema);
+            return false;
+        }
+        if (pd.contains("parts")) {
+            setStatusHint(u8"组件部件“" + pname + u8"”叶子目标不允许 parts");
+            return false;
+        }
+        for (const char* key : {"include", "exclude"}) {
+            if (!pd.contains(key)) continue;
+            if (!pd[key].is_array()) {
+                setStatusHint(u8"组件部件“" + pname + u8"”" + key + u8" 必须是字符串数组");
+                return false;
+            }
+            for (const auto& e : pd[key]) {
+                if (!e.is_string()) {
+                    setStatusHint(u8"组件部件“" + pname + u8"”" + key +
+                                  u8" 数组元素必须是 string");
+                    return false;
+                }
+                const std::string fp = e.get<std::string>();
+                if (!fieldAllowedByTable(*leafInfo, fp)) {
+                    setStatusHint(u8"组件部件“" + pname + u8"”" + key + u8" 字段不在 " +
+                                  schema + u8" 允许字段表：" + fp);
+                    return false;
+                }
+            }
+        }
+        if (pd.contains("propertyMap")) {
+            if (!pd["propertyMap"].is_object()) {
+                setStatusHint(u8"组件部件“" + pname + u8"”propertyMap 必须是 object");
+                return false;
+            }
+            if (!leafInfo->propertyMap) {
+                setStatusHint(u8"组件部件“" + pname + u8"”该类型不允许 propertyMap");
+                return false;
+            }
+            for (auto mit = pd["propertyMap"].begin(); mit != pd["propertyMap"].end(); ++mit) {
+                if (!mit.value().is_string()) {
+                    setStatusHint(u8"组件部件“" + pname + u8"”propertyMap 值必须是 string");
+                    return false;
+                }
+                if (!fieldAllowedByTable(*leafInfo, mit.key())) {
+                    setStatusHint(u8"组件部件“" + pname + u8"”propertyMap 键不在允许字段表：" +
+                                  mit.key());
+                    return false;
+                }
+            }
+        }
+    }
+    for (auto it = j.begin(); it != j.end(); ++it)
+        if (it.value().is_object()) ensurePartRuntimeMap(it.value());
+    m_components[m_editingComponent]["parts"] = j;
+    setStatusHint(u8"已更新组件部件声明：" + m_editingComponent);
+    return true;
+}
+
 void CanvasPane::ShowCreateComponentDialog() {
     if (!m_ui || m_previewMode) return;
     if (IsEditingComponent()) {
@@ -23126,7 +26978,7 @@ void CanvasPane::ShowCreateComponentDialog() {
         m_compDlg = m_ui->CreateDialog(u8"创建", u8"取消", 0, 0, 460, 170);
         if (!m_compDlg.IsValid()) return;
         auto lb = m_ui->CreateLabel(u8"组件名", 16.0f, 20, 30, 90, 26);
-        m_compDlgName = m_ui->CreateEditBox(120, 30, 320, 26);
+        m_compDlgName = m_ui->CreateEditBox(120, 27, 320, kDlgEditH);
         if (!m_compDlgName.IsValid()) return;
         m_compDlg.AddChild(lb);
         m_compDlg.AddChild(m_compDlgName);

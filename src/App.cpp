@@ -408,6 +408,7 @@ bool App::init() {
         m_canvas->SetStatusTarget(m_ui->FindControl("statusBar"));   // P1-b 放置目标提示
         m_canvas->SetPropertyPanel(m_ui->FindControl("propertyPanel"));   // Delete 归属判定
         m_canvas->LoadSchema(exeRelative("schema/declarative-ui.schema.json"));
+        m_canvas->LoadPartTypes(exeRelative("schema/part-types.json"));
         m_canvas->SetDynamicPropsContainer(m_ui->FindControl("propDynamic"));
         // 滚轮双订阅：动态区内 propDynamic 消费；面板其他区域由 tabProperty 兜底
         // （最近订阅者语义——内层无订阅 Panel 透传，修复后由本层消费）
@@ -1561,6 +1562,122 @@ void App::runPreviewChecks() {
                         ic.GetBool(PropertyNames::kLoop),
                         ic.GetInt(PropertyNames::kTotalFrames));
     }
+    // CR20261211002：Dialog/ConfirmPopup 按钮 part 端到端（引擎 LayoutParser fixture）。
+    // 打开后校验 colors/text/font/font-size/border/rect；确认 open/layout 后 rect 不被覆盖。
+    {
+        auto checkPart = [&](const std::string& hostType, const char* part,
+                             int er, int eg, int eb, const char* text,
+                             int ex, int ey, int ew, int eh,
+                             const char* fontName, int fontSize,
+                             bool bold, bool italic, bool border) -> bool {
+            auto host = m_previewUi->FindControl(m_canvas->SelfTestIdOfType(hostType));
+            if (!host.IsValid()) return false;
+            host.SetBool(PropertyNames::kVisible, 1);   // Dialog/ConfirmPopup open
+            void* ph = host.GetPtr(part);
+            Control b = ph ? m_previewUi->FromHandle(ph) : Control();
+            if (!b.IsValid()) return false;
+            const UIColor c = b.GetColor(PropertyNames::kBackground);
+            const UIRect r = b.GetRect();
+            const std::string capText = b.GetString(PropertyNames::kCaption);
+            void* ch = b.GetPtr(PropertyNames::kCaptionLabel);
+            Control cap = ch ? m_previewUi->FromHandle(ch) : Control();
+            const bool colorOk = c.r == er && c.g == eg && c.b == eb;
+            const bool textOk = capText == text;
+            const bool rectOk = r.x == ex && r.y == ey && r.w == ew && r.h == eh;
+            const bool borderOk = b.GetBool(PropertyNames::kBorderVisible) == (border ? 1 : 0);
+            const bool fontOk = b.GetString(PropertyNames::kFont) == fontName &&
+                   b.GetInt(PropertyNames::kFontSize) == fontSize &&
+                   cap.IsValid() &&
+                   cap.GetBool(PropertyNames::kFontBold) == (bold ? 1 : 0) &&
+                   cap.GetBool(PropertyNames::kFontItalic) == (italic ? 1 : 0) &&
+                   cap.GetBool(PropertyNames::kFontUnderline) == 0 &&
+                   cap.GetBool(PropertyNames::kFontStrikethrough) == 0;
+            return colorOk && textOk && rectOk && borderOk && fontOk;
+        };
+        const bool dlgOk =
+            checkPart("dialog", "confirm-button", 0xAA, 0x00, 0x00, "DlgOK",
+                      20, 120, 90, 26, "maplemono-nf-cn-regular", 18,
+                      true, true, false) &&
+            checkPart("dialog", "cancel-button", 0x00, 0xAA, 0x00, "DlgCancel",
+                      120, 120, 90, 26, "asul-bold", 14,
+                      false, false, true);
+        const bool popOk =
+            checkPart("confirm-popup", "confirm-button", 0x11, 0x22, 0x33, "PopOK",
+                      20, 120, 90, 26, "harmonyos-sans-sc-regular", 16,
+                      true, false, true);
+        std::printf("[AUTO3] preview dialog buttons dlg=%d pop=%d -> %s\n",
+                    dlgOk ? 1 : 0, popOk ? 1 : 0,
+                    (dlgOk && popOk) ? "OK" : "FAIL");
+    }
+    // CheckBox 预览：caption 与深色 text 必须在浅色画布可见（不被剥离为引擎浅色默认）
+    {
+        auto cb = m_previewUi->FindControl(m_canvas->SelfTestIdOfType("check-box"));
+        bool ok = cb.IsValid() && cb.GetString(PropertyNames::kCaption) == u8"复选框";
+        if (cb.IsValid()) {
+            const UIColor tc = cb.GetColor(PropertyNames::kText);
+            ok = ok && tc.r == 0x33 && tc.g == 0x33 && tc.b == 0x33;
+            void* ch = cb.GetPtr(PropertyNames::kCaptionLabel);
+            Control cap = ch ? m_previewUi->FromHandle(ch) : Control();
+            // caption Label 必须实际可见且带文本（CR20261212001 引擎 v1.4 修复；
+            // 设计器临时兜底已移除，此处直接验证引擎解析结果）
+            ok = ok && cap.IsValid() && cap.GetBool(PropertyNames::kVisible) &&
+                 cap.GetString(PropertyNames::kCaption) == u8"复选框";
+            // CheckBox 本体不应出现整块外框（仅勾选盒自身边框）
+            ok = ok && !cb.GetBool(PropertyNames::kBorderVisible);
+        }
+        std::printf("[AUTO3] preview checkbox caption/border %s\n", ok ? "OK" : "FAIL");
+    }
+    // CR20261211003：组件实例 parts 预览（引擎 instantiate + 实例覆盖）
+    {
+        const std::string cid = m_canvas->SelfTestIdOfType("PreviewCard");
+        auto title = m_previewUi->FindControl(cid + "__titleLabel");
+        auto ok = m_previewUi->FindControl(cid + "__okBtn");
+        bool okAll = title.IsValid() && ok.IsValid();
+        if (okAll) {
+            const UIColor tc = title.GetColor(PropertyNames::kText);
+            const UIColor bg = ok.GetColor(PropertyNames::kBackground);
+            const UIColor bs = ok.GetColor(PropertyNames::kBoxShadowColor);
+            const UIColor bsh = ok.GetColor(PropertyNames::kBoxShadowColorHover);
+            const UIColor bsp = ok.GetColor(PropertyNames::kBoxShadowColorPressed);
+            const UIColor bsd = ok.GetColor(PropertyNames::kBoxShadowColorDisabled);
+            std::printf("[AUTO3] part shadow on=%d box=(%d,%d,%d) states=(%d,%d,%d)\n",
+                        ok.GetBool(PropertyNames::kShadow) ? 1 : 0,
+                        bs.r, bs.g, bs.b, bsh.r, bsp.g, bsd.b);
+            okAll = title.GetString(PropertyNames::kCaption) == "PartHello" &&
+                    title.GetInt(PropertyNames::kFontSize) == 20 &&
+                    title.GetEnum(PropertyNames::kAlign) == "mid-right" &&
+                    tc.r == 0x11 && tc.g == 0x22 && tc.b == 0x33 &&
+                    bg.r == 0x44 && bg.g == 0x55 && bg.b == 0x66 &&
+                    ok.GetBool(PropertyNames::kShadow) &&
+                    std::abs(ok.GetFloat(PropertyNames::kTextShadowBlur) - 4.0f) < 0.01f &&
+                    bs.r == 0x11 && bs.g == 0x22 && bs.b == 0x33 &&
+                    std::abs(ok.GetFloat(PropertyNames::kBoxShadowOffsetX) - 2.0f) < 0.01f &&
+                    std::abs(ok.GetFloat(PropertyNames::kBoxShadowOffsetY) - 3.0f) < 0.01f &&
+                    std::abs(ok.GetFloat(PropertyNames::kBoxShadowRadius) - 4.0f) < 0.01f &&
+                    std::abs(ok.GetFloat(PropertyNames::kBoxShadowSpread) - 1.0f) < 0.01f &&
+                    bsh.r == 0xAA && bsh.g == 0xBB && bsh.b == 0xCC &&
+                    bsp.r == 0xDD && bsp.g == 0xEE && bsp.b == 0xFF &&
+                    bsd.r == 0x01 && bsd.g == 0x02 && bsd.b == 0x03;
+        }
+        std::printf("[AUTO3] preview component parts %s\n", okAll ? "OK" : "FAIL");
+    }
+    // CR20261214003：模板根/Panel 叶 part 预览（$root + 直接子 Panel）
+    {
+        const std::string cid = m_canvas->SelfTestIdOfType("PanelCard");
+        auto rootCtl = m_previewUi->FindControl(cid);
+        auto bgCtl = m_previewUi->FindControl(cid + "__bg");
+        bool ok = rootCtl.IsValid() && bgCtl.IsValid();
+        if (ok) {
+            const UIColor rb = rootCtl.GetColor(PropertyNames::kBackground);
+            const UIColor bs = rootCtl.GetColor(PropertyNames::kBoxShadowColor);
+            const UIColor bb = bgCtl.GetColor(PropertyNames::kBackground);
+            ok = rb.r == 0x11 && rb.g == 0x22 && rb.b == 0x33 &&
+                 bs.r == 0xAA && bs.g == 0xBB && bs.b == 0xCC &&
+                 bb.r == 0x44 && bb.g == 0x55 && bb.b == 0x66 &&
+                 !rootCtl.GetBool(PropertyNames::kBorderVisible);
+        }
+        std::printf("[AUTO3] preview root/panel parts %s\n", ok ? "OK" : "FAIL");
+    }
     // F7.3：报告导出（预览截图）端到端——挂起待办（泵内 Present 前捕获 → 导出）
     m_reportPendingDir = "Temp/preview_report";
     m_reportPendingDelay = 2;
@@ -1644,7 +1761,7 @@ int App::run(int autoSeconds) {
         // auto=3（预览冒烟）需更多帧完成像素校验（Present 前捕获额外一帧）
         // auto=2/3 需容纳新引擎 Debug 启动 + 自测/预览；仍由帧末 deadline 收尾
         deadline = std::chrono::steady_clock::now() +
-                   std::chrono::seconds((autoSeconds == 2 || autoSeconds == 3) ? 8 : autoSeconds);
+                   std::chrono::seconds(autoSeconds == 2 ? 8 : (autoSeconds == 3 ? 15 : autoSeconds));
         std::printf("[App] auto=%d seconds\n", autoSeconds);
     }
 

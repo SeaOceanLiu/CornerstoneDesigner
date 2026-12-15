@@ -38,6 +38,11 @@ target_compile_definitions(CornerstoneDesigner PRIVATE
     CORNERSTONE_BUILD_TIMESTAMP="${CORNERSTONE_BUILD_TIMESTAMP}")
 
 if(WIN32)
+    # CanvasPane.cpp 单文件动态行/树构建代码量大，Debug 目标节数超过默认 obj 上限
+    target_compile_options(CornerstoneDesigner PRIVATE /bigobj)
+endif()
+
+if(WIN32)
     # Release 不打开 Console；日志由 main.cpp 重定向到 exe 同目录 designer.log。
     # Debug 保留控制台便于开发。
     target_link_options(CornerstoneDesigner PRIVATE
@@ -112,6 +117,9 @@ if(WIN32)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             ${UICORNERSTONE_ROOT}/docs/schema/declarative-ui.schema.json
             $<TARGET_FILE_DIR:CornerstoneDesigner>/schema/declarative-ui.schema.json
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${UICORNERSTONE_ROOT}/docs/schema/part-types.json
+            $<TARGET_FILE_DIR:CornerstoneDesigner>/schema/part-types.json
         COMMAND ${CMAKE_COMMAND} -E make_directory
             $<TARGET_FILE_DIR:CornerstoneDesigner>/sdk/include
         COMMAND ${CMAKE_COMMAND} -E copy_if_different

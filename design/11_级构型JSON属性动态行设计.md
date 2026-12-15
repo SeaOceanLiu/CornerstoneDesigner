@@ -1,7 +1,7 @@
 # 11_级构型 JSON 属性动态行设计
 
 > 提出方：CornerstoneDesigner
-> 状态：**v1.1（2026-12-03 按 CR20261203005 评审同步 v2 契约字段；2026-12-04 引擎 v1.1 复核通过；CR20261116001 V1 实施基线不变）**
+> 状态：**v1.2.2（2026-12-11 schema 已交付；CanvasPane inc()/kUnsafe 已按 v1.2.1 条件化同步）**
 > 评审结论：通过（设计阶段）——Q1~Q8 已确认；首批 V1 内嵌控件为 Button/CheckBox `caption-label` → `label`
 > 关联：`design/06_属性表单Schema生成器设计.md`（Schema→表单总体设想）、CR20261112001（box-shadow）、`docs/schema/declarative-ui.schema.json`、`design/14_通用内嵌控件能力扩展设计.md`
 > 范围：设计器属性面板的 **嵌套 JSON 属性 → 动态行** 通用机制；不改变控件运行时语义。
@@ -286,7 +286,7 @@ V1 明确保留以下 adapter，不递归：
         "caption", "font", "font-size", "colors",
         "shadow.enabled", "shadow.offset.x", "shadow.offset.y"
       ],
-      "include": [],
+      "include": ["alignment", "line-height", "line-spacing-ratio", "shadow.blur"],
       "exclude": ["text-shadow-blur"],
       "propertyMap": {
         "alignment": "align",
@@ -306,14 +306,16 @@ V1 明确保留以下 adapter，不递归：
 |---|---|---|
 | `schema` | 是 | 目标控件类型，指向本地 `$defs` 的键（如 `label`） |
 | `handle` | 否 | `GetPtr` 的键；默认等于属性名 |
-| `persist` | 否 | 模型/JSON 持久化路径；默认等于属性名；`false` 表示仅设计态 |
+| `persist` | 否 | 模型/JSON 持久化路径；字符串；空串表示仅设计态。`serializable:false` 时必须为空串 |
 | `group` | 否 | 属性面板组标题建议；设计器可本地化或忽略 |
-| `hostForwarded` | 否 | 已由宿主键负责的**模型路径**（支持点号，如 `shadow.offset.x`），设计器去重 |
-| `include` / `exclude` | 否 | 字段白名单/黑名单（支持点号路径）；缺省使用安全过滤 |
+| `hostForwarded` | 否 | 宿主键负责的模型路径（如 `shadow.offset.x`）；设计器 UI 去重；**validator 允许集合 = include ∪ hostForwarded** |
+| `include` / `exclude` | 否 | 字段白名单/黑名单（点号前缀子树）；`include` 空数组 = 不开放任何**内嵌专有**可选字段；validator 允许集合为 `include ∪ hostForwarded`；`exclude` 优先 |
 | `propertyMap` | 否 | schema/模型路径到运行时键的差异映射，源路径支持点号 |
 | `lazy` | 否 | 是否展开时才解析；默认 `true` |
 | `owned` | 否 | 是否宿主拥有；默认 `true`；引用型句柄标 `false`，不生成编辑组 |
 | `serializable` | 否 | 是否可导出/重开还原；默认 `true`；`false` 时不得作为普通编辑组暴露 |
+
+**R1（2026-12-11，v1.2.1 修订）**：`caption-label` 不再使用 `include: []`（空 include=全部）的 V1 语义；Button/CheckBox 两处 schema 注解改为显式 V1 allowlist：`alignment`、`line-height`、`line-spacing-ratio`、`shadow.blur`；`text-shadow-blur` 继续 `exclude`。**validator 允许集合 = include ∪ hostForwarded**（`caption`/`font`/`font-size`/`colors`/`shadow.enabled`/`shadow.offset.*` 仍通过），`exclude` 优先；旧 `cr_embedded_label.json`/caption 测试必须 strict 通过。未列入允许集合的 `clickable`/`offset` 等拒绝。引擎 schema 更新由 CR20261211004 交付；设计器 `CanvasPane` 已同步：`inc()` 空 include=不开放，`kUnsafe` 只保留行为/非样式键（font/colors/caption/text-shadow-blur 由 include/hostForwarded/exclude 判定）。
 
 **CR20261203005 v2 增量字段**（详见 `design/14_通用内嵌控件能力扩展设计.md` §5.2）：
 
@@ -327,7 +329,7 @@ V1 明确保留以下 adapter，不递归：
 
 - `handle` / `id` 必须且只能有一个非空；`handle` 只允许宿主 `GetPtr` 的单 token 白名单，不接受点号路径；
 - `apply` 仅 `after-create`；`ownership` 仅 `host`（M2）；
-- `persist:false` 必须同时 `serializable:false`，设计器不得导出；
+- `serializable:false` 时 `persist` 必须为空串，设计器不得导出；不再使用 `persist:false`；
 - `schema` 必须解析到本地 `$defs`；未知/循环/类型不匹配时禁用组并诊断；
 - 多选仅当所有宿主 `(handle/id, schema)` 一致时显示该组；
 - 不缓存裸 `Control*`，每次读写重新 `GetPtr(handle)` / `FindControl(fullId)`；
@@ -358,7 +360,7 @@ V1 明确保留以下 adapter，不递归：
    - `void* h = host.GetPtr(handle);`
    - `Control inner = viewport->FromHandle(h);`
    - 写模型 `persist` 路径 + 写内嵌控件标准属性 + `commitUndo`；
-8. `persist:false` 的字段只写 live 控件，不进入保存/导出；属性面板需明确标识“仅设计态”。
+8. `serializable:false`（`persist` 为空串）的字段只写 live 控件，不进入保存/导出；属性面板需明确标识“仅设计态”。
 
 #### 5.8.4 懒加载与缓存
 
@@ -498,11 +500,11 @@ WinFrame `title-label` 的 schema/parser 在 CR20261203005 M2 补齐，作为 V1
 5. **Q5 adapter 边界**：保留 `items`/`columns`/`rows`/`tabs`/`menus`/`points`/`colors`/`events`/`children`/`rect`/`scale`/`layout`/`anchor`/`anchorOffset`/`font`/`context-menu`/`actors`/`cells`/`cellControls`、资源/图片路径、`padding`/`content-padding` 及所有数组元素。
 6. **Q6 发布与失效**：schema 随 Release `docs`/`tools/schema` 同批发布；overlay 失效只影响属性行 UI，不影响模型/保存/导出/预览。
 7. **Q7 内嵌控件契约**：采用属性级 `x-embedded-control`；V1 字段为 `schema/handle/persist/group/hostForwarded/include/exclude/propertyMap/lazy/owned/serializable`；CR20261203005 v2 增加 `id/ownership/apply`（M2 仅 `host` + `after-create`）；`hostForwarded/include/exclude/propertyMap` 支持点号路径。V1 首批仅 Button/CheckBox `caption-label` → `label`；WinFrame `title-label` V1.5；Dialog/ComboBox/TreeView/Splitter/MenuItem 等排除。
-8. **Q8 持久化与转发**：`persist:false` 必须同时 `serializable:false`；Button/CheckBox 稳定转发集合为 `caption/font/font-size/colors/shadow.enabled/shadow.offset.x/shadow.offset.y`；`shadow.blur`、`line-height`、`line-spacing-ratio` 由内嵌 Label 写入并持久化；内嵌柔光规范键为 `shadow.blur`，运行时写 `text-shadow-blur`，顶层 `text-shadow-blur` 作为 standalone Label 兼容别名并在内嵌组 `exclude`。
+8. **Q8 持久化与转发**：`serializable:false` 时 `persist` 必须为空串；Button/CheckBox 稳定转发集合为 `caption/font/font-size/colors/shadow.enabled/shadow.offset.x/shadow.offset.y`；`shadow.blur`、`line-height`、`line-spacing-ratio` 由内嵌 Label 写入并持久化；内嵌柔光规范键为 `shadow.blur`，运行时写 `text-shadow-blur`，顶层 `text-shadow-blur` 作为 standalone Label 兼容别名并在内嵌组 `exclude`。
 
 ## 9. 实施前置与状态
 
 - **引擎侧**：按 CR20261116001 增加 Button/CheckBox `caption-label` 的 schema 注解、抽取公共 `parseEmbeddedLabel`、补齐 `line-height`/`line-spacing-ratio`/`shadow.blur` 解析；无新增 C ABI/Binding。
 - **设计器侧**：先实施通用对象行（`box-shadow`/`margin`）和懒加载基础设施；引擎 schema/parser 交付后启用 Button/CheckBox `caption-label` 行。
-- **状态**：设计器 `open` / 引擎 `open`；v1.1 已按 CR20261203005 评审同步 v2 契约字段（`id/ownership/apply`、handle/id 二选一、fixture 显式 `include`），引擎 v1.1 复核通过；M2 实施后双方验证再置 `closed`。
+- **状态**：设计器 `open` / 引擎 `open`；v1.2.2 已同步 schema/CanvasPane；validator 递归校验仍待 CR20261203005 M2。
 - WinFrame `title-label`、Dialog/ComboBox/TreeView 内部件、TreeView `trailingControl`/`rowControl` 均为后续增量，不阻塞本 CR；WinFrame 实施见 `design/14_通用内嵌控件能力扩展设计.md`。

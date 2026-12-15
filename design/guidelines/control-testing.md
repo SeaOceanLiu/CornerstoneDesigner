@@ -42,6 +42,8 @@
 | 24 | MenuBar | `menu-bar` |
 | 25 | StatusBar | `status-bar` |
 | 26 | Animation | `animation` |
+| 27 | 组件实例与嵌套组件部件 | component instance（ComponentPart v4 + 运行期重放，已实施） |
+| 28 | 通用回归清单 | — |
 
 ## 0. 通用准备
 
@@ -2813,9 +2815,319 @@ if (ani) {
 - 资源路径相对 resourceRoot，不是 JSONC 文件目录；provider 模式需按原串注册图片。
 
 
-## 27. 通用回归清单
+## 27. 组件实例与嵌套组件部件（ComponentPart v4）
+
+> 状态：引擎 v4 已交付（DLL `e8253f07…`）；CR20261214001/14002 已交付（DLL `02bbae36…`，C19 114/114、box-shadow 14/14）；CR20261214003/14004 已交付（DLL `121fec92…`，根/Panel part + 注册表；设计器复验 closed）。设计器 auto=2 **816/0**、auto=3 REPORT-OK（box-shadow/root-panel/text-shadow-blur/alignment 硬断言）；N8 运行期重放由 CR20261213002/design/18 v1.2 独立实现（C17~C28 72/72；N8c 由 CR20261214001 闭环）。本节先按 27.2 的设计器手工步骤操作，再按 27.3~27.7 验收；N8 不作为 v4 失败项。
+>
+> 适用：组件实例、嵌套组件实例、`parts` 覆盖。核心约束：**每一层只覆盖自己的直接子控件，通过组件公开的 parts 递归组合**；不做任意跨层路径，不穿透未声明的内部控件。组件目标 part 只允许 `{ id, schema }` + 实例值 `{ parts }`，不走 leaf `EmbeddedConfig`。
+
+### 27.1 用途与结构速查
+
+| 项 | 说明 |
+|---|---|
+| 叶子组件 A | 含两个 Button 直接子控件 `btn1`、`btn2`；在 A.parts 中公开 |
+| 组合组件 B | 含两个 A 实例直接子控件 `inst_A_1`、`inst_A_2`；在 B.parts 中公开 |
+| B 实例 | 通过 `parts.<A实例part>.parts.<按钮part>` 覆盖内部按钮 |
+| 身份 | 路径由各级 part 名组成，例如 `inst_A_1 / btn1`；不使用类型、序号或 caption 识别 |
+| 覆盖粒度 | 叶子 part 的 `include/exclude` 允许字段；颜色/字体/边框等按目标 schema |
+| 隔离 | 两个 B 实例的嵌套 parts 各自独立；A 的两个实例也各自独立 |
+
+结构示意：
+
+```text
+B
+├─ inst_A_1 (A)
+│  ├─ btn1 (button)
+│  └─ btn2 (button)
+└─ inst_A_2 (A)
+   ├─ btn1 (button)
+   └─ btn2 (button)
+```
+
+实例覆盖路径：
+
+```text
+b_1 / inst_A_1 / btn1
+b_1 / inst_A_1 / btn2
+b_1 / inst_A_2 / btn1
+b_1 / inst_A_2 / btn2
+```
+
+### 27.2 设计器手工操作步骤（先做这一节）
+
+以下步骤用设计器 UI 完成 A/B 组件定义、parts 声明、B 实例覆盖和保存/预览/导出。组件定义使用“非破坏式创建”：创建组件后原画布控件保留，需另从工具箱放置组件实例。
+
+#### 27.2.1 准备 A 模板
+
+1. 新建工程，画布尺寸建议 `1280×800`。
+2. 从工具箱拖一个 Panel 到画布，作为 A 的模板根；再拖两个 Button 到 Panel 内。
+   > **模板根 / Panel part（CR20261214003/14004 首版）**：支持模板根 Panel（`parts.id="$root"`）和直接子 Panel；允许字段仅 `colors` / `border-visible` / `box-shadow`。组件部件对话框目标列表包含“模板根（$root）”和 Panel 直接子控件。`$root` 仅在 parts 描述符 id 中特殊；部件名与组件模板直接子控件 id 不得使用 `$root`，普通画布控件/实例 id 仍兼容。Dialog/Popup/WinFrame 根暂不支持；非容器根自动包一层透明 Panel，根 part 指向包装 Panel。其余叶类型（checkbox/editbox 等）暂未开放，后续由类型注册表 CR 扩展。
+3. 选中 Button，在属性面板“行为/常规”区把“控件 id”分别改为 `btn1`、`btn2`；caption 可设为“按钮1/按钮2”。
+4. 选中 Panel，菜单选择 `编辑 → 由选中控件创建组件…`，输入组件名 `A`，确认。工具箱“组件”分组出现 A；画布原 Panel 保留，可稍后删除。
+5. 从工具箱“组件”分组拖一个 A 实例到画布，选中它，选择 `编辑 → 编辑组件…`（或控件树右键“编辑组件…”）。
+6. 组件编辑条出现“组件编辑： A”。点击 **组件部件…**：
+   - 目标子控件选 `btn1 [button]`；
+   - 部件名称填 `btn1`；
+   - 允许字段勾选 `caption`、`colors`、`font`、`font-size`、`border-visible`；需要阴影时再勾选 `shadow`（文本阴影）、`box-shadow`（外阴影/三态）；Label 可勾选 `text-shadow-blur`（旧工程首次打开会自动补齐这些 include 及默认 propertyMap：alignment→align、shadow.blur→text-shadow-blur；新部件默认全选）；
+   - 点击 **保存部件**。
+   - 再选 `btn2 [button]`，部件名 `btn2`，同样勾选并保存。
+7. 点击对话框 **完成**，再点组件编辑条 **返回画布**。
+8. 删除刚才用于进入编辑的 A 实例和原始 Panel（按 Delete 删除画布控件；不要执行“删除组件”菜单命令，后者会删除组件定义）。画布留空用于下一步。
+
+#### 27.2.2 准备 B 模板
+
+1. 从工具箱拖一个 Panel 到画布，作为 B 的模板根。
+2. 从“组件”分组拖两个 A 实例到该 Panel 内；分别选中，在属性面板把控件 id 改为 `inst_A_1`、`inst_A_2`。
+3. 选中 Panel，`编辑 → 由选中控件创建组件…`，组件名 `B`。
+4. 从工具箱拖一个 B 实例，选中，`编辑 → 编辑组件…`。
+5. 点击 **组件部件…**，只声明组件目标（字段勾选区会禁用）：
+   - `inst_A_1 [A]` → 部件名称 `inst_A_1` → **保存部件**；
+   - `inst_A_2 [A]` → 部件名称 `inst_A_2` → **保存部件**；
+   - **完成** → **返回画布**。
+6. 可选：需要 B 模板默认覆盖时，在 B 组件编辑中选中 A 实例，展开属性面板“组件部件 → inst_A_1 → btn1”，直接改颜色/caption；这些值成为 B 模板默认值。没有设置时由 B 实例覆盖。
+7. 删除原始 B Panel/实例（按 Delete 删除画布控件；不要执行“删除组件”菜单命令），只保留 B 定义。
+
+#### 27.2.3 放置并覆盖 B 实例
+
+1. 从工具箱“组件”分组拖两个 B 实例到画布；选中并分别把 id 改为 `b_1`、`b_2`。
+2. 选中 `b_1`，属性面板出现“组件部件”根节点；`inst_A_1`、`inst_A_2` 目标组默认收起。
+3. 展开 `inst_A_1`，此时 `btn1`、`btn2` 叶子默认收起；再展开 `btn1`，才显示字段分组（常规/背景色/边框色/字体及阴影/轮廓阴影，均默认收起）。再展开 `背景色`，才显示 Button 的颜色四态行。
+4. 展开 `背景色` 分组，在 `colors.background.normal` 颜色槽写入 `#FF0000FF`；同理设置：
+   - `inst_A_1/btn2` → `#0000FFFF`
+   - `inst_A_2/btn1` → `#00FF00FF`
+   - `inst_A_2/btn2` → `#FFFF00FF`
+5. 选中 `b_2`，按 27.3 的八色表设置另一组值；确认两个 B 实例互不影响。
+6. 在画布上确认幽灵立即更新，不需要重新进入组件编辑；展开/收起分组不丢值。
+7. 保存 `.csd` → 关闭 → 重开；重复选中两个 B 实例，确认四组嵌套值仍在。
+8. 可选 C→B→A 深度路径：新建 Panel，拖入一个 B 实例并把 id 改为 `inst_B`，选中 Panel 创建组件 `C`；放置一个 C 实例并进入 C 编辑，声明组件部件 `inst_B`；返回画布后选中 C 实例，展开 `组件部件 → inst_B → inst_A_1 → btn2`，修改颜色。确认只影响该深层按钮，C 内其他 B/A 实例不变。
+9. 打开预览，确认八个按钮颜色/外观；导出 JSON/`validate_layout --strict`；导出 C/C++ 工程并运行确认。
+
+#### 27.2.4 多选与组件目标
+
+- 多选两个 B 实例：相同 part 路径显示只读提示，避免批量误写；单选时才可编辑。
+- 组件目标 `inst_A_1/inst_A_2` 只保存 `{id,schema}`；不允许在 B 的 part 声明里给组件目标勾选 `include`，也不允许在实例值里写 `caption/colors` 等 leaf 字段；必须继续展开到 `parts.btn1` 等叶子。
+- 如果“组件部件”分组为空：先确认 A/B 的 `parts` 已声明、直接子控件 id 正确、当前选中的是组件实例而不是模板控件。
+
+#### 27.2.5 运行期重放不是纯 UI 操作
+
+外层/内层组件根 `recreate`、父容器/target `detach→reattach`、同 id replacement 没有对应的设计器菜单动作，不能只靠手工拖控件完成。使用：
+
+- 引擎 `test_cr_nested_component_parts` 的 C17/C18/C20~C28；
+- 或设计器 `Temp/cr13002_visual` 临时视觉探针（12 张截图；本次本地验收用，未入库）；
+- 普通手工验收只覆盖首次加载、设计器编辑、保存重开、预览、导出。
+
+N8c（replacement Button）由 `CR20261214001` 独立跟踪，不能用 NestedStore 层补丁代替。
+
+#### 27.2.6 新建示例（JSON 参考）
+
+组件 A 定义：
+
+```json
+"A": {
+  "template": {
+    "children": [
+      { "type": "button", "id": "btn1", "caption": "按钮1" },
+      { "type": "button", "id": "btn2", "caption": "按钮2" }
+    ]
+  },
+  "parts": {
+    "btn1": { "id": "btn1", "schema": "button",
+      "include": ["caption", "colors", "font", "font-size", "border-visible"] },
+    "btn2": { "id": "btn2", "schema": "button",
+      "include": ["caption", "colors", "font", "font-size", "border-visible"] }
+  }
+}
+```
+
+组件 B 定义：
+
+```json
+"B": {
+  "template": {
+    "children": [
+      { "type": "A", "id": "inst_A_1" },
+      { "type": "A", "id": "inst_A_2" }
+    ]
+  },
+  "parts": {
+    "inst_A_1": { "id": "inst_A_1", "schema": "A" },
+    "inst_A_2": { "id": "inst_A_2", "schema": "A" }
+  }
+}
+```
+
+画布放置两个 B 实例：
+
+| 实例 | 目标 | inst_A_1/btn1 | inst_A_1/btn2 | inst_A_2/btn1 | inst_A_2/btn2 |
+|---|---|---|---|---|---|
+| `b_1` | 第一实例 | 红 `#FF0000FF` | 蓝 `#0000FFFF` | 绿 `#00FF00FF` | 黄 `#FFFF00FF` |
+| `b_2` | 第二实例 | 黑 `#000000FF` | 白 `#FFFFFFFF` | 灰 `#808080FF` | 深灰 `#404040FF` |
+
+期望 B 实例 JSON 结构：
+
+```json
+{
+  "type": "B",
+  "id": "b_1",
+  "parts": {
+    "inst_A_1": {
+      "parts": {
+        "btn1": { "colors": { "background": { "normal": "#FF0000FF" } } },
+        "btn2": { "colors": { "background": { "normal": "#0000FFFF" } } }
+      }
+    },
+    "inst_A_2": {
+      "parts": {
+        "btn1": { "colors": { "background": { "normal": "#00FF00FF" } } },
+        "btn2": { "colors": { "background": { "normal": "#FFFF00FF" } } }
+      }
+    }
+  }
+}
+```
+
+### 27.3 属性/语义检查
+
+- [ ] 选中 `b_1`，属性面板出现“组件部件”分组：`inst_A_1`、`inst_A_2`。
+- [ ] 展开后分别出现 `btn1`、`btn2` 叶子组；组标题包含 `part 路径 · 子控件 id · schema`，两个同类型按钮不混淆。
+- [ ] 选择 `inst_A_1 / btn1`，下方出现字段分组（常规/背景色/边框色/字体及阴影/轮廓阴影），分组默认收起，展开后才生成对应行。
+- [ ] 组件实例的“控件 id”行标签与输入框在同一树行；组件声明 props 的标签与编辑器也在同一树行。
+- [ ] 勾选 `shadow`/`box-shadow` 的部件显示文本阴影/外阴影字段（含 hover/pressed/disabled）；Label 勾选 `text-shadow-blur` 后显示模糊半径行。
+- [ ] 颜色行写入 `extended["parts"]["inst_A_1"]["parts"]["btn1"]["colors"]`，不是写 B 宿主或 A 实例根的同名颜色。
+- [ ] 每个颜色组按 schema 显示 `normal/hover/pressed/disabled` 四态；未设置的态显示 normal 回退值，已有模板态按模板值显示。
+- [ ] 组件实例属性面板为 TreeView：组件部件为根组，组件目标/叶子为子节点，展开/收起与普通控件一致；不再是无层级的平铺行。
+- [ ] 模板根 Panel/背景 Panel 可作为 part（`$root`/直接子 Panel）；首版字段仅 `colors`、`border-visible`、`box-shadow`；Dialog/Popup/WinFrame 根暂不支持。
+- [ ] 部件对话框字段勾选由 `schema/part-types.json` 驱动；Panel 只显示三项允许字段，Label/Button 显示各自字段；组件目标仅 id/schema。
+- [ ] 部件顺序与目标组件模板的直接子控件顺序一致；先出现的直接子控件对应部件排在前面。
+- [ ] B 模板中 A 实例的默认 `parts` 与 B 实例覆盖深合并：模板设置 btn1 红色，实例只改 btn1 caption，最终颜色仍红、caption 为实例值。
+- [ ] 模板默认 parts 中的 `{{B prop}}` 正常替换；B 实例 parts 中的 `{{...}}` 按字面量处理，不二次替换。
+- [ ] 组件目标 part 只显示 `id`/`schema` 声明；不出现 include/exclude/propertyMap 编辑；实例值只允许 `parts`，leaf 字段被拒绝。
+- [ ] 修改 `inst_A_1 / btn1` 不影响 `inst_A_1 / btn2`、`inst_A_2 / btn1` 或另一个 B 实例。
+- [ ] 叶子 part 未声明的字段不生成行；强行写入应被 validator/引擎拒绝或诊断。
+- [ ] 选中组件实例时，固定区“文本/颜色”行隐藏（根为透明容器，不作用于嵌套部件）；部件颜色只在叶子色槽编辑。
+- [ ] 嵌套组默认收起；展开目标组后叶子节点仍默认收起，再展开叶子才创建字段行。
+- [ ] 多选两个 B 实例：相同 part 路径可批量写；路径缺失/不一致只读或禁用。
+- [ ] 结构 orphan（A 删除/改名 part）：validator Error，strict 失败；旧值保留，设计器提供迁移。
+- [ ] 运行期 target missing（JSON 合法但控制树找不到 id）：Warning 一次、保留配置、跳过应用。
+- [ ] 主题晚应用：嵌套 leaf 显式颜色/字体不被覆盖（C15 固定承诺）。
+
+### 27.4 视觉检查
+
+- 手工视觉验收先按 27.2 完成 A/B 定义、parts 声明和 B 实例覆盖；运行期 recreate/detach 视觉见 27.2.5。
+- [ ] `b_1` 的四个按钮分别显示红、蓝、绿、黄背景。
+- [ ] `b_2` 的四个按钮分别显示黑、白、灰、深灰背景。
+- [ ] 两个 B 实例互不影响；同一实例内四个按钮互不影响。
+- [ ] 修改颜色/字体/边框后，设计画布幽灵立即更新，无需重新进入组件编辑。
+- [ ] 首次展开 `inst_A_1` 时 `btn1/btn2` 保持收起；展开叶子后再显示其字段行，展开速度可接受。
+- [ ] 勾选 `shadow`/`box-shadow` 后修改偏移/模糊/颜色，设计画布幽灵的文本阴影/外阴影即时更新。
+- [ ] 组件实例根 part（`$root`）/直接子 Panel part 的背景色、边框可见性、box-shadow 改值后设计幽灵与预览一致。
+- [ ] 颜色四态逐态修改后，设计画布/预览与对应状态一致；normal 作为未设置态的回退。
+- [ ] 预览窗口与设计画布一致；不出现“只改了面板，内部按钮无变化”。
+- [ ] 嵌套组展开/收起、画布滚动、窗口缩放后没有行重叠或幽灵残留。
+
+### 27.5 交互检查
+
+- [ ] 选择 B 实例后，点击任一叶子组的颜色槽，改色立即生效。
+- [ ] 在 `inst_A_1/btn1 → colors.background.normal` 选色并确认后进程不退出；可连续修改 hover/pressed/disabled。
+- [ ] 同类型多个 Button 通过 `part 路径` 区分，不能出现“改一个两个都变”。
+- [ ] 同类型多个 A 实例通过 B 的 part 名区分，不能按数组下标/类型匹配。
+- [ ] 颜色/字体/字号/边框可见性等叶子字段修改后可撤销、重做。
+- [ ] 切到普通控件/画布再切回 B 实例，嵌套组和值正确恢复，无旧行叠加。
+- [ ] 删除/重建内层 A 实例或按钮后的自动重放：CR20261213002 核心已交付，N8a/N8b/N8d/N8i/N8j/N8k/N8l 通过；N8c replacement Button 由 CR20261214001 独立，当前不作为核心通过项。
+- [ ] 组件 A 删除 btn1 part：结构 orphan=validator Error，strict 失败；B 实例旧值保留并显示迁移提示。
+- [ ] 运行期 target missing：Warning 一次、保留配置并跳过应用，不写错目标。
+- [ ] 诊断 key 含外层实例 id + 完整路径；两个 B 实例同路径缺失各自警告一次。
+
+### 27.6 保存 / 预览 / 导出检查
+
+- [ ] 保存 `.csd` → 关闭 → 重开：两个 B 实例的四组颜色、嵌套 `parts` 结构完整保留。
+- [ ] 预览：八个按钮颜色/外观与设计一致；B 实例之间互不串值。
+- [ ] 导出 JSON：B 实例节点带嵌套 `parts`；`validate_layout --strict` PASS。
+- [ ] 导出 C/C++ 工程：可编译运行，八个按钮颜色正确；无需手工改导出布局。
+- [ ] 深一层场景 C→B→A→button：C 实例可覆盖更深层按钮，且各层 part 路径正确。
+- [ ] 组件模板/part 改名、删除后重开：orphan 诊断一次，旧值不丢。
+
+### 27.7 负向 / 边界检查
+
+- [ ] A 未公开 `btn1`：B 实例写 `btn1` 被 validator/引擎拒绝，不静默写入。
+- [ ] B 未公开 `inst_A_1`：B 实例写 `inst_A_1` 被拒绝。
+- [ ] B 的 part 目标不是直接子控件（例如直接写 A 内部按钮）：拒绝/诊断。
+- [ ] 组件目标 part 描述符出现 `include`/`exclude`/`propertyMap`：拒绝。
+- [ ] 组件目标实例值出现 `caption`/`colors`/`rect`/`id` 等非 `parts` 字段：拒绝；空 `parts:{}` 为 no-op。
+- [ ] 组件名未知/schema 与直接子节点 type 不匹配：拒绝，不按未知 schema 默认通过。
+- [ ] 嵌套深度 8 通过、9 拒绝；组件图/parts 递归循环拒绝并带路径。
+- [ ] B 模板中 A 实例的默认 parts 不合法：validator 拒绝（`validateComponentDefinitions()` 递归，使用 A 的 parts 表）。
+- [ ] 结构 orphan（A 删除/改名 part，B 旧键未声明）：validator Error，strict 失败；旧值保留供迁移。
+- [ ] 运行期 target missing（JSON 合法但控制树找不到 id）：Warning 一次、保留配置、跳过应用。
+- [ ] 组件目标 part 只发生一次结构注入；不注册 leaf config、不调用 `makeComponentPartConfig`、不二次应用；leaf part 仍正常应用。
+- [ ] 跨层任意路径 `inst_A_1.btn1`（把点号当路径）拒绝，part 名不允许点号。
+- [ ] 组件循环引用/递归深度超限：拒绝并诊断，不挂死。
+- [ ] 普通控件节点出现 `parts`：strict 失败。
+- [ ] 同一层两个同名/重复 part 名或重复 target id：validator 失败。
+- [ ] 主题晚应用后，嵌套 parts 的显式颜色/字体不被主题覆盖（C15 固定承诺，不是“如支持”）。
+- [ ] 两个 B 实例同路径 target missing：各自 Warning，不互相吞掉（key 含外层实例 id + 完整路径）。
+- [ ] 目标控件类型不符（例如 part 声明 button，实际 label）：拒绝，不写错目标。
+
+### 27.8 引擎自动化测试映射
+
+建议引擎专项测试覆盖：
+
+| 编号 | 断言 |
+|---|---|
+| N1 | A/B 定义加载，B 实例四条叶子路径存在 |
+| N2 | 两个 B 实例八色独立；A 两实例独立 |
+| N2b | 组件目标 part 只发生一次结构注入；不注册 leaf config、不调用 makeComponentPartConfig、不二次应用；leaf part 仍正常应用 |
+| N3 | 保存/重开/导出/预览保持嵌套 parts |
+| N4 | 同类型按钮/实例仅靠 part 路径区分 |
+| N5 | C→B→A 多层递归；深度/循环限制 |
+| N5b | B 模板默认 parts + B 实例覆盖深合并；模板 `{{prop}}` 替换 |
+| N6a | 结构 orphan（A 删除/改名 part）：validator Error、strict 失败、旧值保留/迁移 |
+| N6b | 运行期 target missing：Warning 一次、保留配置、跳过应用 |
+| N7 | 多选同路径可写、异路径只读 |
+| N8 | 运行期重放（CR20261213002 核心已交付：N8a/N8b/N8d/N8i/N8j/N8k/N8l；N8c 转 CR20261214001） |
+| N9 | 未声明 part、跨层路径、普通控件 parts、组件描述符/值违规、include/exclude、深度/循环负例 |
+| N10 | M3 直接 parts、Dialog/ConfirmPopup、CheckBox caption、全量回归不降级 |
+
+N8 运行期重放细分（CR20261213002 / design/18）：
+
+- N8a：外层 B 实例根 recreate，八色保持；
+- N8b：内层 A 实例根 recreate，四色保持；
+- N8c：A 内按钮替换（同 id），颜色保持；**当前转 CR20261214001，未通过**；
+- N8d：target 移除/销毁、父容器移除/恢复、先 create 后 SetId → Warning 一次、配置保留；同 id 恢复后重放；
+- N8e：两个 B 实例的 target missing 各自警告，不互吞；
+- N8f：重复 flush/根 recreate 幂等；
+- N8g：主题晚应用不覆盖显式嵌套值；
+- N8h：v4 保存/重开/预览/导出与 M3 全量回归不降级，flush 前/后断言嵌套 leaf 只应用一次；
+- N8i：target 类型不符/id 变化 reindex/诊断、不写错目标；覆盖 create→SetId→attach、冲突与空 id；
+- N8j：无 id 实例生成稳定 id/rootKey；重复 id 拒绝；root 销毁清理；
+- N8k：LoadLayout 事务：parse 失败/空布局保留旧 entries，release 不清 staging，commit 后初始 flush 生效；
+- N8l：外层 root 销毁后再销毁嵌套 root/target，无 UAF/重复 erase，marker/索引清空。
+
+### 27.9 已知限制 / 失败排查
+
+- CR20261213001 v4 已实施：N1~N7、N5b、N9~N10 为当前回归；N8 运行期重放由 CR20261213002 核心实现（N8c 转 CR20261214001），不再按 v4 未承诺处理。
+- CR20261213002 核心已交付：首次加载、设计器编辑、保存重开、预览/导出之外，外层/内层根 recreate、父容器/target detach-reattach、id 改名/恢复等由引擎 C17~C28 覆盖；手工设计器步骤见 27.2，运行期动作见 27.2.5。
+- N8c（target replacement Button caption/颜色崩溃）由 CR20261214001 跟踪，已按方案 A 以 C19 六顺序回归闭环（未改 Button/Label）；设计器 15:55 崩溃为色槽闭包悬垂。
+- 组件部件 `box-shadow` 覆盖：设计器分组行/幽灵与预览/运行时均已生效（CR20261214002 closed）；normal 与 hover/pressed/disabled 都支持，`box-shadow.blur` 映射运行时 `box-shadow-radius`。
+- 根/Panel part（CR20261214003/14004 closed）：首版仅 `panel`/`label`/`button` 叶类型，根仅 `panel`，根/Panel 字段仅 `colors`/`border-visible`/`box-shadow`；Dialog/Popup/WinFrame 根暂不支持；`$root` 仅 parts.id 特殊；叶 part 类型注册表后续由 CR 扩展其他控件类型。
+- 主题晚应用是 v4 固定承诺（C15）：嵌套 leaf 显式值必须记录到 M3/ThemeRuntime 显式值路径，不被晚应用主题覆盖；未满足即阻断。
+- 结构 orphan 与运行期 target missing 分开：前者 validator Error/strict fail，后者由 parser/runtime Warning 一次/保留配置，不进入 validator strict；不要混用“诊断一次、旧值保留”一句话。
+- 诊断统一带路径，例如 `b_1.inst_A_1.btn1.colors`；两个 B 实例的同类警告不能互相吞掉（warning key 含外层实例 id）。
+- 嵌套覆盖必须逐层声明 part：B 不声明 `inst_A_1`/`inst_A_2` 时，设计器不能穿透 A 内部。
+- 不允许任意子树路径；如需同一组件内多层普通容器路径，另立契约。
+- 属性面板看不到叶子组时，先检查 A/B 的 `parts` 声明、目标 id 是否存在、组件是否被删除/改名。
+- 颜色修改后无效果时，检查：
+  1. 叶子 part 的 `include` 是否包含 `colors`；
+  2. 目标 schema 是否匹配；
+  3. 外层 B 实例是否真的写到了 `parts.<A>.parts.<leaf>`；
+  4. 预览/导出是否使用包含嵌套 parts 的新引擎。
+
+## 28. 通用回归清单
+
+> 原 27.1/27.2 顺延为 28.1/28.2；历史文档中的“27.1/27.2”指旧版本编号。
 
 - [ ] 按第 1~26 节抽测：ContextMenu 目标右键/菜单项事件、WinFrame 内部控件、Dialog/Popup/ConfirmPopup 打开/关闭、ScrollBar 位置事件均正常。
+- [ ] 组件实例与嵌套组件部件按第 27 节抽测：同一 B 实例四颗按钮独立覆盖、两个 B 实例互不影响、保存重开/预览/导出保持。
 - [ ] 保存 `.csd` → 关闭 → 重新打开 → 预览，控件、属性、链接、事件均保留。
 - [ ] 设计画布选中、拖动、缩放、层级调整正常；弹层/WinFrame 可点选。
 - [ ] 隐藏/禁用状态下不响应交互；恢复后正常。
@@ -2824,7 +3136,7 @@ if (ani) {
 - [ ] 导出 C/C++ 工程可编译；按钮打开弹窗/窗体、确认/取消、Splitter/ScrollBar 事件正常。
 - [ ] `designer.log` / Console 无异常；`[Events]` 日志与绑定一致。
 
-### 27.1 事件注册表补全状态
+### 28.1 事件注册表补全状态
 
 - [x] **Dialog / Popup / ConfirmPopup 事件页**：事件表已补 `onConfirm` / `onCancel` / `onClose`（引擎 `confirm` / `cancel` / `close`）；事件页/预览/导出链路可用。
 - [x] **ScrollBar 事件名对齐**：事件页已改为 `onPositionChanged`（引擎 `position-changed`）；`onValueChanged` 不再用于 ScrollBar。
@@ -2834,7 +3146,7 @@ if (ani) {
 
 > 详细记录见 `Temp/设计器事件表待补_2026-12.md`。
 
-### 27.2 Slider 圆形滑块（已交付）
+### 28.2 Slider 圆形滑块（已交付）
 
 - 引擎 **CR20261209002** 已交付：`thumb-shape=square|circle`（默认 `square`），JSON 支持 `thumb.shape` 与扁平 `thumb-shape`，嵌套优先。
 - `circle` 取 thumb 短边保持正圆，非等比缩放不变椭圆；命中仍用 `thumbR` 包围盒；缓存三角网格，拖拽不重建。

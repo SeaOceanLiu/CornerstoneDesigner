@@ -317,6 +317,12 @@ public:
     void ExitComponentEdit(bool apply);
     bool IsEditingComponent() const { return !m_editingComponent.empty(); }
     void ShowComponentPropsDialog();   // C2：组件 props 声明（JSON 编辑 ✗）
+    void ShowComponentPartsDialog();   // CR20261211003：组件 parts 可视化声明
+    bool applyComponentPartsText(const std::string& text);   // 高级 JSON/校验入口
+    void loadComponentPartEditor(int index);
+    void saveComponentPartFromEditor();
+    void deleteComponentPartFromEditor();
+    void refreshComponentPartSummary();
     void ShowColorExprDialog(const std::string& id, const std::string& prop,
                             const std::string& grp, const std::string& state);   // C4：颜色槽表达式（引擎 P0-110 前的绑定入口 ✗）
     void ShowPropExprDialog(const std::string& id, const std::string& key,
@@ -330,6 +336,11 @@ public:
     bool componentEmbeddedIn(const std::string& name, std::string* by) const;
     bool applyComponentDelete(const std::string& name);   // 实际删除（延迟消费/自测复用 ✗）
     void buildComponentPropRows(ControlModel& m);
+    // CR20261213001：嵌套组件 part 叶子写回（path 为 part 名链；外部值只写 parts 子树）
+    void writeNestedComponentPart(const std::string& id,
+                                  const std::vector<std::string>& path,
+                                  const std::string& leafPath,
+                                  const nlohmann::json& value);
     void applyInstanceStateProps(const std::string& text);
     void setCompBarVisible(bool on, const std::string& name);   // C2 模式条（独占第二行 ✗）
     void ShowMessageDialog(const std::string& msg);   // C2：阻断性提示（模态对话框 ✗）
@@ -399,6 +410,7 @@ public:
     // ── Schema 驱动动态属性区 ──
     // 加载引擎 declarative-ui.schema.json（$defs 按控件类型提供属性清单+类型）。
     bool LoadSchema(const std::string& path);
+    bool LoadPartTypes(const std::string& path);
     // propDynamic 容器（主实例 v-flow panel）接线；选中控件时按 schema 重建行。
     void SetDynamicPropsContainer(Control box);
     void rebuildDynamicRows();
@@ -566,6 +578,10 @@ private:
     void applyCaptionTo(const std::string& id, const std::string& v);
     void writeColorSlotTo(const std::string& id, const std::string& prop,
                           const std::string& grpName, const UIColor& c);   // P2 多选：颜色槽批量写
+    // CR20261211002：Dialog/ConfirmPopup 按钮对象的嵌套颜色槽（extended[key].colors.*）
+    void writeDialogButtonColor(const std::string& id, const std::string& key,
+                                const std::string& grpName, const std::string& state,
+                                const UIColor& c);
     void writeStringPropTo(const std::string& id, const std::string& prop,
                            const std::string& v);                          // P2 多选：string 行批量写
     void applyComboItemsText(ControlModel& m, const std::string& text);    // 结构化：combo items 文本 → 模型 + 引擎同步
@@ -760,7 +776,15 @@ private:
     std::string m_rowsBuiltSig;                 // 已建行集的类型签名（空=未建）
     std::set<std::string> m_collapsedGroups = {
         "背景色", "边框色", "字体及阴影", "常规", "轮廓阴影", "多图元", "内嵌文本",
-        "轮廓阴影 · hover", "轮廓阴影 · pressed", "轮廓阴影 · disabled"};   // 缺省全收起：展开组时才创建/刷新动态行（含取色器 swatch）
+        "轮廓阴影 · hover", "轮廓阴影 · pressed", "轮廓阴影 · disabled",
+        u8"内嵌按钮(confirm)", u8"内嵌按钮(cancel)",
+        u8"内嵌按钮(confirm) · 内嵌文本", u8"内嵌按钮(cancel) · 内嵌文本"};   // 缺省全收起：展开组时才创建/刷新动态行（含取色器 swatch）
+    // CR20261213001：组件实例嵌套部件分组（默认收起；键=part 路径）
+    std::set<std::string> m_expandedCompPartGroups;
+    // CR20261213002：组件部件叶子节点（默认收起；键=part 路径，展开时才创建字段行）
+    std::set<std::string> m_expandedCompParts;
+    // 部件叶子内的字段分组（常规/背景色/边框色/字体及阴影/轮廓阴影，默认收起）
+    std::set<std::string> m_expandedCompPartFieldGroups;
     // Shape 多图元：每个图元的字段行可独立收起（键=控件 id + "#" + 图元序号）
     std::set<std::string> m_collapsedPrims;
     Control m_propColor;           // 颜色（color-changed 事件回调：onOK 确认触发）
@@ -779,6 +803,15 @@ private:
     std::unordered_set<UIControlHandle> m_treeAttachedHandles;  // 当前挂在树上的编辑器（离开树模式时重挂）
     std::unordered_map<UIControlHandle, std::string> m_treeEditorNode;  // 编辑器 → 当前树节点 id（解绑/重挂）
     std::unordered_map<UIControlHandle, std::string> m_treeCaptionBackup;  // CheckBox 树模式清空的 caption 原值
+    // 部件字段分组纯树节点（tree 模式不建占位 Button；位于 beforeRow 行之前）
+    struct CompFieldGroupNode {
+        size_t beforeRow = 0;
+        std::string leafKey;
+        std::string group;
+        std::string title;
+        std::string parentGroup;   // 空=直接挂叶子；非空=挂在同叶子的父分组节点下
+    };
+    std::vector<CompFieldGroupNode> m_compFieldGroupNodes;
     std::set<std::string> m_pendingTreeDeltas;   // 待增量更新的组/图元节点 id（空=全量重建）
     std::vector<std::string> m_treeDeltas;       // 本次 rebuild 应用的增量节点 id
     void ensurePropTree();
@@ -796,6 +829,21 @@ private:
     void applyPropTreeLabelWidth();
     float propTreeLabelStartX() const;
     std::unique_ptr<nlohmann::json> m_schema;    // 引擎 declarative-ui.schema.json
+    // CR20261214004：叶 part 类型/字段注册表（引擎 docs/schema/part-types.json 同名副本）
+    struct PartTypeInfo {
+        std::string schema;
+        bool root = false;
+        bool child = false;
+        bool propertyMap = false;
+        std::vector<std::string> fields;
+    };
+    std::vector<PartTypeInfo> m_partTypeInfos;
+    const PartTypeInfo* findPartType(const std::string& schema) const;
+    std::vector<std::string> partTypeFields(const std::string& schema) const;
+    int m_partMigration = 3;   // 新工程=3；旧 .csd 缺省=1：v2 补 shadow include，v3 补默认 propertyMap
+    void migrateComponentPartIncludes();
+    void migrateComponentPartPropertyMaps();
+    void ensurePartRuntimeMap(nlohmann::json& pd) const;
     std::vector<Control> m_dynamicRows;          // 本趟生效行控件（滚动偏移/宽度同步用）
     std::vector<float>   m_dynamicRowY;          // 各行未滚动时的 baseY（与 rows 对齐）
     // 动态行池（跨类型复用——隐藏不销毁，换控件时重排+刷值；仅首次创建慢）
@@ -885,6 +933,16 @@ private:
     bool m_ghostBuilding = false;         // C4：幽灵构建中（抑制树同步 ✗）
     std::string m_compEditSaved;          // C2：进入组件编辑前的主工程快照（JSON）
     TextEditorDialog m_compPropsEditor;   // C2：组件 props 声明编辑器（共享窗 ✗）
+    Control m_compBarParts;               // CR20261211003：组件 parts 声明按钮
+    Control m_compPartsDlg;               // 可视化 parts 声明
+    Control m_compPartsChild;
+    Control m_compPartsName;
+    Control m_compPartsSummary;
+    std::vector<Control> m_compPartsChecks;
+    std::vector<std::string> m_compPartsCheckFields;
+    std::vector<std::string> m_compPartsChildIds;
+    std::vector<std::string> m_compPartsChildTypes;
+    nlohmann::json m_compPartsDraft = nlohmann::json::object();
     Control m_compBar;              // C2：组件编辑条（主 UI 第二行，独占不遮挡 ✗）
     Control m_compBarLabel;
     Control m_compBarProps;
