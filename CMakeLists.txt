@@ -25,6 +25,11 @@ add_executable(CornerstoneDesigner
     src/ControlModel.cpp
     src/SlotModel.cpp
     src/CanvasPane.cpp
+    src/Project.cpp
+    src/SourceTools.cpp
+    src/CodeEditor.cpp
+    src/FileWatcher.cpp
+    src/EventGlue.cpp
     app.manifest            # longPathAware（系统启用 LongPathsEnabled 时文件对话框等全链支持长路径；
                             # 未启用时 .csd/最近文件等 I/O 仍经 \\?\ 前缀规避 MAX_PATH）
 )
@@ -129,5 +134,20 @@ if(WIN32)
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             ${UICORNERSTONE_ROOT}/binding
             $<TARGET_FILE_DIR:CornerstoneDesigner>/sdk/binding
+        # 设计 21 阶段 2：校验器与 schema/PropertyNames 随 exe 同目录 tools/ 分发
+        # （resolveValidatorExeForRoot 优先命中 <exe>/tools/validate_layout.exe；
+        #  validator 按自身 exe 目录解析同级 PropertyNames.h 与 schema/）
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+            $<TARGET_FILE_DIR:CornerstoneDesigner>/tools
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${UICORNERSTONE_ROOT}/tools/validate_layout.exe
+            ${UICORNERSTONE_ROOT}/tools/PropertyNames.h
+            $<TARGET_FILE_DIR:CornerstoneDesigner>/tools
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            ${UICORNERSTONE_ROOT}/tools/schema
+            $<TARGET_FILE_DIR:CornerstoneDesigner>/tools/schema
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${UICORNERSTONE_ROOT}/tools/schema/part-types.schema.json
+            $<TARGET_FILE_DIR:CornerstoneDesigner>/schema/part-types.schema.json
     )
 endif()

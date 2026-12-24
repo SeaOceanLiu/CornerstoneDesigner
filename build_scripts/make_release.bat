@@ -26,6 +26,7 @@ mkdir "%REL_DIR%"
 mkdir "%REL_DIR%\gen"
 mkdir "%REL_DIR%\schema"
 mkdir "%REL_DIR%\sdk"
+mkdir "%REL_DIR%\tools"
 
 echo [release] Copying runtime files...
 copy /Y "%BUILD_DIR%\Release\CornerstoneDesigner.exe" "%REL_DIR%\" >nul || goto :fail
@@ -44,6 +45,8 @@ if errorlevel 1 goto :fail
 cmake -E copy_directory "%BUILD_DIR%\Release\gen\icons" "%REL_DIR%\gen\icons"
 if errorlevel 1 goto :fail
 cmake -E copy_directory "%BUILD_DIR%\Release\schema" "%REL_DIR%\schema"
+if errorlevel 1 goto :fail
+cmake -E copy_directory "%BUILD_DIR%\Release\tools" "%REL_DIR%\tools"
 if errorlevel 1 goto :fail
 cmake -E copy_directory "%BUILD_DIR%\Release\sdk" "%REL_DIR%\sdk"
 if errorlevel 1 goto :fail

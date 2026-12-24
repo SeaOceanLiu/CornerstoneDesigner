@@ -139,9 +139,19 @@
 
 <div class="note">ContextMenu 在设计画布中为编辑态常显；运行时默认隐藏，由右键触发。items 与锚定、droppable、close-on-click-outside 等属性都在“常规”组内，需要手动展开该组；选中 ContextMenu 时不会自动展开。当前版本已修复 Popup 族设计期命中。</div>
 
+<p><strong>标准加载导出与兼容（CR20261211005）</strong>：</p>
+<ul>
+  <li>普通控件目标在保存/导出布局时写入目标控件节点的 <code>"context-menu-id": "&lt;ContextMenu id&gt;"</code>；该键仅用于标准布局加载（JSON-only，不是运行时属性键），引擎在全部控件创建后延迟绑定，目标与菜单创建顺序无关，同一菜单允许手写多目标引用。</li>
+  <li>“目标控件 id”选择画布根时没有控件 JSON 节点可承载字段，继续保存在 <code>.csd metadata.contextMenuTargets</code>，预览与导出宿主代码使用 <code>SetPtr("context-menu", ...)</code> 兼容绑定。</li>
+  <li>打开旧工程时，旧 metadata 中的普通目标会自动迁移为目标控件的 <code>context-menu-id</code> 字段；再次保存后 metadata 只保留画布根兼容项。属性面板不会显示裸的 <code>context-menu-id</code> 通用行，统一通过选中 ContextMenu 的“目标控件 id”行管理。</li>
+  <li>属性面板中一个目标控件只保存一个 <code>context-menu-id</code>：给同一目标改选其它菜单或改选其它目标时，会同步清理旧字段与旧绑定。若需要“同一菜单由多个目标共享”，可在导出的布局 JSON 中给多个目标节点手写同一个 <code>menu id</code>；导入/保存/预览/导出会保留所有手写目标（设计器属性行只显示其中一个）。</li>
+  <li>目标控件改名/删除、菜单改名/删除会同步更新或清理字段与绑定；组件模板内局部菜单引用、组件实例节点仅解析全局 id 等边界见引擎手册 4.7.4.2。</li>
+</ul>
+
 <table>
 <tr><th>设置</th><th>说明</th></tr>
-<tr><td>目标控件</td><td>必须是已存在的控件 ID，或画布根；目标删除后绑定会被清理</td></tr>
+<tr><td>目标控件</td><td>必须是已存在的控件 ID，或画布根；目标删除后绑定与字段会被清理</td></tr>
+<tr><td>标准布局字段</td><td>普通目标导出为 <code>context-menu-id</code>；画布根保留 metadata/SetPtr 兼容；旧工程 metadata 自动迁移</td></tr>
 <tr><td>目标控件类型</td><td>Button、Label、Panel、ListView、Animation 等都可作为目标；具体以当前引擎版本支持为准</td></tr>
 <tr><td>事件</td><td>条目点击事件；事件树路径对应菜单条目顺序</td></tr>
 <tr><td>可见性</td><td>设计画布上的菜单只用于编辑；运行时由右键触发显示</td></tr>

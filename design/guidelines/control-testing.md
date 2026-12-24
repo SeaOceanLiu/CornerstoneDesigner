@@ -42,7 +42,7 @@
 | 24 | MenuBar | `menu-bar` |
 | 25 | StatusBar | `status-bar` |
 | 26 | Animation | `animation` |
-| 27 | 组件实例与嵌套组件部件 | component instance（ComponentPart v4 + 运行期重放，已实施） |
+| 27 | 组件实例与嵌套组件部件 | component instance（ComponentPart v4 + 根/Panel part + 11 类叶 part 扩展 + 运行期重放，已实施） |
 | 28 | 通用回归清单 | — |
 
 ## 0. 通用准备
@@ -183,6 +183,37 @@ if (menu)
 - 点不中或选不中：优先用控件树；设计画布点击选不中时记录鼠标位置、缩放档位和控件 rect（窗口坐标→画布坐标换算）。
 - 菜单项事件不触发：确认事件页菜单树绑定的是条目而不是 ContextMenu 本体；`event_list.json` 应带 `menuPath`。
 - items 行不能输入：先确认只选中 ContextMenu 本体；多选时专用行按多选规则隐藏或只读，这是预期；items 位于“常规”组，需手动展开。
+
+### 1.10 标准加载 context-menu-id 与旧工程迁移（CR20261211005，已交付并闭环）
+
+> 状态：引擎 CR20261211005 已交付（DLL `80cffe78…`、validator `5b0cbe7a…`、schema `0387cb5c…`、PropertyNames `dfdf356c…`；`test_cr_context_menu_id` 107/107、全量 113 OK、validator 67/67）；设计器侧迁移/导出/属性行过滤/预览/C/C++ 兼容兜底已实现并复验（Debug/Release 零警告，auto=2 **925/0**，auto=3 `preview context-menu-id bind OK` + REPORT-OK，导出 fixture 与 `layouts/main_layout.json` strict PASS），2026-12-20 用户人工视觉验收通过，设计器项 closed。
+
+#### 1.10.1 契约速览
+
+- 控件节点可写 `"context-menu-id": "<ContextMenu id>"`（仅 JSON 键，不是运行时属性键，无新增 C ABI/Binding 函数）。标准加载在全部控件创建后延迟绑定，目标与菜单创建顺序无关；同一菜单允许被多个目标节点引用（手写多目标）。
+- 设计器属性面板的“目标控件 id”行是唯一编辑入口，通用属性区跳过 `context-menu-id`，不会显示裸键行。一个目标控件只保存一个 `context-menu-id`：改选菜单/目标会清理旧目标字段与旧绑定；一个菜单的多个手写目标在导入/保存/导出/预览中原样保留，属性行显示其中第一个。
+- 画布根（bench）不是控件 JSON 节点，无承载字段：目标选画布根时继续保存到 `.csd metadata.contextMenuTargets`，预览与 C/C++ 导出宿主初始化代码用 `SetPtr("context-menu", ...)` 绑定；普通目标在布局节点携带 `context-menu-id`，预览由引擎标准加载延迟绑定，不再依赖 metadata/SetPtr。
+- 打开旧 `.csd`：旧 metadata 中仍能对应到现存普通控件/菜单的条目自动迁移为目标节点 `context-menu-id`；若目标已有显式字段或对应菜单已有新字段映射，则新字段优先不覆盖。再次保存后 metadata 只保留画布根兼容项。
+- 目标/菜单改名同步更新字段、内存映射与名称；删除目标/菜单子树清理对应字段、映射与设计画布/根绑定；撤销/重做恢复字段、画布根 metadata 映射与绑定。
+- C/C++ 导出宿主代码保留所有映射目标的 `SetPtr("context-menu", ...)` 作为旧 DLL 兼容兜底；新引擎以布局 `context-menu-id` 弱绑定为主，`SetPtr` 强绑定仅覆盖兼容场景。导出布局优先携带节点字段，画布根仍靠宿主 `SetPtr`。
+- 组件模板：模板内局部 ContextMenu id 由引擎按实例前缀隔离，模板内目标可引用本模板局部菜单或顶层全局菜单（同名局部优先）；不支持跨组件模板引用外层局部菜单；组件实例节点上的 `context-menu-id` 仅解析顶层/全局 id（边界与引擎手册 4.7.4.2 一致）。
+
+#### 1.10.2 设计器手工验收步骤
+
+1. 新建工程，放一个目标 Button 和 ContextMenu，选中 ContextMenu 在“目标控件 id”选择该 Button。分别选中 Button 与 ContextMenu：属性面板不出现通用 `context-menu-id` 文本行；ContextMenu 专用目标行显示目标 id。
+2. 保存 `.csd` 并导出布局 JSON：目标 Button 节点包含 `"context-menu-id": "<菜单 id>"`，`.csd metadata` 不含该普通控件目标；重新打开工程后目标关系保留，F5 预览右键目标弹出菜单、点击条目触发事件。
+3. 准备一个旧 `.csd`（仅 `metadata.contextMenuTargets` 中有普通控件目标、无节点字段）打开：目标节点应自动出现 `context-menu-id`，预览右键可弹出；再次保存后 metadata 中普通项消失（仅保留画布根兼容项）。
+4. 选中 ContextMenu 将目标改为“画布：`<bench id>`”：导出 `.csd` 时 `metadata.contextMenuTargets` 保留该画布根目标，目标节点不写字段；预览右键画布空白处可弹出菜单。改回普通控件后 metadata 配对项清理。
+5. 在布局 JSON 中给两个 Button 节点手写同一个 `"context-menu-id": "<共享菜单 id>"` 并导入：两目标字段保留，导出布局仍保留两个字段；属性面板选中菜单改选其中一个目标后旧目标字段被清理，只保留新目标字段。预览中两个目标右键均可弹出共享菜单。
+6. 对目标/菜单执行改名、删除，及对目标映射执行撤销/重做：字段、映射、设计画布绑定同步更新/清理，无残留或错绑。
+7. 对导出布局与 `.csd` 中的 `layout` 运行 `subModules/UICornerstone/tools/validate_layout.exe --strict <json>`，应 PASS；生成的 C/C++ 宿主 `main` 中对普通目标及画布根目标仍带 `SetPtr("context-menu", ...)` 兼容绑定。
+
+#### 1.10.3 自动断言与 fixture
+
+- 引擎回归：`test_cr_context_menu_id` T1~T16（107/107），覆盖顺序无关、共享多目标、缺失/重复/非菜单/自引用、显式优先不回退、销毁/reload 失效、组件局部前缀与跨模板边界、`SetPtr` 清强/弱、强覆盖弱等。
+- 设计器 `auto=2`：`cr11005:` 断言 40 项（字段写入/导出/保存、旧 metadata 迁移、普通目标撤销/重做、画布根 metadata/SetPtr 与撤销/重做、根菜单删除清理、手写多目标导入/导出、属性行改目标清旧字段、菜单/目标改名与删除清理、C/C++ 宿主 `SetPtr` 兼容文本）；基线 885 + 40 = **925/0**。
+- 设计器 `auto=3`：预览实例右键 `context-menu-id` 目标弹出/关闭菜单，输出 `[AUTO3] preview context-menu-id bind OK`。
+- 本地验证 fixture（`build/<config>/Temp/`，未入库）：`selftest_cr11005_context_menu_export.json`、`selftest_cr11005_multi_export.json`、`selftest_cr11005_migrated.csd`、`selftest_cr11005_bench.csd`。
 
 ## 2. WinFrame
 
@@ -2817,7 +2848,7 @@ if (ani) {
 
 ## 27. 组件实例与嵌套组件部件（ComponentPart v4）
 
-> 状态：引擎 v4 已交付（DLL `e8253f07…`）；CR20261214001/14002 已交付（DLL `02bbae36…`，C19 114/114、box-shadow 14/14）；CR20261214003/14004 已交付（DLL `121fec92…`，根/Panel part + 注册表；设计器复验 closed）。设计器 auto=2 **816/0**、auto=3 REPORT-OK（box-shadow/root-panel/text-shadow-blur/alignment 硬断言）；N8 运行期重放由 CR20261213002/design/18 v1.2 独立实现（C17~C28 72/72；N8c 由 CR20261214001 闭环）。本节先按 27.2 的设计器手工步骤操作，再按 27.3~27.7 验收；N8 不作为 v4 失败项。
+> 状态：引擎 v4 已交付（DLL `e8253f07…`）；CR20261214001~14004 已交付并闭环（DLL `02bbae36…` 起：C19 114/114、box-shadow 14/14、根/Panel part + 注册表）；**CR20261215001 / CR20261215002 已交付并完成设计器联调复验（DLL `91d4347f…`、validator `7bd718b2…`、schema `01c47919…`、part-types `822f875a…`、part-types schema `3123d6ef…`）**：叶 part 扩展 11 类直接子控件（§27.10）+ Button 叶 part `alignment`；**CR20261215003 已交付并完成设计器联调复验（DLL `f26e30fc…`、validator `9904bc1b…`，schema/part-types 未变）**：EditBox/TextArea/ComboBox/NumericUpDown 与 `edit-box`/`text-area`/`combo-box` 叶 part 的 placeholder 跟随 `colors.text`（默认正文色 `#DBDBDBFF` 回落 `#808080FF`，显式色保留 RGB 且 alpha×55%，TextArea 支持多行）。设计器 auto=2 **857/0**、auto=3 `preview new part types OK` + REPORT-OK、导出 fixture/main strict PASS；**CR20261216001 已交付并完成设计器联调复验（DLL `8ce5fb54…`、validator `d149b217…`）**：组件实例按模板根 D/实例外框 R 整体缩放、模板根 t 与嵌套相乘、设计器幽灵 D+`SetScale(t×s_d)` 原地更新、角手柄默认锁比/Shift 自由/边单轴（§27.12）；auto=2 **885/0**、auto=3 3 项缩放 OK + REPORT-OK、strict PASS；N8 运行期重放由 CR20261213002/design/18 v1.2 独立实现（C17~C28 72/72；N8c 由 CR20261214001 闭环）。本节先按 27.2 的设计器手工步骤操作，再按 27.3~27.7、27.10~27.12 验收；N8 不作为 v4 失败项。
 >
 > 适用：组件实例、嵌套组件实例、`parts` 覆盖。核心约束：**每一层只覆盖自己的直接子控件，通过组件公开的 parts 递归组合**；不做任意跨层路径，不穿透未声明的内部控件。组件目标 part 只允许 `{ id, schema }` + 实例值 `{ parts }`，不走 leaf `EmbeddedConfig`。
 
@@ -2861,14 +2892,14 @@ b_1 / inst_A_2 / btn2
 
 1. 新建工程，画布尺寸建议 `1280×800`。
 2. 从工具箱拖一个 Panel 到画布，作为 A 的模板根；再拖两个 Button 到 Panel 内。
-   > **模板根 / Panel part（CR20261214003/14004 首版）**：支持模板根 Panel（`parts.id="$root"`）和直接子 Panel；允许字段仅 `colors` / `border-visible` / `box-shadow`。组件部件对话框目标列表包含“模板根（$root）”和 Panel 直接子控件。`$root` 仅在 parts 描述符 id 中特殊；部件名与组件模板直接子控件 id 不得使用 `$root`，普通画布控件/实例 id 仍兼容。Dialog/Popup/WinFrame 根暂不支持；非容器根自动包一层透明 Panel，根 part 指向包装 Panel。其余叶类型（checkbox/editbox 等）暂未开放，后续由类型注册表 CR 扩展。
+   > **模板根 / Panel part（CR20261214003/14004 首版）**：支持模板根 Panel（`parts.id="$root"`）和直接子 Panel；允许字段仅 `colors` / `border-visible` / `box-shadow`。组件部件对话框目标列表包含“模板根（$root）”和 Panel 直接子控件。`$root` 仅在 parts 描述符 id 中特殊；部件名与组件模板直接子控件 id 不得使用 `$root`，普通画布控件/实例 id 仍兼容。Dialog/Popup/WinFrame 根暂不支持；非容器根自动包一层透明 Panel，根 part 指向包装 Panel。11 类新叶 part 类型（`check-box`/`edit-box`/`image`/`animation`/`shape`/`slider`/`numeric-up-down`/`combo-box`/`text-area`/`progress-bar`/`color-picker`）已由 CR20261215001 开放，Button 叶 part 也开放 `alignment`；字段/组态/手工步骤见 §27.10。
 3. 选中 Button，在属性面板“行为/常规”区把“控件 id”分别改为 `btn1`、`btn2`；caption 可设为“按钮1/按钮2”。
 4. 选中 Panel，菜单选择 `编辑 → 由选中控件创建组件…`，输入组件名 `A`，确认。工具箱“组件”分组出现 A；画布原 Panel 保留，可稍后删除。
 5. 从工具箱“组件”分组拖一个 A 实例到画布，选中它，选择 `编辑 → 编辑组件…`（或控件树右键“编辑组件…”）。
 6. 组件编辑条出现“组件编辑： A”。点击 **组件部件…**：
    - 目标子控件选 `btn1 [button]`；
    - 部件名称填 `btn1`；
-   - 允许字段勾选 `caption`、`colors`、`font`、`font-size`、`border-visible`；需要阴影时再勾选 `shadow`（文本阴影）、`box-shadow`（外阴影/三态）；Label 可勾选 `text-shadow-blur`（旧工程首次打开会自动补齐这些 include 及默认 propertyMap：alignment→align、shadow.blur→text-shadow-blur；新部件默认全选）；
+   - 允许字段勾选 `caption`、`colors`、`font`、`font-size`、`border-visible`；需要阴影时再勾选 `shadow`（文本阴影）、`box-shadow`（外阴影/三态）；Button 可勾选 `alignment`；Label 可勾选 `text-shadow-blur`（旧工程首次打开会自动补齐这些 include 及默认 propertyMap：alignment→align、shadow.blur→text-shadow-blur；新部件默认全选；新叶 part 字段表见 §27.10.2 与 `schema/part-types.json` v2）；
    - 点击 **保存部件**。
    - 再选 `btn2 [button]`，部件名 `btn2`，同样勾选并保存。
 7. 点击对话框 **完成**，再点组件编辑条 **返回画布**。
@@ -2997,7 +3028,7 @@ N8c（replacement Button）由 `CR20261214001` 独立跟踪，不能用 NestedSt
 - [ ] 每个颜色组按 schema 显示 `normal/hover/pressed/disabled` 四态；未设置的态显示 normal 回退值，已有模板态按模板值显示。
 - [ ] 组件实例属性面板为 TreeView：组件部件为根组，组件目标/叶子为子节点，展开/收起与普通控件一致；不再是无层级的平铺行。
 - [ ] 模板根 Panel/背景 Panel 可作为 part（`$root`/直接子 Panel）；首版字段仅 `colors`、`border-visible`、`box-shadow`；Dialog/Popup/WinFrame 根暂不支持。
-- [ ] 部件对话框字段勾选由 `schema/part-types.json` 驱动；Panel 只显示三项允许字段，Label/Button 显示各自字段；组件目标仅 id/schema。
+- [ ] 部件对话框字段勾选由 `schema/part-types.json` v2 驱动；Panel 只显示三项允许字段，Label/Button 显示各自字段，11 类新叶 part 显示各自字段（数量见 §27.10.2，如 Slider 25、CheckBox 17、EditBox 10）；未选目标或该类型不适用字段隐藏；组件目标仅 id/schema。
 - [ ] 部件顺序与目标组件模板的直接子控件顺序一致；先出现的直接子控件对应部件排在前面。
 - [ ] B 模板中 A 实例的默认 `parts` 与 B 实例覆盖深合并：模板设置 btn1 红色，实例只改 btn1 caption，最终颜色仍红、caption 为实例值。
 - [ ] 模板默认 parts 中的 `{{B prop}}` 正常替换；B 实例 parts 中的 `{{...}}` 按字面量处理，不二次替换。
@@ -3009,7 +3040,8 @@ N8c（replacement Button）由 `CR20261214001` 独立跟踪，不能用 NestedSt
 - [ ] 多选两个 B 实例：相同 part 路径可批量写；路径缺失/不一致只读或禁用。
 - [ ] 结构 orphan（A 删除/改名 part）：validator Error，strict 失败；旧值保留，设计器提供迁移。
 - [ ] 运行期 target missing（JSON 合法但控制树找不到 id）：Warning 一次、保留配置、跳过应用。
-- [ ] 主题晚应用：嵌套 leaf 显式颜色/字体不被覆盖（C15 固定承诺）。
+- [ ] 主题晚应用：嵌套 leaf 显式颜色/字体不被覆盖（C15 固定承诺）；新叶 part 的显式顶层颜色/枚举/数值/char、Button alignment 同样不被晚应用主题覆盖。
+- [ ] 新叶 part（11 类）字段行、幽灵回放、预览/保存重开/导出按 §27.10 逐项验收；根/Panel part、box-shadow 与对齐/文本阴影补充按 §27.11 验收。
 
 ### 27.4 视觉检查
 
@@ -3046,6 +3078,7 @@ N8c（replacement Button）由 `CR20261214001` 独立跟踪，不能用 NestedSt
 - [ ] 导出 C/C++ 工程：可编译运行，八个按钮颜色正确；无需手工改导出布局。
 - [ ] 深一层场景 C→B→A→button：C 实例可覆盖更深层按钮，且各层 part 路径正确。
 - [ ] 组件模板/part 改名、删除后重开：orphan 诊断一次，旧值不丢。
+- [ ] §27.10 新叶 part fixture：保存/重开/预览/导出保持 `parts` 字段路径与值；导出 JSON 经 `validate_layout --strict` PASS；Button part `alignment` 保存重开/预览/导出保持。
 
 ### 27.7 负向 / 边界检查
 
@@ -3067,6 +3100,7 @@ N8c（replacement Button）由 `CR20261214001` 独立跟踪，不能用 NestedSt
 - [ ] 主题晚应用后，嵌套 parts 的显式颜色/字体不被主题覆盖（C15 固定承诺，不是“如支持”）。
 - [ ] 两个 B 实例同路径 target missing：各自 Warning，不互相吞掉（key 含外层实例 id + 完整路径）。
 - [ ] 目标控件类型不符（例如 part 声明 button，实际 label）：拒绝，不写错目标。
+- [ ] §27.10 新增校验负例：`alignment:123`/`null` 拒绝；`check-box` 同时 `checked`+`check-state` 拒绝（运行期 check-state 优先）；`image` 同时 `image`+`image-resource` 拒绝（运行期整 part 预检 warn+skip）；`password-char` 多字符/多字节拒绝（空串运行期重置 `*`）；`colors-input` text hover/pressed/disabled、`colors-3full` pressed 拒绝；`colors` 无任何允许叶子拒绝；未知 `include`/`exclude` 字段拒绝；11 类逐类错误类型拒绝；普通 Button 顶层 `alignment` 拒绝。
 
 ### 27.8 引擎自动化测试映射
 
@@ -3087,6 +3121,8 @@ N8c（replacement Button）由 `CR20261214001` 独立跟踪，不能用 NestedSt
 | N8 | 运行期重放（CR20261213002 核心已交付：N8a/N8b/N8d/N8i/N8j/N8k/N8l；N8c 转 CR20261214001） |
 | N9 | 未声明 part、跨层路径、普通控件 parts、组件描述符/值违规、include/exclude、深度/循环负例 |
 | N10 | M3 直接 parts、Dialog/ConfirmPopup、CheckBox caption、全量回归不降级 |
+| N11 | CR20261215001：11 类叶 part 字段/类型/颜色组态/加载字段/runtimeKey/char/CheckBox check-state/ProgressBar 顺序/Image 互斥整 part skip/主题晚应用；`test_cr_part_type_expansion` 27/27 |
+| N12 | CR20261215002：Button 叶 part alignment（显式/mid-right/空 caption lazy-create/重建）；validator 65/65（含 align9 非字符串、colors include、未知 include、逐类负例） |
 
 N8 运行期重放细分（CR20261213002 / design/18）：
 
@@ -3109,7 +3145,8 @@ N8 运行期重放细分（CR20261213002 / design/18）：
 - CR20261213002 核心已交付：首次加载、设计器编辑、保存重开、预览/导出之外，外层/内层根 recreate、父容器/target detach-reattach、id 改名/恢复等由引擎 C17~C28 覆盖；手工设计器步骤见 27.2，运行期动作见 27.2.5。
 - N8c（target replacement Button caption/颜色崩溃）由 CR20261214001 跟踪，已按方案 A 以 C19 六顺序回归闭环（未改 Button/Label）；设计器 15:55 崩溃为色槽闭包悬垂。
 - 组件部件 `box-shadow` 覆盖：设计器分组行/幽灵与预览/运行时均已生效（CR20261214002 closed）；normal 与 hover/pressed/disabled 都支持，`box-shadow.blur` 映射运行时 `box-shadow-radius`。
-- 根/Panel part（CR20261214003/14004 closed）：首版仅 `panel`/`label`/`button` 叶类型，根仅 `panel`，根/Panel 字段仅 `colors`/`border-visible`/`box-shadow`；Dialog/Popup/WinFrame 根暂不支持；`$root` 仅 parts.id 特殊；叶 part 类型注册表后续由 CR 扩展其他控件类型。
+- 根/Panel 根契约（CR20261214003/14004 closed）：根仍仅 `panel`（模板根 `$root` 或直接子 Panel），根/Panel 字段仅 `colors`/`border-visible`/`box-shadow`；Dialog/Popup/WinFrame 根暂不支持；`$root` 仅 parts.id 特殊。叶 part 类型自 CR20261215001 起已扩展 11 类（字段/限制/校验见 §27.10）。
+- 叶 part 类型扩展（CR20261215001/15002 交付联调复验 closed）：DLL `91d4347f…`、validator `7bd718b2…`、schema `01c47919…`、part-types `822f875a…`；新增 11 类直接子叶 part 与 Button 叶 part `alignment`，字段/颜色组态/枚举/char/加载字段由 `schema/part-types.json` v2 驱动（对象/数组结构字段 items/range/points/primitives/presets/presetLayout 仍排除）；设计器 auto=2 **857/0**、auto=3 `preview new part types OK` + REPORT-OK、导出 fixture/main strict PASS。完整字段表与验收见 §27.10（2026-12-15 视觉验收修正：多图元 Shape 隐藏无效字段并提示、单图元按类型隐藏；部件色槽缺省不透明占位；部件/普通数字行支持负值；2026-12-16 CR20261215003 已交付闭环：placeholder 跟随 `colors.text`，默认正文色 `#DBDBDBFF` 回落 `#808080FF`，显式色 RGB+alpha 55%，TextArea 多行 placeholder；DLL `f26e30fc…`、validator `9904bc1b…`）。
 - 主题晚应用是 v4 固定承诺（C15）：嵌套 leaf 显式值必须记录到 M3/ThemeRuntime 显式值路径，不被晚应用主题覆盖；未满足即阻断。
 - 结构 orphan 与运行期 target missing 分开：前者 validator Error/strict fail，后者由 parser/runtime Warning 一次/保留配置，不进入 validator strict；不要混用“诊断一次、旧值保留”一句话。
 - 诊断统一带路径，例如 `b_1.inst_A_1.btn1.colors`；两个 B 实例的同类警告不能互相吞掉（warning key 含外层实例 id）。
@@ -3122,12 +3159,180 @@ N8 运行期重放细分（CR20261213002 / design/18）：
   3. 外层 B 实例是否真的写到了 `parts.<A>.parts.<leaf>`；
   4. 预览/导出是否使用包含嵌套 parts 的新引擎。
 
+### 27.10 叶 part 类型扩展与 Button alignment（CR20261215001/15002）
+
+> 状态：**已交付并完成设计器联调复验（closed）**
+> 交付基线：DLL `91d4347f…`、validator `7bd718b2…`、schema `01c47919…`、part-types `822f875a…`（v2）、part-types schema `3123d6ef…`；PropertyNames `fef8b853…` 未变。
+> 自动回归：引擎 `test_cr_part_type_expansion` **27/27**、validator ctest **65/65**；设计器 auto=2 **857/0**、auto=3 `preview new part types OK` + REPORT-OK、导出 fixture `selftest_cr15001_parts_export.json` 与 `layouts/main_layout.json` 经交付 validator `--strict` PASS。
+
+#### 27.10.1 范围与注册表契约
+
+- 叶 part 类型共 14 个：`label`、`button`、`panel` + 新增 11 类：
+  `check-box`、`edit-box`、`image`、`animation`、`shape`、`slider`、`numeric-up-down`、`combo-box`、`text-area`、`progress-bar`、`color-picker`。
+- 根仍只允许 `panel`（`$root` / 直接子 Panel）；每层仍只覆盖模板**直接子控件**，不跨层；组件目标仍是 `{ id, schema }` + 实例 `{ parts }`。
+- 表 `version` 必须为 **2**；`PartTypeRegistry`/validator 自检校验 `controlType` 已知且唯一、字段 `type`/`typeRef`/`enum` 三选一；无 v1 运行时兼容分支（引擎/validator/设计器/文档同批）。
+- 字段元数据：
+  - 标量 `type`：`string` / `number` / `integer` / `boolean` / `char` / `color`（`char` 空串→`*`，单字节写入；多字符/多字节 validator Error + 运行期 warn+skip；`type:"color"` 与 `typeRef:"#/$defs/color"` 共用颜色解析/写入/显式记录分支）；
+  - `typeRef`：`#/$defs/color`（顶层颜色，string 或 `{r,g,b,a}`）、`#/$defs/align9`、`#/$defs/colors-full` / `colors-input` / `colors-3state` / `colors-3full`、`font-spec` / `shadow` / `box-shadow`；
+  - `enum`：内联枚举值列表（如 `check-state`、`style`、`layout`、`vertical-align`、`scale-type`、`shape`、`thumb-shape`、`text-mode`）；
+  - `runtimeKey`：JSON 路径与运行时键不同时的默认映射；
+  - `applyOrder`：同一 part 字段应用顺序（小值先）；CheckBox `checked(10)`→`check-state(20)`，ProgressBar `text(10)`→`custom-text(11)`→`text-mode(20)`。
+- 颜色组态限制：
+  - `colors-full`：background / border / text / text-shadow × normal / hover / pressed / disabled；
+  - `colors-input`：background / border × normal / hover / disabled；text 仅 normal；
+  - `colors-3state`：background / border × normal / hover / disabled；
+  - `colors-3full`：background / border / text / text-shadow × normal / hover / disabled（无 pressed）。
+- 运行期写入键顺序（主题显式记录使用最终键）：原始 JSON 路径 allowlist/typeRef 校验 → descriptor `propertyMap` → 表 `runtimeKey` → path。常用 runtimeKey：
+  - Slider：`interval→tick-interval`、`length→tick-length`、`thickness→track-thickness`、`size→label-font-size`；
+  - ColorPicker：`closed-text-color→closed-text`；
+  - Button / EditBox / ComboBox / TextArea / ProgressBar：`alignment→align`（Button 落在内部 caption Label）；
+  - CheckBox 先 `checked` 后 `check-state`、ProgressBar 先 `text`→`custom-text` 后 `text-mode`，均按 `applyOrder` 顺序生效。
+- 加载字段：`image`/`image-resource`/`animation.path` 走字符串加载路径；**同一 Image part 同时出现 `image` 与 `image-resource` 时 validator Error、运行期整 part 预检 warn+skip**（不部分写入其他字段）；加载失败 warn+skip，不崩溃。
+- 校验规则要点（组件 part 表优先）：
+  - `align9` 必须是合法 9 宫格字符串（数值/null 等拒绝）；
+  - `check-box` 同时提供 `checked` + `check-state`：validator Error；运行期按 applyOrder 先 checked 后 check-state，最终 `check-state` 生效；
+  - `password-char`：`""` 或单字节 ASCII；多字符/多字节拒绝；
+  - `colors` 提供叶子但 `include/exclude` 没有任何允许叶子：validator Error；有至少一个允许叶子时其余叶子按逐字段语义跳过；
+  - `include`/`exclude` 条目必须属于该 schema 字段表（兼容 `exclude:["rect"]`）；
+  - 普通 Button 顶层 `alignment` 仍不开放 schema（仅 Button 叶 part 支持）。
+
+#### 27.10.2 11 类字段与界面行速查
+
+> 字段行由目标 schema + `part-types` v2 驱动；`常规` 承载标量/枚举/char 与 `caption/text/font/font-size/alignment`；`背景色`/`边框色`/`字体及阴影`/`轮廓阴影` 沿用既有分组；顶层颜色字段在 **`颜色字段`** 分组；组和叶子均默认收起，展开时才创建字段行。
+
+| schema | 首版字段（均支持 include/exclude 勾选） | 界面/语义要点 |
+|---|---|---|
+| `check-box` | caption、colors、font、font-size、border-visible、shadow、checked、tri-state、check-state、check-color、box-border-color、cross-color、indeterminate-color、style、layout、vertical-align、size-ratio | 17 项；check-state 枚举行（unchecked/checked/indeterminate）；check-color 等顶层颜色在颜色字段组；checked/tri-state 布尔行；style（classic/cross/circle）/layout（text-right/text-left）/vertical-align（center/top/bottom）枚举；size-ratio 数值；font-size 整数；colors-full |
+| `edit-box` | text、placeholder、read-only、password-mode、password-char、alignment、colors、font、font-size、border-visible | 10 项；password-char 单字节 char 行（空串显示/写入空，运行期重置 `*`）；alignment 9 宫格（runtimeKey align）；colors-input；`colors.text` 控制正文与 placeholder：正文色为默认 `#DBDBDBFF` 时 placeholder 回落 `#808080FF`，显式正文色取 RGB + alpha×55%（不透明→`#RRGGBB8C`），text 非空时不显示 placeholder（CR20261215003 closed） |
+| `image` | image、image-resource、alpha、scale-type、match-parent-rect、colors、border-visible | 7 项；image/image-resource 字符串行（互斥校验）；alpha 整数；scale-type 枚举（stretch/fit-center/center-crop/none/tile）；match-parent-rect 布尔；colors-3state |
+| `animation` | path、playing、colors、border-visible | 4 项；path 字符串（加载/重载描述文件）；playing 布尔；colors-3state |
+| `shape` | shape、fill、stroke、line-width、radius、ring-width、clip、colors、border-visible | 9 项；shape 枚举（rect/filled-rect/round-rect/circle/ellipse/polyline/polygon）；fill/stroke 顶层颜色；line-width/radius/ring-width 数值；clip 布尔；colors-3state。单图元按图形类型隐藏不生效字段并显示提示；模板含非空 `primitives`（多图元）时隐藏会被替代的顶层 shape/fill/stroke/line-width/radius/ring-width 并提示（colors/clip/border-visible 仍生效） |
+| `slider` | value、step、interval、length、thickness、size、thumb-shape、reverse、style、show-value-label、label-format、label-gap、colors、font、font-size、border-visible、shadow、border、track、track-fill、thumb、thumb-border、thumb-hover、tick、label | 25 项；interval/length/thickness/size 行写模型 JSON 字段、幽灵/引擎按 runtimeKey 生效；thumb-shape 枚举（square/circle）；style（horizontal/vertical）；border/track/track-fill/thumb/thumb-border/thumb-hover/tick/label 为顶层颜色字段（`tick` 此处是颜色字段，非对象结构）；colors-full |
+| `numeric-up-down` | value、step、page-step、decimals、button-width、placeholder、read-only、colors、font、font-size、border-visible | 11 项；value/step/page-step/button-width 数值；decimals 整数；placeholder 字符串（颜色跟随 `colors.text`，空 text 时按 55% alpha）；read-only 布尔；range 对象暂缓；colors-input |
+| `combo-box` | text、editable、placeholder、selected-index、arrow-width、item-height、max-visible-items、cycle-enabled、alignment、colors、font、font-size、border-visible | 13 项；selected-index/max-visible-items 整数；arrow-width/item-height 数值；editable/cycle-enabled 布尔；alignment 9 宫格；placeholder 颜色跟随 `colors.text`；items 数组暂缓；colors-input |
+| `text-area` | text、placeholder、read-only、auto-scroll、word-wrap、line-height、scrollbar-thickness、alignment、colors、font、font-size、border-visible | 12 项；line-height 整数；scrollbar-thickness 数值；word-wrap/auto-scroll/read-only 布尔；alignment 9 宫格；placeholder 支持多行（`\n` 分行、`\r\n` 去 `\r`、保留空行、首版不 word-wrap、超宽裁剪）且颜色跟随 `colors.text`（default 灰回落/显式色 55% alpha）；colors-input |
+| `progress-bar` | value、text、custom-text、style、text-mode、alignment、animation-speed、background、progress、colors、font、font-size、border-visible、shadow | 14 项；text/custom-text 字符串；style（horizontal/vertical）/text-mode（none/percent/custom）枚举；alignment 9 宫格；background/progress 顶层颜色；应用顺序 text→custom-text→text-mode，显式 text-mode 最终生效且 custom-text 内容优先于 text；colors-3full |
+| `color-picker` | color、closed-font-size、closed-swatch-size、closed-text-color、popup-bg、allow-expression、color-expression、colors、border-visible、shadow、font、font-size | 12 项；color/color-expression 字符串；closed-font-size 整数；closed-swatch-size 数值；closed-text-color 通过 `closed-text` runtimeKey 写入；popup-bg 等顶层颜色；allow-expression 布尔；presets/presetLayout 暂缓；colors-full |
+| `button`（扩展项） | alignment（另含原 caption/colors/font/font-size/border-visible/shadow/box-shadow） | 8 项；alignment 9 宫格（$defs/align9，runtimeKey align），作用于内部 caption Label；普通 Button 顶层仍不开放 alignment |
+
+暂不支持（首版排除）：对象/数组结构字段 `items`（ComboBox）、`range`（Slider/NUD/ProgressBar）、`tick`/`track`/`thumb` 对象结构（Slider 顶层颜色扁平字段已支持）、`points`/`primitives`（Shape）、`presets`/`presetLayout`（ColorPicker）；模板根仍只支持 Panel。
+
+#### 27.10.3 设计器手工操作步骤（新叶 part）
+
+1. 新建工程，画布 `1280×800`。拖一个 Panel 作为组件模板根，再拖入至少一个待测新控件（可按需要拖入全部：CheckBox/EditBox/Image/Animation/Shape/Slider/NumericUpDown/ComboBox/TextArea/ProgressBar/ColorPicker；Button 用于 alignment）。
+2. 把各子控件 id 改为稳定单 token（如 `cb`、`eb`、`img`、`ani`、`shp`、`sld`、`nud`、`cmb`、`ta`、`pb`、`cp`、`btn`），示例模板可参考 §27.10.6 的 fixture。
+3. 选中 Panel → `编辑 → 由选中控件创建组件…` 输入组件名（如 `LeafCard`）。
+4. 进入组件编辑，点击 **组件部件…**：
+   - 目标子控件下拉应列出模板根 `$root` 及每个直接子控件（如 `sld [slider]`、`cb [check-box]`）；
+   - 选择 `sld` 时应显示 **25** 个允许字段，选择 `cb` 时显示 **17** 个，选择 `eb` 时显示 **10** 个，`panel` 只显示 3 个，组件目标只显示 id/schema；
+   - 勾选需要的 `include` 字段（测试时可全选）；部件名保持单 token；逐个 **保存部件** → **完成** → **返回画布**。
+5. 从工具箱拖一个组件实例到画布，选中实例，展开“组件部件 → <part 名> → 常规/颜色字段/背景色/边框色/字体及阴影/轮廓阴影”按需编辑：
+   - 输入/下拉/复选框/数字框/颜色槽应即时写回实例 `parts.<part>.<field>` 并刷新幽灵；
+   - Slider `interval`/`length`/`thickness`/`size` 行修改后，画布幽灵/预览读取 `tick-interval`/`tick-length`/`track-thickness`/`label-font-size`；
+   - EditBox `password-char` 输入 `1` 生效，清空为空串（运行期重置 `*`）；输入 `ab` 或非 ASCII 多字节不写入有效配置；
+   - ProgressBar 同时设 `text`、`custom-text`、`text-mode` 时，以 `text-mode` 最终状态为准、`custom-text` 内容优先；
+   - CheckBox 只设置 `check-state`（例如 `indeterminate`）合法；同时设置 `checked` 与 `check-state` 应在导出 strict 被 validator 拒绝（运行期 check-state 最终生效）；
+   - Image 只设置 `image` 或只设置 `image-resource`；两者同 part 应被 validator 拒绝且运行期整 part 跳过；
+   - Slider `label-gap` 可为负值（如 `-2.5`），部件与普通控件数字行均允许负值；
+   - Shape：若模板 Shape 为多图元（`primitives` 非空），部件面板隐藏被 `primitives` 替代的顶层 `shape/fill/stroke/line-width/radius/ring-width` 并显示多图元提示；需改图元请进入组件编辑，用普通 Shape 面板编辑/删除图元，或删除图元后改单图元。单图元 Shape 按图形类型隐藏不适用字段（如 circle 隐藏 radius）；
+   - EditBox：`colors.text` 同时控制正文与 placeholder——`text` 非空时 placeholder 隐藏；`text` 为空时 placeholder 默认灰 `#808080FF`，显式正文色例如 `#FFFF00FF` 显示为 `#FFFF008C`（RGB 保留、alpha 55%）；显式设为默认正文色 `#DBDBDBFF` 回落默认灰；TextArea 多行 placeholder 使用同一规则，ComboBox/NumericUpDown 同步生效（CR20261215003 closed）。
+6. 保存 `.csd` → 新建/重开 → 预览（F5）→ 导出 JSON：确认字段行值、幽灵、预览及导出布局一致；导出 JSON 运行 `validate_layout --strict` PASS。
+7. 负例：在部件面板/JSON 中逐项尝试 §27.10.5 的非法值，确认 validator 报错或运行期 warn+skip，不写了错目标或崩溃。
+
+#### 27.10.4 逐类验收清单
+
+- [ ] CheckBox：`caption`、`checked`/`tri-state`/`check-state` 行；`check-color`/`box-border-color`/`cross-color`/`indeterminate-color` 颜色字段行；`style`/`layout`/`vertical-align`/`size-ratio`；colors-full。
+- [ ] EditBox：`text`/`placeholder`/`read-only`/`password-mode`/`password-char`/`alignment`；colors-input（background/border 3 态、text 仅 normal）；alignment 9 宫格幽灵对齐生效。placeholder 颜色：空 `text` 默认灰 `#808080FF`；显式 `colors.text=#FFFF00FF` 时 placeholder 黄 `#FFFF008C`（alpha 55%）；输入文本后 placeholder 隐藏，清空后恢复；显式 `#DBDBDBFF` 回落默认灰（CR20261215003 closed）。
+- [ ] Image：`image`/`image-resource` 互斥；`alpha`/`scale-type`/`match-parent-rect`；colors-3state（background/border 3 态）。
+- [ ] Animation：`path`/`playing`；修改 path 幽灵可重载/失败不崩溃；colors-3state。
+- [ ] Shape：`shape` 枚举；`fill`/`stroke` 顶层颜色；`line-width`/`radius`/`ring-width`；`clip`；colors-3state。单图元按类型隐藏不适用字段；多图元模板隐藏顶层单图元字段并提示（仅 colors/clip/border-visible 有效）。
+- [ ] Slider：`value`/`step`/`interval`/`length`/`thickness`/`size`/`thumb-shape`/`reverse`/`style`/`show-value-label`/`label-format`/`label-gap`；扁平颜色 `border`/`track`/`track-fill`/`thumb`/`thumb-border`/`thumb-hover`/`tick`/`label`；运行时键映射正确；colors-full；`label-gap` 可输入负值（普通控件同验）。
+- [ ] NumericUpDown：`value`/`step`/`page-step`/`decimals`/`button-width`/`placeholder`/`read-only`；colors-input；range 对象不在首版；`setText("")` 时 placeholder 颜色跟随 `colors.text`。
+- [ ] ComboBox：`text`/`editable`/`placeholder`/`selected-index`/`arrow-width`/`item-height`/`max-visible-items`/`cycle-enabled`/`alignment`；colors-input；items 对象暂缓；placeholder 颜色跟随 `colors.text`。
+- [ ] TextArea：`text`/`placeholder`/`read-only`/`auto-scroll`/`word-wrap`/`line-height`/`scrollbar-thickness`/`alignment`；colors-input；多行 placeholder `\n`/`\r\n`/空行保留、首版不 word-wrap 超宽裁剪、颜色跟随 `colors.text`（default 灰回落/显式色 55% alpha）；placeholder 不显示滚动条/不改交互。
+- [ ] ProgressBar：`value`/`text`/`custom-text`/`style`/`text-mode`/`alignment`/`animation-speed`/`background`/`progress`；colors-3full；应用顺序与 `custom-text` 优先级正确。
+- [ ] ColorPicker：`color`/`closed-font-size`/`closed-swatch-size`/`closed-text-color`/`popup-bg`/`allow-expression`/`color-expression`；`closed-text-color` 运行期键 `closed-text`；colors-full；presets 暂缓。
+- [ ] Button 叶 part `alignment`：部件对话框字段列表出现 `alignment`；实例常规组出现对齐下拉；选 `mid-right` 时幽灵/预览/导出/保存重开保持；普通 Button 属性“内嵌文本”组不被替换、顶层 `alignment` 仍被 schema 拒绝。
+- [ ] 部件字段列表/行懒建、分组合并、滚动、切换选中后无旧行残留；字段行修改可撤销/重做。
+- [ ] 空分组不显示：部件字段组在展开后未生成任何字段行时（如 Shape 按图形类型/多图元过滤后无可用字段、类型不支持对应组等）该组自动移除/不渲染，不留下“展开为空”的分组节点。
+- [ ] 导出 fixture（含全部 11 类 + Button alignment）通过 `validate_layout --strict`；auto=3 预览断言 `preview new part types OK`。
+
+#### 27.10.5 负向 / 边界验收
+
+- [ ] `alignment: 123`、`alignment: null`、`alignment: "bad"` → validator Error（9 宫格必须是合法 string）；运行期非法值 warn+skip。普通 `button.alignment` 顶层字段 → schema 拒绝。
+- [ ] CheckBox `checked` + `check-state` 并存 → validator Error；加载绕过 validator 时运行期 `check-state` 最终生效（不依赖 JSON 键序）。
+- [ ] `password-char: "ab"` / 多字节字符（如 `"●"`）→ validator Error；运行期 warn+skip；`password-char: ""` → 运行期重置 `*`。
+- [ ] Image 同时 `image` + `image-resource` → validator Error；运行期整 part 预检 warn+skip（其他字段也不能部分写入）。
+- [ ] `colors-input` 的 text hover/pressed/disabled、`colors-3full` pressed → validator Error；运行期跳过不允许状态。
+- [ ] component part 值提供 `colors` 但 include/exclude 无任何允许叶子 → validator Error；至少有一个允许叶子时其余未允许叶子按逐字段语义跳过。
+- [ ] `include`/`exclude` 写未知字段名（不在该 schema 字段表）→ validator Error；`exclude:["rect"]` 兼容通过。
+- [ ] 11 类各自错误字段类型负例（如 slider interval 字符串、color-picker closed-font-size 小数、image alpha 字符串、shape line-width 布尔、check-box size-ratio 字符串等）→ validator Error。
+- [ ] 表外 schema/字段、非直接子目标、错误 schema/类型不匹配、根非 Panel、part 含 `{parts}`、模板根不是 Panel → 拒绝/诊断；对象/数组排除字段（items/range/points/primitives/presets/track 对象结构等）不应被误当成首版字段。
+- [ ] 主题晚应用后，新叶 part 的显式顶层颜色/枚举/数值/char、Button alignment 不被覆盖；root recreate 后仍生效。
+- [ ] 多图元模板 Shape 作为叶 part：顶层 shape/fill/stroke/line-width/radius/ring-width 行隐藏并显示提示，不再出现“改了不生效”；colors 背景/边框、border-visible、clip 仍可编辑并生效。
+- [ ] 未显式设置颜色的部件色槽以色槽回填不透明占位色并实际写回；不出现取色器从全透明起步导致滑杆取色无变化。
+
+#### 27.10.6 参考 fixture
+
+- 引擎回归布局：`layouts/cr_part_type_expansion.json`（11 类叶 part + Button alignment + 颜色组态/runtimeKey/顺序/负例路径）；
+- 引擎 validator 负例：`tools/tests/bad_part_*.json`（alignment 数值/null、checked+check-state、password-char、image 双字段、colors include、colors-input/3full 状态、11 类逐类错误类型等）；
+- 设计器自测 fixture：`auto=2` 中 `LeafCard`（11 类 + Button 实例、字段行/幽灵/导出/重开）与 `auto=3` 中 `NewPartCard`（预览 `preview new part types OK`）；导出布局参考 `build/<config>/Temp/selftest_cr15001_parts_export.json`（本地验证产物，未入库）。
+
+### 27.11 根/Panel part、box-shadow 与文本阴影/对齐补充（CR20261214001~14004）
+
+> 状态：**已交付并闭环**（DLL `02bbae36…` 起；CR14001 C19 114/114、CR14002 box-shadow 14/14、CR14003/14004 根/Panel part + 注册表；CR15001/15002 叶 part 扩展见 §27.10）。以下项目与 27.3~27.7 的通用清单配合验收，不替代 §27.10。
+
+- [ ] 根/Panel part：组件模板根 Panel 在部件对话框显示为“模板根（`$root`）”，直接子 Panel 也作为叶 part 目标；仅允许 `colors` / `border-visible` / `box-shadow` 三项，未选目标时字段区禁用；Dialog/Popup/WinFrame 根不出现/不支持；非容器根创建组件时自动包一层透明 Panel，根 part 指向包装 Panel。
+- [ ] `$root` 仅在 parts 描述符 id 中特殊：部件名与模板直接子控件 id 不得使用 `$root`；普通画布控件/实例 id 仍可兼容旧工程。
+- [ ] 实例覆盖 `$root` 或 Panel part 的 `colors.background/border/text/text-shadow` 四态、`border-visible`、`box-shadow` 后，幽灵/预览/保存重开/导出与运行期一致；不出现“只改面板、内部控件无变化”或写错宿主。
+- [ ] box-shadow：部件勾选 `box-shadow` 后，`轮廓阴影` 分组显示 normal/hover/pressed/disabled 四态及 offset-x/offset-y/blur/spread/color；逐态修改后幽灵、预览与运行期一致；`blur` 映射运行期 `box-shadow-radius`；normal 作为未设置态回退；旧工程 include/propertyMap 补齐不丢用户值。
+- [ ] Label `text-shadow-blur`：勾选后 `字体及阴影` 出现模糊半径行，修改后幽灵/预览生效；旧工程首次打开自动补齐 include 及默认 propertyMap（`alignment→align`、`shadow.blur→text-shadow-blur`）。
+- [ ] 对齐补充：Label/Button 的 caption 对齐经 `alignment→align` 生效；Button 叶 part `alignment` 按 §27.10 验证；普通 Button 顶层仍不接受 `alignment`。
+- [ ] 运行期重放：外层/内层根 recreate、父容器或 target detach→reattach、同 id replacement Button（N8c）后，嵌套 part 覆盖值与 box-shadow 保持；具体断言由引擎 `test_cr_nested_component_parts`（C17~C28）与 `CR20261214001` C19 覆盖，手工验收按 §27.2.5 说明不重复要求 UI 操作。
+
+### 27.12 组件实例整体缩放（CR20261216001，已交付并闭环）
+
+> 状态：引擎 CR20261216001 已交付并复验（含 CR16001-CR1 修复：DLL `8ce5fb54…`、validator `d149b217…`；schema/part-types/part-types schema/PropertyNames 与基线一致），设计器项 **closed**（2026-12-20 用户视觉验证通过）。设计器 Debug/Release 零警告；auto=2 **885/0**、auto=3 `preview component scale 2x OK` / `preview component template t=2 OK` / `preview nested component scale OK` + REPORT-OK；导出 fixture `selftest_cr16001_scale_export.json` 与 `layouts/main_layout.json` 经 validator `--strict` PASS。
+
+#### 27.12.1 契约速览
+
+- 组件实例模板根 `rect.w/h` 是设计尺寸 **D**（必须有限正数），实例 `rect` 是外部外框 **R**；推导缩放 `s_d = R/D`，模板内部布局/百分比始终按 D，外部父容器占位/命中按 R。
+- 模板根自有 `scale = t`（缺省 1）与派生相乘：`S = parentScale × t × s_d`；根视觉/命中为 `R × t`（t=1 即 R），外部 `GetRect()` 恒为 R。首版方案 A 仅 `type:"panel"` 模板根启用整体缩放；非 panel 根引擎回退旧行为并 validator ERROR，设计器创建组件时对非 panel 根（含 TabControl/WinFrame 等容器根）自动包透明 `panel`。
+- 设计器幽灵根逻辑 rect 用模板 D，`Control::SetScale(t×s_d)`；实例拖动手柄修改 R 时幽灵根原地更新 scale（不整树重建）；模板/props/parts 变化才重建；嵌套组件按同一规则递归（外层 S 自动乘入内层）。模板根 D 变化时已有实例保持 R 并重算 s_d；新放置实例默认 R=D。
+- 手柄交互（设计器层）：组件实例角手柄默认锁定当前宽高比（初始 R=D 即设计宽高比），按住 **Shift** 自由 X/Y 非等比；边手柄仅单轴；网格吸附保持比例与锚定对缘；普通容器拖动只改自身外框，不缩放子控件（percentage/flow/grid/anchor 按既有布局语义响应；普通容器内子组件 R_child 变化时由子组件自身按 R_child/D_child 缩放）。
+- 导出不新增字段：实例 `rect` 仍为 R（唯一数据源），模板根 `rect` 为 D；`_compGhost` 不入导出。
+
+#### 27.12.2 设计器手工验收步骤
+
+1. 新建工程，在画布放一个 Button（或 TabControl），选中后通过“创建组件…”创建组件（如 `WrapBtn`/`WrapTabs`），确认组件定义模板根为 `type:"panel"` 且原控件作为其直接子控件（容器非 panel 根同样被透明 Panel 包装）。
+2. 从工具箱放置该组件实例或已有工程 `Temp/Comp_Part testing.csd` 中的组件实例；选中实例拖拽右下/右上角手柄：默认宽高比保持（内容随 R/D 整体缩放，字体/线宽/圆角/阴影同步），按住 Shift 拖拽变为自由 X/Y 非等比；拖拽左右/上下边手柄仅改对应单轴。
+3. 选中组件实例修改模板根尺寸（进入组件编辑拖动模板根手柄后“返回画布”）：已有实例外框 R 保持不变，幽灵/预览内容按新 D 重新缩放；再从工具箱新放一个实例，确认默认外框 R=D（100%）。
+4. 含嵌套组件的模板（外层实例放大 2×、内层实例在模板内 R_inner/D_inner=1.5× 等）在画布幽灵与 F5 预览中内层内容视觉为外层×内层乘积；模板根带 `scale:{x:2,y:2}` 的组件在 R=D 时预览/幽灵视觉放大 2×、外部 GetRect/占位仍按 R。
+5. 对比普通 Panel 拖动：仅外框变化，absolute 子控件 rect/字号/线宽不变（百分比子项按新尺寸重算，flow/grid/anchor 按既有布局重排）。
+6. 保存/重新打开/导出布局 JSON：实例节点 `rect` 为 R、模板定义根 `rect` 为 D、不出现派生缩放/幽灵字段；`validate_layout --strict` 通过。
+
+#### 27.12.3 验收清单
+
+- [ ] 模板根 `R==D` 1:1；等比 2×/非等比（Shift）实例幽灵与预览内容、字体、描边/圆角/阴影一致缩放；根 `GetRect()` 为外部 R；普通后代 `GetRect()` 保持设计坐标、视觉按复合缩放。
+- [ ] 角手柄默认锁当前宽高比（初始 R=D 即设计比）；Shift 解除锁；边手柄单轴；网格吸附后比例保持且对缘不漂移；探针缺失/直接注入事件时按相对变化兜底锁定。
+- [ ] 嵌套组件缩放相乘、模板根自有 `scale=t` 与 s_d 相乘（幽灵/预览一致）；模板根 D 修改后已有实例保持 R 重算 s_d、新实例默认 R=D。
+- [ ] 非 panel 模板根创建组件自动包透明 Panel；旧手写非 panel/无根 rect 模板运行期回退不缩放不崩溃（validator 非 panel 模板根 ERROR）。
+- [ ] 普通容器 resize 不缩放子控件（absolute/百分比/flow/grid/anchor 语义保持）；容器内子组件因 R_child 变化时自行重算。
+- [ ] 导出无新增字段、无 `_compGhost`；保存重开/撤销/预览保持；strict 校验通过；auto=2/auto=3 断言全部 OK。
+
+#### 27.12.4 参考 fixture 与自动断言
+
+- 引擎回归：`test_cr_component_instance_scale`（T1~T12；CR16001-CR1 后 Debug/Release **154/154**）、全量回归 111 OK、validator ctest 66/66、`layouts/components-instance-scale.json` strict PASS。
+- 设计器 auto=2：`ScaleCard`/`TplScaleCard`/`InnerCard`/`OuterCard`、非 panel 包装 `WrapBtn`/`WrapTabs`、导出 fixture `build/<config>/Temp/selftest_cr16001_scale_export.json`；新增 28 项 `cr16001:` 断言。
+- 设计器 auto=3：`ScaleCard`（2×，红 body 捕获 200×100）、`TplScaleCard`（t=2，绿 body 200×100）、`ScaleOuter/ScaleInner`（嵌套蓝 body 240×120）；输出 `preview component scale 2x OK`、`preview component template t=2 OK`、`preview nested component scale OK`；`Temp/preview_scale_card.bmp` 可作像素取证。
+- 视觉验收建议工程：`Temp/Comp_Part testing.csd`（组件实例缩放/嵌套/子树控件与普通容器对照）。
+
 ## 28. 通用回归清单
 
 > 原 27.1/27.2 顺延为 28.1/28.2；历史文档中的“27.1/27.2”指旧版本编号。
 
 - [ ] 按第 1~26 节抽测：ContextMenu 目标右键/菜单项事件、WinFrame 内部控件、Dialog/Popup/ConfirmPopup 打开/关闭、ScrollBar 位置事件均正常。
-- [ ] 组件实例与嵌套组件部件按第 27 节抽测：同一 B 实例四颗按钮独立覆盖、两个 B 实例互不影响、保存重开/预览/导出保持。
+- [ ] 组件实例与嵌套组件部件按第 27 节抽测：同一 B 实例四颗按钮独立覆盖、两个 B 实例互不影响、保存重开/预览/导出保持；新增 11 类叶 part 与 Button alignment 按 §27.10 抽测，导出 JSON 通过 `validate_layout --strict`。
 - [ ] 保存 `.csd` → 关闭 → 重新打开 → 预览，控件、属性、链接、事件均保留。
 - [ ] 设计画布选中、拖动、缩放、层级调整正常；弹层/WinFrame 可点选。
 - [ ] 隐藏/禁用状态下不响应交互；恢复后正常。
@@ -3151,3 +3356,74 @@ N8 运行期重放细分（CR20261213002 / design/18）：
 - 引擎 **CR20261209002** 已交付：`thumb-shape=square|circle`（默认 `square`），JSON 支持 `thumb.shape` 与扁平 `thumb-shape`，嵌套优先。
 - `circle` 取 thumb 短边保持正圆，非等比缩放不变椭圆；命中仍用 `thumbR` 包围盒；缓存三角网格，拖拽不重建。
 - 当前引擎仍无独立 `thumb-pressed`，按压沿用 hover（按评审确认）；测试按交付 DLL 验收。
+
+
+## 29. 设计 21 工程模式 / 外部监控 / 代码编辑器 / 退出确认（阶段 2）
+
+> 适用：C/C++ 工程模式（`.cdproj`）与旧 `.csd` 兼容模式；详细设计见 `design/21_工程概念与事件回调源码分离及代码编辑器设计.md`，阶段 2 集成证据见 `Temp/design21_stage2_integration_report.md`。
+
+### 29.1 工程新建与起始控件
+
+- [ ] 文件 → 新建工程选择题型（C / C++，创建后固定）、工程名与父目录；目标目录非空拒绝，取消/失败不破坏当前工程。
+- [ ] 新工程初始 `ui/main.csd` 含最小起始 `label_1`（无事件绑定/回调入口/action）；viewport 背景默认白 `#FFFFFFFF`（加载后画布与创建前白底一致）；骨架含 `build_debug.bat`/`build_release.bat`（CRLF 纯 ASCII，`--config Debug/Release`，含空格/中文工程名可实际 configure/build/run，另存为保留）；派生 `layout.json` 通过 `validate_layout --strict`；仅用工程目录 + `sdk/` + `assets/` clean CMake configure/build/run 可启动（`--frames 30` exit 0），不再因空 `controls` 退出 1。
+- [ ] 工程名允许内部 ASCII 空格（如 `My Project`/`中文 工程`），拒绝首尾空白、控制字符、路径非法字符与 Windows 保留设备名（含 `CON .txt`）；CMake `project()`/`OUTPUT_NAME` 与 SaveAs 重写支持含空格工程名。
+- [ ] 旧 `.csd` 打开保留兼容模式；显式“转换为 C/C++ 工程”保留旧函数体/include、旧文件字节不变；转换对话框默认工程名取旧文件名 stem（空则画布标题/`MyProject`），用户可修改；工程模式菜单旧单文件导出被拦截并提示（阶段 4 按清单语言正式导出/构建）。
+
+### 29.2 源码分离、回调入口与生成胶水
+
+- [ ] 新增事件/Tooltip 绑定按 `metadata.callbackEntries` 定位，默认只在 `src/events.c(pp)` 末尾追加缺失函数桩；保留用户既有字节/BOM/换行；删除最后绑定空桩精确清理，被其他源码引用/非空/用户注释时保留。
+- [ ] 删除默认桩撤销/重做按文件分组基线恢复/再删除，外部修改时只恢复 `.csd` 并提示 broken；工程切换/新建/转换/另存后置失败完整回滚。
+- [ ] 生成胶水/派生布局受 `GeneratedFileGuard` 保护：用户修改生成物不静默覆盖；派生 `layout.json` 纯标准布局（无 metadata 等设计器字段）、重复控件 id 阻断、strict PASS。
+- [ ] 删除 ContextMenu/StatusBar item 或菜单项绑定后，handler 输入框自动回填可用建议名（可直接再次绑定同 handler）；空名/非法标识符/重名/工程回调准备失败分别给出明确提示，不将空名误报为“已存在”。
+- [ ] `SaveProjectAsDocument` 复制工程后副本 `CMakeLists.txt` 的 `project()`/`OUTPUT_NAME` 更新为新工程名；源工程不变；自定义 CMake 无匹配不阻断；旧工程仍可构建。
+
+### 29.3 外部修改监控与冲突
+
+- [ ] 第三方编辑器保存已打开且无本地修改文件：约 500ms 轮询/250ms 去抖后弹合并提示；选择“全部重新加载”更新缓冲/基线/清脏；选择“保留本地”保持旧缓冲并标记外部已变更，后续保存弹出覆盖/重新加载/取消确认。
+- [ ] 已打开且有本地未保存修改时外部保存：提示明确重载会放弃本地修改；保留本地后保存前磁盘 hash 冲突校验阻止覆盖；覆盖保存/重新加载/取消三分支正确。
+- [ ] 隐藏代码编辑器期间第三方外部修改：隐藏时不弹模态；重新显示后提示重载/保留，不得用旧缓冲静默覆盖新内容；保存前 hash 校验兜底。
+- [ ] 设计器自身写源码（新增绑定追加默认桩、删除绑定删除默认桩、撤销/重做恢复或删除桩）：干净代码编辑器缓冲（可见或隐藏）静默自动同步磁盘内容，不弹“外部变更”提示、不置 pending/externalChanged；watcher 基线同步无自触发；有未保存本地修改时不覆盖本地缓冲，走外部变更/保存冲突保护。
+- [ ] 未打开文件外部删除函数/改签名：状态栏/日志提示回调入口 broken（不自动迁移、不强制模态），保存/重建被阻断；恢复后 broken 清除。
+- [ ] 文件外部删除/新建/中文路径/多文件同时变化：缺失文件保守保留标签/缓冲并标记，新建后文件树刷新；多文件合并为一个提示。
+- [ ] 受管生成文件（非 `build/generated` 默认输出）被外部修改：立即标记 `ownership=user`、解除只读、停止自动覆盖；`build/generated` 仍由生成/保存时 guard 冲突检测保护。
+
+### 29.4 多文件代码编辑器（纯文本阶段 2）
+
+- [ ] 同时打开/切换/编辑/保存工程内多个 `.c/.cpp/.h/.hpp`：独立缓冲、脏状态、BOM/CRLF/CR 规范化与保存还原、只读/受管保护（含 Del 缺口应用层拦截）、大文件 >2MB 拒绝。
+- [ ] 文件树/多标签/“打开文件…”/事件面板“代码”跳转定位回调/外部编辑器打开；关闭标签/返回画布 dirty 确认（保存/放弃/取消）。
+- [ ] 主界面集成工作区：左侧边栏“工程/工具/控件/资源”页签含工程树（打开工程自动刷新节点）；中央使用引擎 `TabControl`（`workspaceTabs`，高 40px），“画布”为索引 0，源码文件为独立页签（dirty `*`），每个文件页签通过引擎原生 `trailingControl`（`TabSetTabTrailingControl` + `TabSetTabTrailingInteractive=true`）在尾部放置关闭按钮（不再使用宿主覆盖层/标题全角空格预留；按钮从 bench 摘除后挂槽，关闭/重排/重开时按索引重挂；点击关闭按钮不误切页签；按钮无边框、normal 背景与所在页签一致、hover/pressed 可见、`×` 为 caption 字形 14 号）；多文件页签总宽超出工作区时引擎显示 5px 内缘悬浮滚动条（CR20261223003：Top 下缘/Bottom 上缘/Left 右缘/Right 左缘直角矩形，默认隐藏，悬停整个页签条/滚轮/拖动显示、拖动移出保持、离开/取消隐藏；隐藏不改 5px 命中带/优先级），点页签/键盘/程序化/增删/关闭/重排/resize 自动 ensure-visible 当前页签，手动滚动可暂时滚出当前页，关闭末页后尾槽重挂且当前页完整可见；`.csd`/导出导入递归保留 `tabs[].trailingControl`，派生布局重复 id 校验覆盖该槽；脏文件关闭弹“保存并关闭 / 放弃修改 / 取消”确认；关闭当前页签自动切相邻页/画布；中央不放置保存/全部保存/关闭标签/外部打开/刷新文件树/返回画布等源文件按钮；真实点击页签切换画布/编辑页、编辑区文本输入通过主界面事件路由；编辑页激活时画布工具栏/组件条/滚动条隐藏且画布子视口不渲染；owner 弹窗（退出确认等）ESC/键盘仍可用。
+- [ ] 页签视觉/颜色键（CR20261223003）：选中页签不再绘制 3px 指示条，由 `tab-selected-background` + `selected-text` 区分，选中同时 hover 仍保持选中态；设计器暗色主题拆分为 `--ds-tab-hover:#2F3644` / `--ds-tab-selected:#3D4C63`（常态 `#252B35` < 悬停 < 选中，三者像素明确不同；`tab-control:hover` 不覆盖回旧同色），主界面文件页签关闭按钮 normal 背景随激活/常态页签同步；属性面板行使用 `tab-scrollbar-thumb-color`/“滚动条滑块色”（`kTabScrollbarThumbColor`），旧 `tab-indicator-color` 不存在于活跃设计器/引擎交付面（历史记录/迁移脚本仅保留追溯），旧 `.csd` 一次性脚本清理且设计器运行时不兼容/不迁移旧色。
+- [ ] 焦点环输入来源（CR20261223002 默认口径）：`show-focus-ring=true` 且 `focus-ring-always-visible=false`（默认）时鼠标/指针点击聚焦不显示焦点环，键盘 Tab/Shift+Tab/方向键等导航显示，键盘聚焦后再鼠标点击隐藏；`show-focus-ring=false` 永不显示；显式 `focus-ring-always-visible=true` 恢复鼠标/键盘均常显（运行期属性切换即时生效；旧布局依赖旧常显需显式设置 true）。
+- [ ] 无语法高亮/行号/查找替换/撤销重做/Tab 缩进（阶段 3 引擎 `code-editor` CR 范围）；Ctrl+S / Ctrl+Shift+S 保存；编辑器可见时主窗口 F5/Ctrl+Z/Y/J 不穿透画布。
+- [ ] 代码编辑器打开时窗口标题未保存 `*` 正确；工程切换/打开/新建/转换/另存/拖入前未保存源码确认；退出时未保存源码确认。
+
+### 29.5 主窗口/OS 退出确认
+
+- [ ] 主窗口 X（WM_CLOSE）/菜单退出：无未保存源码直接退出；有未保存源码弹应用内确认，列出 dirty 文件，支持“保存全部并退出 / 放弃修改并退出 / 取消”；ESC 等同取消；点击外部不关闭。
+- [ ] 保存全部并退出遇外部修改保存冲突：退出确认先隐藏/挂起，仅显示 CodeEditor 保存冲突/外部提示（单模态不叠加）；ESC 不误关下层；解决后无脏自动退出，有脏恢复退出确认并刷新错误/列表；取消保持缓冲/脏状态与主循环。
+- [ ] 放弃并退出不写盘；正常退出析构顺序先释放 CanvasPane/CodeEditor/Preview 再 `m_ui->Shutdown()`；`auto=4/5/6` Debug/Release 真实主循环探针通过。
+
+### 29.6 视觉验收修复（2026-12-21）
+
+- [ ] 新建 C/C++ 工程后画布背景为白（初始 `.csd` `viewport.background=#FFFFFFFF`），与创建前设计器画布一致。
+- [ ] 设计器所有程序化对话框/弹窗（工程/画布尺寸/资源/退出确认/删除确认/消息/表达式/组件部件/组件创建/画布设置/槽管理/主题变量/主题管理/文本编辑器/代码编辑器及确认/外部变更/保存冲突）字体统一为 `harmonyos-sans-sc-regular`，基础字号 16（槽/主题/变量等大型对话框 18）；对话框面板底色 `#252B35`。
+- [ ] 上述对话框/弹窗按钮（引擎内建 confirm/cancel 与自建按钮）显式设置四态：背景 normal `#2D3440` / hover `#4C8DFF` / pressed `#3B73D1` / disabled `#2B3038`，边框与文字同步三态可见；不依赖主题文件热加载。
+- [ ] 新建工程目录包含可双击运行的 `build_debug.bat`/`build_release.bat`（`--config Debug/Release`，通配打印实际 exe 路径；Debug 有控制台、Release GUI）；工程另存为保留脚本。
+- [ ] 转换旧 `.csd` 时工程名默认取旧 `.csd` 文件名去扩展名（如 `old.csd` → `old`），用户可在对话框修改；不再默认 `ConvertedProject`。
+- [ ] 工程名允许内部空格（`My Project`、`中文 工程`），非法输入给出明确原因；中文/空格工程名可完成新建、SaveAs、CMake configure/build/run。
+- [ ] 左侧边栏 `toolboxTabs` 四页签内容区统一 `content-padding.top=6`（页签条高 44，下方留 6px，页面内容从 y=50 开始）；`edToolSearch` 页内 `top=0`、`tvToolbox` `top=50`（搜索框与工具树间隔 6px）；工程/控件/资源 TreeView/ListView 同起点，后续如需逐个调整 TreeView 留白再按页处理。
+- [ ] 属性面板普通控件“控件 id（代码引用）”固定在类型标识下方置顶常显，不随“常规”组折叠隐藏；多选或槽位属性编辑时仍不显示 id 重命名行；组件实例原有置顶 id 行不变。
+
+### 29.7 阶段 2 自动命令（供回归）
+
+```bat
+cmake --build build\sdl3 --config Debug
+cmake --build build\sdl3 --config Release
+build\sdl3\Debug\CornerstoneDesigner.exe auto=2
+build\sdl3\Debug\CornerstoneDesigner.exe --startup-hidden auto=4
+build\sdl3\Debug\CornerstoneDesigner.exe --startup-hidden auto=5
+build\sdl3\Debug\CornerstoneDesigner.exe --startup-hidden auto=6
+```
+
+- 预期：`auto=2` `[SELFTEST-IO] pass=1279 fail=0`（阶段 2 基线 1220 + CR20261220001 新增 3 项 + 视觉验收修复新增 21 项 + 事件面板删除重绑修复新增 3 项 + 主界面工作区集成与 TabControl 页签化新增 21 项 + CR20261223001/CR20261223002 原生 trailingControl/多文件溢出与重复 id 校验新增 6 项 + CR20261223003 颜色键/主题三态新增 3 项 + 属性面板置顶 id 行新增 2 项；保留 B2 退出夹具）；`auto=4` 66/0、`auto=5` 19/0、`auto=6` 47/0；Project 探针 `pass=129 fail=0`；Debug/Release 均零警告构建、auto=1/3 回归通过、clean smoke/strict 通过。
+- 发布打包：`build_scripts\make_release.bat` 产物 `release/` 须包含 `tools/validate_layout.exe`、`tools/PropertyNames.h`、`tools/schema/*` 与 `schema/part-types.schema.json`；脱离源码树运行 `CornerstoneDesigner.exe auto=2` 与 `tools/validate_layout.exe --strict main_layout.json` 通过。

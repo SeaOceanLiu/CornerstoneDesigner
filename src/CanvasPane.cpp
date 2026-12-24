@@ -12,7 +12,10 @@
 #include "Designer/ConstDef.h"
 
 #include "Designer/ControlModel.h"
+#include "Designer/DialogStyle.h"
 #include "Designer/SlotModel.h"
+#include "Designer/SourceTools.h"
+#include "Designer/EventGlue.h"
 
 #include "UICornerstone.h"
 #include "Control.h"
@@ -362,6 +365,16 @@ bool CanvasPane::Create(UICornerstone::UICornerstone& ui, Control canvasArea, fl
     m_toolbarH = toolbarH;
     m_resourceRoot = resourceRoot;
     if (!m_canvasArea.IsValid() || !m_ui) return false;
+    m_canvasToolbar = m_ui->FindControl("canvasToolbar");
+    m_codeEditor.SetPageChangedNotify([this](bool editorActive) {
+        SetWorkspaceCanvasActive(!editorActive);
+    });
+    {
+        std::string ceErr;
+        if (!m_codeEditor.AttachMainUi(m_ui, ceErr))
+            std::printf("[CanvasPane] workspace code editor attach failed: %s\n", ceErr.c_str());
+    }
+    m_workspaceCanvasActive = true;
 
     // 画布滚动条（canvasArea 子级；纸面超出视口时显示——视口右缘/下缘让条，非覆盖）
     m_vScroll = m_ui->CreateScrollBar(0, 0, kCanvasBarW, 100, 0);
@@ -415,9 +428,67 @@ void CanvasPane::Destroy() {
     m_root = nullptr;
 }
 
+void CanvasPane::SetWorkspaceCanvasActive(bool active) {
+    if (m_workspaceCanvasActive == active) return;
+    m_workspaceCanvasActive = active;
+    if (!active) {
+        m_panning = false;
+        m_mouseWasDown = false;
+        m_suppressCanvasClick = false;
+        m_rectDragActive = false;
+        m_handleProbeDown = false;
+        m_tabDragActive = false;
+        m_tabDragId.clear();
+        m_tabDragFrom = m_tabDragTo = -1;
+    }
+    syncWorkspaceCanvasVisibility();
+}
+
+void CanvasPane::syncWorkspaceCanvasVisibility() {
+    if (!m_ui || !m_canvasArea.IsValid()) return;
+    const bool on = m_workspaceCanvasActive;
+    if (m_canvasToolbar.IsValid()) m_canvasToolbar.SetBool(PropertyNames::kVisible, on);
+    if (m_compBar.IsValid())
+        m_compBar.SetBool(PropertyNames::kVisible, on && m_compBarOn);
+    refreshLayout();
+}
+
 // 子视口驱动（App 主循环显式调用；事件回退经其事件循环生效）：
 void CanvasPane::ProcessViewportEvents() {
-    if (m_viewport) m_viewport->ProcessEvents();
+    if (m_viewport) {
+        // CR20261216001：引擎事件泵内手柄按下即开始 resize（可能同帧到达 MouseDown+MouseMove），
+        // 在 ProcessEvents 之前用 SDL 鼠标状态探测命中的手柄类型与起始外框 R，供 filterRect 判定
+        // 角/边手柄、等比锁/Shift/单轴。松开清状态。
+        if (!m_previewMode && m_mouseSource) {
+            float wx = 0.0f, wy = 0.0f;
+            const bool down = m_mouseSource(wx, wy);
+            if (down && !m_handleProbeDown) {
+                if (!m_selectedId.empty() && m_selHandleBound) {
+                    int ht = 0;
+                    if (m_viewport->HandleHitTest(m_selHandle, wx, wy, ht) && ht >= 2) {
+                        if (const ControlModel* m = findModel(m_selectedId)) {
+                            m_rectDragActive = true;
+                            m_rectDragId = m_selectedId;
+                            m_rectDragType = ht;
+                            m_rectDragStart = m->props.rect;
+                            if (const PlacedControl* pc = placedById(m_rectDragId);
+                                pc && pc->ctl.IsValid()) {
+                                const UIRect vr = pc->ctl.GetRect();
+                                if (vr.w > 0.0f && vr.h > 0.0f)
+                                    m_rectDragStart = SRect{ vr.x, vr.y, vr.w, vr.h };
+                            }
+                        }
+                    }
+                }
+            } else if (!down) {
+                m_rectDragActive = false;
+                m_rectDragType = 0;
+                m_rectDragId.clear();
+            }
+            m_handleProbeDown = down;
+        }
+        m_viewport->ProcessEvents();
+    }
 }
 void CanvasPane::UpdateViewport(float deltaSeconds) {
     if (m_viewport) m_viewport->Update((double)deltaSeconds);
@@ -448,6 +519,7 @@ void CanvasPane::UpdateViewport(float deltaSeconds) {
     syncPropSplitter();
 }
 void CanvasPane::RenderViewport() {
+    if (!m_workspaceCanvasActive) return;
     if (m_viewport) m_viewport->Render();
 }
 
@@ -460,10 +532,15 @@ void CanvasPane::updateViewportRect() {
     const bool overW = (m_designW * m_zoom) > m_contentW + 0.5f;
     m_vpW = m_contentW - (overH ? kCanvasBarW : 0.0f);
     m_vpH = m_contentH - (overW ? kCanvasBarW : 0.0f);
+    // 编辑页激活时把子视口移出窗口：主界面代码编辑区接收鼠标输入/显示，画布页恢复原位。
+    // 注意 ProcessViewportEvents/Update 仍每帧调用，保证键盘事件经未消费回退到 owner 弹窗。
+    const float vx = m_workspaceCanvasActive ? m_areaX : -10000.0f;
+    const float vy = m_workspaceCanvasActive
+        ? (m_areaY + m_toolbarH + m_compBarH) : -10000.0f;
     if (!m_viewport) {
-        m_viewport = m_ui->CreateViewport(m_areaX, m_areaY + m_toolbarH + m_compBarH, m_vpW, m_vpH);
+        m_viewport = m_ui->CreateViewport(vx, vy, m_vpW, m_vpH);
     } else {
-        m_viewport->SetViewport(m_areaX, m_areaY + m_toolbarH + m_compBarH, m_vpW, m_vpH);
+        m_viewport->SetViewport(vx, vy, m_vpW, m_vpH);
     }
 }
 
@@ -584,7 +661,7 @@ void CanvasPane::syncScrollBars() {
     m_vScroll.SetFloat(PropertyNames::kPageSize, vh);
     m_vScroll.SetFloat(PropertyNames::kStepSize, 40.0f);
     m_vScroll.SetFloat(PropertyNames::kValue, overH ? -m_panY : 0.0f);
-    m_vScroll.SetBool(PropertyNames::kVisible, overH);
+    m_vScroll.SetBool(PropertyNames::kVisible, m_workspaceCanvasActive && overH);
     // 下缘横条：滚 X
     m_hScroll.SetRect(0, m_toolbarH + m_vpH, m_vpW, kCanvasBarW);
     m_hScroll.SetFloat(PropertyNames::kRangeMin, 0.0f);
@@ -592,7 +669,7 @@ void CanvasPane::syncScrollBars() {
     m_hScroll.SetFloat(PropertyNames::kPageSize, vw);
     m_hScroll.SetFloat(PropertyNames::kStepSize, 40.0f);
     m_hScroll.SetFloat(PropertyNames::kValue, overW ? -m_panX : 0.0f);
-    m_hScroll.SetBool(PropertyNames::kVisible, overW);
+    m_hScroll.SetBool(PropertyNames::kVisible, m_workspaceCanvasActive && overW);
     m_scrollSync = false;
 }
 
@@ -685,6 +762,20 @@ static UIStateColor designerTabTextColors() {
 static UIStateColor designerShadowColors() {
     return UIStateColor{ UIColor{0, 0, 0, 90}, UIColor{0, 0, 0, 90},
                          UIColor{0, 0, 0, 110}, UIColor{0, 0, 0, 40} };
+}
+
+static bool dialogButtonHasThemeStates(const Control& b) {
+    if (!b.IsValid()) return false;
+    const UIStateColor bg = b.GetStateColor(PropertyNames::kBackground);
+    const UIStateColor bd = b.GetStateColor(PropertyNames::kBorder);
+    const UIStateColor tx = b.GetStateColor(PropertyNames::kText);
+    return bg.normal.r == 0x2D && bg.normal.g == 0x34 && bg.normal.b == 0x40 &&
+           bg.hover.r == 0x4C && bg.hover.g == 0x8D && bg.hover.b == 0xFF &&
+           bg.pressed.r == 0x3B && bg.pressed.g == 0x73 && bg.pressed.b == 0xD1 &&
+           bg.disabled.r == 0x2B && bg.disabled.g == 0x30 && bg.disabled.b == 0x38 &&
+           bd.normal.r == 0x3C && bd.hover.r == 0x6A && bd.pressed.r == 0x3B &&
+           tx.normal.r == 0xDC && tx.hover.r == 0xFF && tx.pressed.r == 0xFF &&
+           b.GetBool(PropertyNames::kBorderVisible);
 }
 
 static bool colorGroupEquals(const nlohmann::json& group, const UIStateColor& sc) {
@@ -1537,6 +1628,9 @@ void CanvasPane::setSelection(std::vector<std::string> ids) {
         return;
     }
     m_selIds = std::move(norm);
+    m_rectDragActive = false;
+    m_rectDragType = 0;
+    m_rectDragId.clear();
     m_selectedId = m_selIds.empty() ? std::string() : m_selIds.back();
     // 选中变化后旧放置目标不再可信（尤其画布空白取消选中）：清空，避免
     // 空白落点回退到上一次容器（WinFrame 置顶时曾把所有新控件吞进窗口）。
@@ -2642,8 +2736,7 @@ void CanvasPane::bindContextMenuTarget(const std::string& menuId) {
     auto it = m_contextMenuTargets.find(menuId);
     if (it == m_contextMenuTargets.end() || it->second.empty()) return;
     if (it->second == m_benchId) {
-        Control root = m_viewport ? m_viewport->Root() : Control();
-        if (root.IsValid()) root.SetPtr(PropertyNames::kPropContextMenu, menu->ctl.Handle());
+        syncBenchContextMenuBinding();
         return;
     }
     PlacedControl* target = placedById(it->second);
@@ -2651,19 +2744,178 @@ void CanvasPane::bindContextMenuTarget(const std::string& menuId) {
     target->ctl.SetPtr(PropertyNames::kPropContextMenu, menu->ctl.Handle());
 }
 
-// 预览实例：contextMenuTargets 存于 .csd metadata，不在 serializeLayoutJson 的
-// controls 内。LoadLayout 后按 id 重新绑定到预览实例，右键菜单预览才可用。
+// CR20261211005：context-menu-id JSON 字段写入目标模型（仅普通控件节点；bench 根无控件 JSON，
+// 继续走 metadata.contextMenuTargets + SetPtr 兼容路径）。
+void CanvasPane::setTargetContextMenuField(const std::string& targetId, const std::string& menuId) {
+    if (targetId.empty() || targetId == m_benchId) return;
+    PlacedControl* pc = placedById(targetId);
+    if (!pc || !pc->model) return;
+    auto& ex = pc->model->props.extended;
+    if (menuId.empty()) ex.erase(PropertyNames::kJsonContextMenuId);
+    else ex[PropertyNames::kJsonContextMenuId] = menuId;
+}
+
+// 清除所有目标模型上指向 menuId 的 context-menu-id 字段（与可选设计画布 SetPtr 解绑）。
+void CanvasPane::clearContextMenuFieldForMenu(const std::string& menuId, bool unbindEngine) {
+    if (menuId.empty()) return;
+    for (auto& it : m_items) {
+        if (!it.model || isGhostModel(*it.model)) continue;
+        auto& ex = it.model->props.extended;
+        auto fit = ex.find(PropertyNames::kJsonContextMenuId);
+        if (fit == ex.end() || !fit->is_string() || fit->get<std::string>() != menuId) continue;
+        ex.erase(fit);
+        if (unbindEngine && it.ctl.IsValid())
+            it.ctl.SetPtr(PropertyNames::kPropContextMenu, nullptr);
+    }
+}
+
+// 画布根无控件 JSON 承载：按内存映射重建根 SetPtr（无可用根目标时解绑，避免悬垂/撤销残留）。
+void CanvasPane::syncBenchContextMenuBinding() {
+    if (!m_viewport || !m_editingComponent.empty()) return;
+    Control root = m_viewport->Root();
+    if (!root.IsValid()) return;
+    root.SetPtr(PropertyNames::kPropContextMenu, nullptr);
+    for (const auto& [menuId, targetId] : m_contextMenuTargets) {
+        if (menuId.empty() || targetId != m_benchId) continue;
+        const PlacedControl* menu = placedById(menuId);
+        if (!menu || !menu->model || menu->model->props.type != "context-menu" ||
+            !menu->ctl.IsValid())
+            continue;
+        root.SetPtr(PropertyNames::kPropContextMenu, menu->ctl.Handle());
+    }
+}
+
+// 属性行“目标控件 id”统一写入入口：目标控件 JSON 字段是标准加载权威；bench 根保留 metadata。
+void CanvasPane::setContextMenuTargetMapping(const std::string& menuId, const std::string& targetId) {
+    if (menuId.empty()) return;
+    if (!targetId.empty() && targetId != m_benchId) {
+        PlacedControl* target = placedById(targetId);
+        if (!target || !target->model) return;   // 无效目标不破坏旧映射
+    }
+    // 目标字段唯一：清旧目标/手写多目标字段并解绑；同目标其它菜单映射移除
+    clearContextMenuFieldForMenu(menuId, true);
+    m_contextMenuTargets.erase(menuId);
+    for (auto it = m_contextMenuTargets.begin(); it != m_contextMenuTargets.end();) {
+        if (!targetId.empty() && it->second == targetId)
+            it = m_contextMenuTargets.erase(it);
+        else ++it;
+    }
+    if (!targetId.empty() && targetId != m_benchId) {
+        PlacedControl* target = placedById(targetId);
+        auto& ex = target->model->props.extended;
+        auto fit = ex.find(PropertyNames::kJsonContextMenuId);
+        if (fit != ex.end() && fit->is_string() && fit->get<std::string>() != menuId)
+            if (target->ctl.IsValid())
+                target->ctl.SetPtr(PropertyNames::kPropContextMenu, nullptr);
+        ex[PropertyNames::kJsonContextMenuId] = menuId;
+    }
+    if (!targetId.empty())
+        m_contextMenuTargets[menuId] = targetId;
+    rebuildContextMenuTargetsFromFields();   // 正常控件模式：按字段重建（保留 bench 条目）
+    bindAllContextMenuTargets();
+}
+
+// 由布局节点的 context-menu-id 字段重建内存映射（字段是标准加载权威；支持手写多目标字段原样保留）。
+// bench metadata 兼容条目（不在 JSON 控件节点上）保留；组件编辑模式不改主工程映射。
+void CanvasPane::rebuildContextMenuTargetsFromFields() {
+    if (!m_editingComponent.empty()) return;
+    std::map<std::string, std::string> rebuilt;
+    for (const auto& [menuId, targetId] : m_contextMenuTargets) {
+        if (menuId.empty() || targetId != m_benchId) continue;
+        const PlacedControl* mp = placedById(menuId);
+        if (mp && mp->model && mp->model->props.type == "context-menu")
+            rebuilt[menuId] = targetId;
+    }
+    for (const auto& it : m_items) {
+        if (!it.model || isGhostModel(*it.model)) continue;
+        const auto& ex = it.model->props.extended;
+        auto fit = ex.find(PropertyNames::kJsonContextMenuId);
+        if (fit == ex.end() || !fit->is_string()) continue;
+        const std::string menuId = fit->get<std::string>();
+        if (menuId.empty()) continue;
+        const PlacedControl* mp = placedById(menuId);
+        if (!mp || !mp->model || mp->model->props.type != "context-menu") continue;
+        if (!rebuilt.count(menuId))
+            rebuilt[menuId] = it.model->props.id;
+    }
+    m_contextMenuTargets.swap(rebuilt);
+}
+
+// 旧 `.csd metadata.contextMenuTargets` 兼容迁移：新 context-menu-id 字段优先；
+// 旧 metadata 仅对未被新字段占用的菜单迁移（普通目标写入字段，bench 根保留 metadata）。
+void CanvasPane::migrateLegacyContextMenuTargets(const std::map<std::string, std::string>& legacy) {
+    for (const auto& [menuId, targetId] : legacy) {
+        if (menuId.empty() || targetId.empty() || m_contextMenuTargets.count(menuId)) continue;
+        const PlacedControl* mp = placedById(menuId);
+        if (!mp || !mp->model || mp->model->props.type != "context-menu") continue;
+        if (targetId == m_benchId) {
+            m_contextMenuTargets[menuId] = targetId;
+            continue;
+        }
+        PlacedControl* tp = placedById(targetId);
+        if (!tp || !tp->model || tp->model->props.type == "context-menu") continue;
+        auto& ex = tp->model->props.extended;
+        auto fit = ex.find(PropertyNames::kJsonContextMenuId);
+        if (fit != ex.end() && fit->is_string() && !fit->get<std::string>().empty())
+            continue;   // 目标已有显式字段：不覆盖
+        ex[PropertyNames::kJsonContextMenuId] = menuId;
+        m_contextMenuTargets[menuId] = targetId;
+    }
+}
+
+// 删除目标/菜单子树前清理对应映射、目标字段与设计画布绑定。
+void CanvasPane::pruneContextMenuTargetsForIds(const std::vector<std::string>& removedIds) {
+    if (removedIds.empty()) return;
+    auto removed = [&](const std::string& id) {
+        return std::find(removedIds.begin(), removedIds.end(), id) != removedIds.end();
+    };
+    // 移除目标自身的字段；同时清理仍存活控件上指向被删菜单的字段/引擎绑定
+    for (auto& it : m_items) {
+        if (!it.model) continue;
+        auto& ex = it.model->props.extended;
+        auto fit = ex.find(PropertyNames::kJsonContextMenuId);
+        if (fit == ex.end()) continue;
+        const std::string menuRef = fit->is_string() ? fit->get<std::string>() : std::string();
+        if (!removed(it.model->props.id) && !removed(menuRef)) continue;
+        ex.erase(fit);
+        if (it.ctl.IsValid()) it.ctl.SetPtr(PropertyNames::kPropContextMenu, nullptr);
+    }
+    for (auto it = m_contextMenuTargets.begin(); it != m_contextMenuTargets.end();) {
+        if (removed(it->first) || removed(it->second))
+            it = m_contextMenuTargets.erase(it);
+        else ++it;
+    }
+    // 手写多目标任一目标被删：字段重建保留同菜单其余目标；根绑定同步解绑/重建
+    rebuildContextMenuTargetsFromFields();
+    bindAllContextMenuTargets();
+}
+
+void CanvasPane::bindAllContextMenuTargets() {
+    if (!m_viewport || !m_editingComponent.empty()) return;
+    // bench 根（无控件 JSON 承载）：metadata/内存映射 + SetPtr（含无目标时清理旧绑定）
+    syncBenchContextMenuBinding();
+    // 普通目标（含手写多目标）：按模型 context-menu-id 字段绑定设计画布演示
+    for (auto& it : m_items) {
+        if (!it.model || isGhostModel(*it.model) || !it.ctl.IsValid()) continue;
+        const auto& ex = it.model->props.extended;
+        auto fit = ex.find(PropertyNames::kJsonContextMenuId);
+        if (fit == ex.end() || !fit->is_string() || fit->get<std::string>().empty()) continue;
+        const PlacedControl* mp = placedById(fit->get<std::string>());
+        if (!mp || !mp->model || mp->model->props.type != "context-menu" || !mp->ctl.IsValid())
+            continue;
+        it.ctl.SetPtr(PropertyNames::kPropContextMenu, mp->ctl.Handle());
+    }
+}
+
+// 预览实例：普通目标由布局节点 context-menu-id 由引擎标准加载延迟绑定；
+// 仅 bench/画布根无控件 JSON 承载，需沿用 metadata/内存映射 SetPtr 补绑（不覆盖普通目标弱绑定）。
 void CanvasPane::ApplyContextMenuTargets(UICornerstone::UICornerstone* ui) {
     if (!ui) return;
     for (const auto& [menuId, targetId] : m_contextMenuTargets) {
-        if (menuId.empty() || targetId.empty()) continue;
+        if (menuId.empty() || targetId.empty() || targetId != m_benchId) continue;
         Control menu = ui->FindControl(menuId);
         if (!menu.IsValid()) continue;
-        Control target;
-        if (targetId == m_benchId)
-            target = ui->Root();
-        else
-            target = ui->FindControl(targetId);
+        Control target = ui->Root();
         if (target.IsValid())
             target.SetPtr(PropertyNames::kPropContextMenu, menu.Handle());
     }
@@ -3463,6 +3715,7 @@ void CanvasPane::removePlacedSubtree(const std::string& rootId) {
     };
     collect(rootId);
     const bool selHit = std::find(toRemove.begin(), toRemove.end(), m_selectedId) != toRemove.end();
+    pruneContextMenuTargetsForIds(toRemove);   // CR20261211005：同步清字段/metadata/设计画布绑定
     // 画布直显槽：宿主销毁前先解绑（借用语义）
     for (const auto& id : toRemove) clearSlotGhosts(id);
     for (auto rit = toRemove.rbegin(); rit != toRemove.rend(); ++rit) {
@@ -3477,13 +3730,9 @@ void CanvasPane::removePlacedSubtree(const std::string& rootId) {
         m_ghostSig.erase(*rit);
         syncTreeRemove(*rit);
     }
-    for (auto it = m_contextMenuTargets.begin(); it != m_contextMenuTargets.end();) {
-        if (std::find(toRemove.begin(), toRemove.end(), it->first) != toRemove.end() ||
-            std::find(toRemove.begin(), toRemove.end(), it->second) != toRemove.end())
-            it = m_contextMenuTargets.erase(it);
-        else ++it;
-    }
     if (selHit) selectItem("");
+    cleanupUnreferencedProjectCallbacks();
+    regenerateAfterBindingChange("remove placed subtree");
     refreshStatusRight();
 }
 
@@ -3540,7 +3789,9 @@ void CanvasPane::showTabDeleteConfirm(const std::string& tabsId, const std::stri
     if (!m_tabDeleteDlg.IsValid()) {
         m_tabDeleteDlg = m_ui->CreateDialog(u8"确定", u8"取消", 0, 0, 420, 150);
         if (!m_tabDeleteDlg.IsValid()) return;
+        DialogStyle::styleDialogChrome(m_ui, m_tabDeleteDlg);
         auto lb = m_ui->CreateLabel(u8"", 16.0f, 16, 20, 388, 70);
+        DialogStyle::styleLabel(lb);
         m_tabDeleteDlg.AddChild(lb);
         m_tabDeleteLabel = lb;
         m_tabDeleteDlg.SetCallback(PropertyNames::kEventClose, [this](const Event& e) {
@@ -4271,6 +4522,7 @@ bool CanvasPane::LoadPartTypes(const std::string& path) {
             PartTypeInfo info;
             info.schema = t.value("schema", std::string());
             if (info.schema.empty()) continue;
+            info.controlType = t.value("controlType", std::string());
             info.root = t.value("root", false);
             info.child = t.value("child", false);
             info.propertyMap = t.value("propertyMap", false);
@@ -4278,7 +4530,18 @@ bool CanvasPane::LoadPartTypes(const std::string& path) {
                 for (const auto& fld : t["fields"])
                     if (fld.is_object()) {
                         const std::string fp = fld.value("path", std::string());
-                        if (!fp.empty()) info.fields.push_back(fp);
+                        if (fp.empty()) continue;
+                        PartFieldInfo fi;
+                        fi.path = fp;
+                        fi.type = fld.value("type", std::string());
+                        fi.typeRef = fld.value("typeRef", std::string());
+                        fi.runtimeKey = fld.value("runtimeKey", std::string());
+                        fi.applyOrder = fld.value("applyOrder", 0);
+                        if (fld.contains("enum") && fld["enum"].is_array())
+                            for (const auto& e : fld["enum"])
+                                if (e.is_string()) fi.enums.push_back(e.get<std::string>());
+                        info.fields.push_back(fp);
+                        info.fieldInfos.push_back(std::move(fi));
                     }
             m_partTypeInfos.push_back(std::move(info));
         }
@@ -4296,6 +4559,15 @@ const CanvasPane::PartTypeInfo* CanvasPane::findPartType(
     const std::string& schema) const {
     for (const auto& t : m_partTypeInfos)
         if (t.schema == schema) return &t;
+    return nullptr;
+}
+
+const CanvasPane::PartFieldInfo* CanvasPane::findPartField(
+    const std::string& schema, const std::string& path) const {
+    const PartTypeInfo* t = findPartType(schema);
+    if (!t) return nullptr;
+    for (const auto& f : t->fieldInfos)
+        if (f.path == path) return &f;
     return nullptr;
 }
 
@@ -5600,10 +5872,15 @@ void CanvasPane::ShowBenchSettingsDialog() {
     if (!m_benchDlg.IsValid()) {
         m_benchDlg = m_ui->CreateDialog(u8"确定", u8"取消", 0, 0, 380, 190);
         if (!m_benchDlg.IsValid()) return;
-        auto lbI = m_ui->CreateLabel(u8"画布 id", 16.0f, 20, 24, 70, 26);
-        m_benchDlgId = m_ui->CreateEditBox(100, 24, 250, 26);
-        auto lbT = m_ui->CreateLabel(u8"窗口标题", 16.0f, 20, 64, 70, 26);
-        m_benchDlgTitle = m_ui->CreateEditBox(100, 64, 250, 26);
+        DialogStyle::styleDialogChrome(m_ui, m_benchDlg);
+        auto lbI = m_ui->CreateLabel(u8"画布 id", 16.0f, 20, 23, 75, 28);
+        m_benchDlgId = m_ui->CreateEditBox(100, 22, 250, 30);
+        auto lbT = m_ui->CreateLabel(u8"窗口标题", 16.0f, 20, 63, 75, 28);
+        m_benchDlgTitle = m_ui->CreateEditBox(100, 62, 250, 30);
+        DialogStyle::styleLabel(lbI);
+        DialogStyle::styleLabel(lbT);
+        DialogStyle::styleInput(m_benchDlgId);
+        DialogStyle::styleInput(m_benchDlgTitle);
         m_benchDlg.AddChild(lbI);
         m_benchDlg.AddChild(m_benchDlgId);
         m_benchDlg.AddChild(lbT);
@@ -5900,6 +6177,11 @@ void CanvasPane::writeNestedComponentPart(const std::string& id,
     commitUndo("comp:part:" + key + ":" + leafPath);
     expandComponentGhosts(id);
 }
+
+// Shape 属性生效性过滤（定义在本文件后部；组件部件字段行复用同一规则）
+static bool shapeKeyApplies(const std::string& kind, const std::string& key);
+static bool shapeSinglePrimKey(const std::string& key);
+static std::string shapeKindHint(const std::string& kind);
 
 void CanvasPane::buildComponentPropRows(ControlModel& m) {
     m_rowsBuiltSig.clear();
@@ -6456,7 +6738,8 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                         nlohmann::json v = read(path);
                         if (v.is_null() && st != "normal")
                             v = read("colors." + grp + ".normal");
-                        std::string hex = "#00000000";
+                        // 未显式设置时用不透明占位色；避免取色器以全透明起步（滑杆取色不变）。
+                        std::string hex = "#000000FF";
                         if (v.is_string()) hex = v.get<std::string>();
                         else if (v.is_object() && v.contains("normal") &&
                                  v["normal"].is_string())
@@ -6493,18 +6776,32 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
 
             // 部件字段分组（常规/背景色/边框色/字体及阴影/轮廓阴影）：
             // 树模式下映射为子节点；默认收起，展开后才创建对应字段行。
+            // body 内若无任何字段行，该组不显示（展开为空组时移除其节点）。
             auto renderPartFieldGroup = [&](const std::string& leafKey,
                                             const std::string& group,
                                             const std::string& title,
                                             bool anyAllowed,
-                                            const std::string& parentGroup = std::string()) -> bool {
-                if (!anyAllowed) return false;
+                                            const std::string& parentGroup,
+                                            const std::function<void()>& body) {
+                if (!anyAllowed) return;
                 const std::string gkey = "comp:fieldgrp:" + leafKey + "#" + group;
                 const bool expanded = m_expandedCompPartFieldGroups.count(gkey) != 0;
                 if (m_treePropsActive) {
+                    if (!expanded) {
+                        m_compFieldGroupNodes.push_back(
+                            { m_dynamicRows.size(), leafKey, group, title, parentGroup });
+                        return;
+                    }
+                    const size_t rowsBefore = m_dynamicRows.size();
+                    const size_t markerIdx = m_compFieldGroupNodes.size();
                     m_compFieldGroupNodes.push_back(
-                        { m_dynamicRows.size(), leafKey, group, title, parentGroup });
-                    return expanded;
+                        { rowsBefore, leafKey, group, title, parentGroup });
+                    body();
+                    if (m_dynamicRows.size() == rowsBefore)
+                        m_compFieldGroupNodes.erase(
+                            m_compFieldGroupNodes.begin() + (long)markerIdx,
+                            m_compFieldGroupNodes.end());
+                    return;
                 }
                 Control hb = takePoolRow(gkey, [&] {
                     return m_ui->CreateButton(u8"", kPropInsetX, y, rowW, kPropCtlH);
@@ -6530,11 +6827,16 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                         m_expandedCompPartFieldGroups.insert(gkey);
                     rebuildDynamicRows();
                 });
+                const size_t rowsBefore = m_dynamicRows.size();
                 m_compPropRows.push_back(hb);
                 m_dynamicRows.push_back(hb);
                 m_dynamicRowY.push_back(y);
                 y += kPropCtlH + kPropRowGap;
-                return expanded;
+                if (expanded) {
+                    body();
+                    if (m_dynamicRows.size() == rowsBefore + 1)
+                        hb.SetBool(PropertyNames::kVisible, false);   // 空组：扁平模式也不显示
+                }
             };
 
             // 部件阴影行：shadow（文本阴影）+ text-shadow-blur + box-shadow（外阴影/三态）。
@@ -6694,45 +6996,319 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                     for (const char* st : kStates) {
                         const std::string state = st;
                         if (!boxStateAllowed(pd, st)) continue;
-                        if (!renderPartFieldGroup(
-                                leafKey, "box-shadow-" + state,
-                                u8"轮廓阴影 · " + state, true, "box-shadow"))
-                            continue;
-                        nlohmann::json sv = boxObj ? getPath(box, state) : nlohmann::json();
-                        const bool stateObj = sv.is_object();
-                        auto stateSet = [boxSet, state](const std::string& field,
-                                                        const nlohmann::json& value) {
-                            boxSet(state + "." + field, value);
-                        };
-                        auto stateColor = [&](const std::string& sub, const std::string& title,
-                                              const std::string& defHex) {
-                            if (!allowed(pd, "box-shadow." + state + "." + sub)) return;
-                            nlohmann::json v = stateObj ? getPath(sv, sub) : nlohmann::json();
-                            std::string hex = v.is_string() ? v.get<std::string>() : defHex;
-                            makeColor("box-shadow:" + state + ":" + sub, title, hex,
-                                      [stateSet, sub](const std::string& h) {
-                                stateSet(sub, h);
-                            });
-                        };
-                        auto stateNum = [&](const std::string& sub, const std::string& title,
-                                            float init, float minV, float maxV) {
-                            if (!allowed(pd, "box-shadow." + state + "." + sub)) return;
-                            nlohmann::json v = stateObj ? getPath(sv, sub) : nlohmann::json();
-                            float f = v.is_number() ? v.get<float>() : init;
-                            makeNum("box-shadow:" + state + ":" + sub, title, f, minV, maxV,
-                                    [stateSet, sub](float x) { stateSet(sub, x); });
-                        };
-                        stateColor("color", u8"box-shadow." + state + u8".color", "#00000066");
-                        stateNum("offset-x", u8"box-shadow." + state + u8".offset-x",
-                                 0.0f, -256.0f, 256.0f);
-                        stateNum("offset-y", u8"box-shadow." + state + u8".offset-y",
-                                 0.0f, -256.0f, 256.0f);
-                        stateNum("blur", u8"box-shadow." + state + u8".blur",
-                                 0.0f, 0.0f, 64.0f);
-                        stateNum("spread", u8"box-shadow." + state + u8".spread",
-                                 0.0f, 0.0f, 64.0f);
+                        renderPartFieldGroup(
+                            leafKey, "box-shadow-" + state,
+                            u8"轮廓阴影 · " + state, true, "box-shadow",
+                            [&] {
+                            nlohmann::json sv = boxObj ? getPath(box, state) : nlohmann::json();
+                            const bool stateObj = sv.is_object();
+                            auto stateSet = [boxSet, state](const std::string& field,
+                                                            const nlohmann::json& value) {
+                                boxSet(state + "." + field, value);
+                            };
+                            auto stateColor = [&](const std::string& sub, const std::string& title,
+                                                  const std::string& defHex) {
+                                if (!allowed(pd, "box-shadow." + state + "." + sub)) return;
+                                nlohmann::json v = stateObj ? getPath(sv, sub) : nlohmann::json();
+                                std::string hex = v.is_string() ? v.get<std::string>() : defHex;
+                                makeColor("box-shadow:" + state + ":" + sub, title, hex,
+                                          [stateSet, sub](const std::string& h) {
+                                    stateSet(sub, h);
+                                });
+                            };
+                            auto stateNum = [&](const std::string& sub, const std::string& title,
+                                                float init, float minV, float maxV) {
+                                if (!allowed(pd, "box-shadow." + state + "." + sub)) return;
+                                nlohmann::json v = stateObj ? getPath(sv, sub) : nlohmann::json();
+                                float f = v.is_number() ? v.get<float>() : init;
+                                makeNum("box-shadow:" + state + ":" + sub, title, f, minV, maxV,
+                                        [stateSet, sub](float x) { stateSet(sub, x); });
+                            };
+                            stateColor("color", u8"box-shadow." + state + u8".color", "#00000066");
+                            stateNum("offset-x", u8"box-shadow." + state + u8".offset-x",
+                                     0.0f, -256.0f, 256.0f);
+                            stateNum("offset-y", u8"box-shadow." + state + u8".offset-y",
+                                     0.0f, -256.0f, 256.0f);
+                            stateNum("blur", u8"box-shadow." + state + u8".blur",
+                                     0.0f, 0.0f, 64.0f);
+                            stateNum("spread", u8"box-shadow." + state + u8".spread",
+                                     0.0f, 0.0f, 64.0f);
+                        });
                     }
                 }
+                }
+            };
+
+            // CR20261215001：part-types v2 通用字段行。按注册表 fieldInfos 分类：
+            // 顶层颜色字段（typeRef=color）、枚举（enum）、布尔、整数/浮点、字符串、char。
+            // caption/font/font-size/alignment/colors/border-visible/shadow/box-shadow 仍由专用行渲染。
+            auto partFieldDefs = [&](const std::string& schema)
+                -> const std::vector<PartFieldInfo>* {
+                const PartTypeInfo* ti = findPartType(schema);
+                return ti ? &ti->fieldInfos : nullptr;
+            };
+            auto partFieldEnums = [&](const PartFieldInfo& f) {
+                std::vector<std::string> out = f.enums;
+                if (out.empty() && decls && !f.typeRef.empty()) {
+                    static const std::string kPrefix = "#/$defs/";
+                    if (f.typeRef.rfind(kPrefix, 0) == 0) {
+                        const std::string dn = f.typeRef.substr(kPrefix.size());
+                        if (decls->contains(dn) && (*decls)[dn].is_object() &&
+                            (*decls)[dn].contains("enum") &&
+                            (*decls)[dn]["enum"].is_array())
+                            for (const auto& e : (*decls)[dn]["enum"])
+                                if (e.is_string()) out.push_back(e.get<std::string>());
+                    }
+                }
+                return out;
+            };
+            auto partSpecialPath = [](const std::string& p) {
+                return p == "caption" || p == "font" || p == "font-size" ||
+                       p == "alignment" || p == "colors" || p == "border-visible" ||
+                       p == "shadow" || p == "text-shadow-blur" || p == "box-shadow" ||
+                       p.rfind("shadow.", 0) == 0 || p.rfind("box-shadow.", 0) == 0;
+            };
+            auto partFieldCategory = [&](const PartFieldInfo& f) -> std::string {
+                if (partSpecialPath(f.path)) return std::string();
+                if (f.typeRef == "#/$defs/color") return "colorfield";
+                if (!partFieldEnums(f).empty()) return "enum";
+                if (f.type == "boolean" || f.type == "integer" || f.type == "number" ||
+                    f.type == "string" || f.type == "char")
+                    return f.type;
+                return std::string();
+            };
+            // 组件部件 Shape：与普通 Shape 属性面板同口径——多图元模板隐藏顶层单图元字段，
+            // 单图元按当前图形类型隐藏不生效字段（避免死行）。
+            struct ShapePartMode {
+                bool multi = false;
+                std::string kind = "rect";
+            };
+            auto resolveShapePartMode = [](const nlohmann::json& tchild,
+                                           const std::function<nlohmann::json(const std::string&)>& read) {
+                ShapePartMode sp;
+                if (tchild.is_object()) {
+                    const auto& pr = tchild.value("primitives", nlohmann::json());
+                    sp.multi = pr.is_array() && !pr.empty();
+                    if (tchild.contains("shape") && tchild["shape"].is_string())
+                        sp.kind = tchild["shape"].get<std::string>();
+                }
+                nlohmann::json sv = read("shape");
+                if (sv.is_string() && !sv.get<std::string>().empty())
+                    sp.kind = sv.get<std::string>();
+                if (sp.kind.empty()) sp.kind = "rect";
+                return sp;
+            };
+            auto shapeFieldFilterOf = [](const ShapePartMode& sp) {
+                return std::function<bool(const std::string&)>([sp](const std::string& p) {
+                    if (shapeSinglePrimKey(p)) return sp.multi || !shapeKeyApplies(sp.kind, p);
+                    return false;
+                });
+            };
+            auto partAnyColorGroup = [&](const std::string& schema, const nlohmann::json& pd,
+                                         const std::string& grp) {
+                if (!decls || !decls->contains(schema)) return false;
+                const auto groups = resolveColorGroups(*decls, (*decls)[schema]);
+                auto it = groups.find(grp);
+                if (it == groups.end()) return false;
+                for (const auto& st : it->second)
+                    if (allowed(pd, "colors." + grp + "." + st)) return true;
+                return false;
+            };
+            auto partHasScalarField = [&](const std::string& schema, const nlohmann::json& pd,
+                                          const std::function<bool(const std::string&)>& hidden) {
+                const auto* flds = partFieldDefs(schema);
+                if (!flds) return false;
+                for (const auto& f : *flds)
+                    if (allowed(pd, f.path) && !(hidden && hidden(f.path))) {
+                        const std::string cat = partFieldCategory(f);
+                        if (!cat.empty() && cat != "colorfield") return true;
+                    }
+                return false;
+            };
+            auto partHasTopColorField = [&](const std::string& schema, const nlohmann::json& pd,
+                                            const std::function<bool(const std::string&)>& hidden) {
+                const auto* flds = partFieldDefs(schema);
+                if (!flds) return false;
+                for (const auto& f : *flds)
+                    if (f.typeRef == "#/$defs/color" && allowed(pd, f.path) &&
+                        !(hidden && hidden(f.path)))
+                        return true;
+                return false;
+            };
+            auto renderPartScalarFields = [&](const std::string& rowPrefix,
+                                              const std::string& schema,
+                                              const nlohmann::json& pd,
+                                              const std::function<nlohmann::json(const std::string&)>& read,
+                                              const std::function<void(const std::string&, const nlohmann::json&)>& write,
+                                              const std::function<bool(const std::string&)>& hidden = {}) {
+                const auto* flds = partFieldDefs(schema);
+                if (!flds) return;
+                for (const auto& f : *flds) {
+                    if (!allowed(pd, f.path)) continue;
+                    if (hidden && hidden(f.path)) continue;
+                    const std::string cat = partFieldCategory(f);
+                    if (cat.empty() || cat == "colorfield") continue;
+                    const std::string path = f.path;
+                    const std::string rowKey = rowPrefix + ":field:" + path;
+                    label(rowKey + ":lbl", path);
+                    if (cat == "boolean") {
+                        nlohmann::json v = read(path);
+                        const bool on = v.is_boolean() ? v.get<bool>() : false;
+                        Control ck = takePoolRow(rowKey, [&] {
+                            return m_ui->CreateCheckBox("", kPropInsetX, y, 24, kPropCheckH);
+                        });
+                        ck.SetRect(kPropInsetX, y, 24, kPropCheckH);
+                        ck.SetBool(PropertyNames::kTriState, false);
+                        ck.SetBool(PropertyNames::kChecked, on);
+                        ck.SetCallback(PropertyNames::kEventCheckChanged,
+                                       [this, path, write](const Event& e) {
+                            if (m_propSync) return;
+                            write(path, e.GetCheckState() != 0);
+                        });
+                        m_compPropRows.push_back(ck);
+                        m_dynamicRows.push_back(ck);
+                        m_dynamicRowY.push_back(y);
+                        y += kPropCheckH + kPropRowGap;
+                    } else if (cat == "integer" || cat == "number") {
+                        nlohmann::json v = read(path);
+                        const float fv = v.is_number() ? v.get<float>() : 0.0f;
+                        Control nud = takePoolRow(rowKey, [&] {
+                            return m_ui->CreateNumericUpDown(kPropInsetX, y, rowW, kPropCtlH);
+                        });
+                        nud.SetRect(kPropInsetX, y, rowW, kPropCtlH);
+                        nud.SetFloat(PropertyNames::kStep, cat == "integer" ? 1.0f : 0.1f);
+                        nud.SetInt(PropertyNames::kDecimals, cat == "integer" ? 0 : 2);
+                        // 表内数值无 minimum 标注：允许负值（如 Slider label-gap），范围先于赋值
+                        nud.SetFloat(PropertyNames::kRangeMin, -1000000.0f);
+                        nud.SetFloat(PropertyNames::kRangeMax, 1000000.0f);
+                        nud.SetFloat(PropertyNames::kValue, fv);
+                        nud.SetCallback(PropertyNames::kEventValueChanged,
+                                        [this, path, cat, write](const Event& e) {
+                            if (m_propSync) return;
+                            const float x = e.GetValueChanged();
+                            write(path, cat == "integer"
+                                ? nlohmann::json((int)std::lround(x)) : nlohmann::json(x));
+                        });
+                        m_compPropRows.push_back(nud);
+                        m_dynamicRows.push_back(nud);
+                        m_dynamicRowY.push_back(y);
+                        y += kPropCtlH + kPropRowGap;
+                    } else if (cat == "enum") {
+                        const auto vals = partFieldEnums(f);
+                        if (vals.empty()) continue;
+                        nlohmann::json v = read(path);
+                        const std::string cur = v.is_string() ? v.get<std::string>() : "";
+                        int idx = 0;
+                        for (int i = 0; i < (int)vals.size(); ++i)
+                            if (ieqNoCase(cur, vals[(size_t)i])) { idx = i; break; }
+                        Control cb = takePoolRow(rowKey, [&] {
+                            Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, kPropCtlH);
+                            for (const auto& ev : vals) m_ui->ComboBoxAddItem(c, ev, ev);
+                            return c;
+                        });
+                        cb.SetRect(kPropInsetX, y, rowW, kPropCtlH);
+                        cb.SetInt(PropertyNames::kSelectedIndex, idx);
+                        cb.SetCallback(PropertyNames::kEventSelectionChanged,
+                                       [this, path, vals, cb, write, schema](const Event&) {
+                            if (m_propSync) return;
+                            const int i = cb.GetInt(PropertyNames::kSelectedIndex);
+                            if (i >= 0 && i < (int)vals.size()) {
+                                write(path, vals[(size_t)i]);
+                                // Shape：图形类型决定生效字段集 → 延迟重建行（回调内不销毁本控件）
+                                if (schema == "shape" && path == "shape")
+                                    m_pendingPropRowsRebuild = true;
+                            }
+                        });
+                        m_compPropRows.push_back(cb);
+                        m_dynamicRows.push_back(cb);
+                        m_dynamicRowY.push_back(y);
+                        y += kPropCtlH + kPropRowGap;
+                    } else if (cat == "char") {
+                        nlohmann::json v = read(path);
+                        const std::string cur = v.is_string() ? v.get<std::string>() : "";
+                        Control eb = takePoolRow(rowKey, [&] {
+                            return m_ui->CreateEditBox(kPropInsetX, y, rowW, kPropCtlH);
+                        });
+                        eb.SetRect(kPropInsetX, y, rowW, kPropCtlH);
+                        eb.SetString(PropertyNames::kTextContent, cur);
+                        eb.SetCallback(PropertyNames::kEventTextChanged,
+                                       [this, path, write](const Event& e) {
+                            if (m_propSync) return;
+                            std::string x = e.GetTextChanged();
+                            if (!x.empty() &&
+                                (x.size() > 1 || ((unsigned char)x[0] & 0x80) != 0))
+                                return;   // char：只允许空串或单字节 ASCII
+                            write(path, x);
+                        });
+                        m_compPropRows.push_back(eb);
+                        m_dynamicRows.push_back(eb);
+                        m_dynamicRowY.push_back(y);
+                        y += kPropCtlH + kPropRowGap;
+                    } else if (cat == "string") {
+                        nlohmann::json v = read(path);
+                        const std::string cur = v.is_string() ? v.get<std::string>() : "";
+                        Control eb = takePoolRow(rowKey, [&] {
+                            return m_ui->CreateEditBox(kPropInsetX, y, rowW, kPropCtlH);
+                        });
+                        eb.SetRect(kPropInsetX, y, rowW, kPropCtlH);
+                        eb.SetString(PropertyNames::kTextContent, cur);
+                        eb.SetCallback(PropertyNames::kEventTextChanged,
+                                       [this, path, write](const Event& e) {
+                            if (m_propSync) return;
+                            write(path, e.GetTextChanged());
+                        });
+                        m_compPropRows.push_back(eb);
+                        m_dynamicRows.push_back(eb);
+                        m_dynamicRowY.push_back(y);
+                        y += kPropCtlH + kPropRowGap;
+                    }
+                }
+            };
+            auto renderPartTopColorFields = [&](const std::string& rowPrefix,
+                                                const std::string& schema,
+                                                const nlohmann::json& pd,
+                                                const std::function<nlohmann::json(const std::string&)>& read,
+                                                const std::function<void(const std::string&, const nlohmann::json&)>& write,
+                                                const std::function<bool(const std::string&)>& hidden = {}) {
+                const auto* flds = partFieldDefs(schema);
+                if (!flds) return;
+                for (const auto& f : *flds) {
+                    if (f.typeRef != "#/$defs/color" || !allowed(pd, f.path)) continue;
+                    if (hidden && hidden(f.path)) continue;
+                    const std::string path = f.path;
+                    const std::string rowKey = rowPrefix + ":colorfield:" + path;
+                    label(rowKey + ":lbl", path);
+                    nlohmann::json v = read(path);
+                    std::string hex = "#000000FF";
+                    if (v.is_string()) hex = v.get<std::string>();
+                    else if (v.is_object() && v.contains("r") && v.contains("g") && v.contains("b")) {
+                        char h[12];
+                        std::snprintf(h, sizeof(h), "#%02X%02X%02X%02X",
+                                      v.value("r", 0), v.value("g", 0), v.value("b", 0),
+                                      v.value("a", 255));
+                        hex = h;
+                    }
+                    Control cp = takePoolRow(rowKey, [&] {
+                        return m_ui->CreateColorPicker(kPropInsetX, y, kColorRowW,
+                                                       kPropCtlH, hex.c_str());
+                    });
+                    cp.SetRect(kPropInsetX, y, kColorRowW, kPropCtlH);
+                    cp.SetBool(PropertyNames::kAllowExpression, 0);
+                    cp.SetString(PropertyNames::kColor, hex);
+                    cp.SetCallback(PropertyNames::kEventColorChanged,
+                                   [this, path, write](const Event& e) {
+                        if (m_propSync) return;
+                        const UIColor c = e.GetChangedColor();
+                        char h[12];
+                        std::snprintf(h, sizeof(h), "#%02X%02X%02X%02X",
+                                      c.r, c.g, c.b, c.a);
+                        write(path, h);
+                    });
+                    m_compPropRows.push_back(cp);
+                    m_dynamicRows.push_back(cp);
+                    m_dynamicRowY.push_back(y);
+                    m_fixedWidthRows.insert(m_dynamicRows.size() - 1);
+                    y += kPropCtlH + kPropRowGap;
                 }
             };
 
@@ -6754,15 +7330,23 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                     writeNestedLeaf(path, leafPath, value);
                 };
                 const std::string rowPrefix = "comp:nested:" + pk;
+                const ShapePartMode shapeMode =
+                    schema == "shape" ? resolveShapePartMode(resolvedTemplateChild, readLeaf)
+                                      : ShapePartMode{};
+                const std::function<bool(const std::string&)> hiddenField =
+                    schema == "shape" ? shapeFieldFilterOf(shapeMode)
+                                      : std::function<bool(const std::string&)>();
+                const bool anyPartScalar = partHasScalarField(schema, pd, hiddenField);
+                const bool anyTopColorField = partHasTopColorField(schema, pd, hiddenField);
                 const bool anyCommon = allowed(pd, "caption") ||
-                    (schema == "label" && allowed(pd, "alignment"));
+                    allowed(pd, "alignment") || anyPartScalar;
                 const bool anyFont = allowed(pd, "font") || allowed(pd, "font-size") ||
                     allowed(pd, "font.size");
-                const bool anyBackground = allowed(pd, "colors.background");
-                const bool anyBorder = allowed(pd, "colors.border") ||
-                    ((schema == "button" || schema == "panel") && allowed(pd, "border-visible"));
-                const bool anyTextShadow = allowed(pd, "colors.text") ||
-                    allowed(pd, "colors.text-shadow") ||
+                const bool anyBackground = partAnyColorGroup(schema, pd, "background");
+                const bool anyBorder = partAnyColorGroup(schema, pd, "border") ||
+                    allowed(pd, "border-visible");
+                const bool anyTextShadow = partAnyColorGroup(schema, pd, "text") ||
+                    partAnyColorGroup(schema, pd, "text-shadow") ||
                     allowed(pd, "shadow.enabled") || allowed(pd, "shadow.offset.x") ||
                     allowed(pd, "shadow.offset.y") || allowed(pd, "shadow.blur") ||
                     (schema == "label" && allowed(pd, "text-shadow-blur"));
@@ -6772,9 +7356,14 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                     boxStateAllowed(pd, "hover") || boxStateAllowed(pd, "pressed") ||
                     boxStateAllowed(pd, "disabled");
 
-                const bool gCommon = renderPartFieldGroup(
-                    pk, "common", u8"常规", anyCommon || anyFont);
-                if (gCommon) {
+                if (schema == "shape") {
+                    label(rowPrefix + ":shapehint",
+                          shapeMode.multi
+                              ? u8"多图元模板：顶层 shape/fill/stroke/line-width/radius/ring-width 不生效（由模板 primitives 渲染）"
+                              : shapeKindHint(shapeMode.kind));
+                }
+                renderPartFieldGroup(
+                    pk, "common", u8"常规", anyCommon || anyFont, "", [&] {
                 if (allowed(pd, "caption")) {
                     label("comp:nested:" + pk + ":caption:lbl", u8"文本");
                     Control eb = takePoolRow("comp:nested:" + pk + ":caption", [&] {
@@ -6830,7 +7419,7 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                     m_dynamicRowY.push_back(y);
                     y += kPropCtlH + kPropRowGap;
                 }
-                if (allowed(pd, "font-size")) {
+                if (allowed(pd, "font-size") || allowed(pd, "font.size")) {
                     label("comp:nested:" + pk + ":font-size:lbl", u8"字号");
                     nlohmann::json v = readLeaf("font-size");
                     int curSize = v.is_number() ? (int)v.get<float>() : 0;
@@ -6856,7 +7445,7 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                     m_dynamicRowY.push_back(y);
                     y += kPropCtlH + kPropRowGap;
                 }
-                if (schema == "label" && allowed(pd, "alignment")) {
+                if (allowed(pd, "alignment")) {
                     label("comp:nested:" + pk + ":alignment:lbl", u8"对齐");
                     static const char* kAlignNames[] = {
                         "top-left", "top-center", "top-right",
@@ -6890,21 +7479,22 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                     m_dynamicRowY.push_back(y);
                     y += kPropCtlH + kPropRowGap;
                 }
-                }   // gCommon
-                if (renderPartFieldGroup(pk, "background", u8"背景色", anyBackground)) {
+                renderPartScalarFields(rowPrefix, schema, pd, readLeaf, writeLeaf, hiddenField);
+                });   // gCommon
+                renderPartFieldGroup(pk, "background", u8"背景色", anyBackground, "", [&] {
                     renderPartColorRows(rowPrefix, schema, pd, "background",
                         [&](const std::string& leafPath) { return readLeaf(leafPath); },
                         [writeLeaf](const std::string& leafPath, const nlohmann::json& value) {
                             writeLeaf(leafPath, value);
                         });
-                }
-                if (renderPartFieldGroup(pk, "border", u8"边框色", anyBorder)) {
+                                });
+                renderPartFieldGroup(pk, "border", u8"边框色", anyBorder, "", [&] {
                     renderPartColorRows(rowPrefix, schema, pd, "border",
                         [&](const std::string& leafPath) { return readLeaf(leafPath); },
                         [writeLeaf](const std::string& leafPath, const nlohmann::json& value) {
                             writeLeaf(leafPath, value);
                         });
-                    if ((schema == "button" || schema == "panel") && allowed(pd, "border-visible")) {
+                    if (allowed(pd, "border-visible")) {
                         label(rowPrefix + ":border:lbl", u8"显示边框");
                         nlohmann::json v = readLeaf("border-visible");
                         const bool on = v.is_boolean() ? v.get<bool>() : true;
@@ -6924,8 +7514,11 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                         m_dynamicRowY.push_back(y);
                         y += kPropCheckH + kPropRowGap;
                     }
-                }
-                if (renderPartFieldGroup(pk, "font", u8"字体及阴影", anyTextShadow)) {
+                                });
+                renderPartFieldGroup(pk, "color-fields", u8"颜色字段", anyTopColorField, "", [&] {
+                    renderPartTopColorFields(rowPrefix, schema, pd, readLeaf, writeLeaf, hiddenField);
+                                });
+                renderPartFieldGroup(pk, "font", u8"字体及阴影", anyTextShadow, "", [&] {
                     renderPartColorRows(rowPrefix, schema, pd, "text",
                         [&](const std::string& leafPath) { return readLeaf(leafPath); },
                         [writeLeaf](const std::string& leafPath, const nlohmann::json& value) {
@@ -6938,11 +7531,11 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                         });
                     renderPartShadowRows(rowPrefix, pk, schema, pd, true, false,
                                          readLeaf, writeLeaf);
-                }
-                if (renderPartFieldGroup(pk, "box-shadow", u8"轮廓阴影", anyBox)) {
+                                });
+                renderPartFieldGroup(pk, "box-shadow", u8"轮廓阴影", anyBox, "", [&] {
                     renderPartShadowRows(rowPrefix, pk, schema, pd, false, true,
                                          readLeaf, writeLeaf);
-                }
+                                });
             };
 
             std::function<void(const PartPath&, const std::string&)> renderNestedComponent;
@@ -7073,26 +7666,39 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                     if (expanded) renderNestedComponent(PartPath{partName}, schema);
                     continue;
                 }
-                if (!findTemplateChild(id)) {
+                const nlohmann::json* tchildPtr = findTemplateChild(id);
+                if (!tchildPtr) {
                     label("comp:part:lbl:" + partName + ":orphan",
                           partName + "（目标缺失：" + id + u8"；旧值保留）");
                     continue;
                 }
+                const nlohmann::json resolvedChild = substitutePartProps(*tchildPtr);
                 label("comp:part:lbl:" + partName,
                       partCaption(partName, id, schema));
 
                 // 树模式下叶子默认收起：首次展开时才创建字段行（避免一次建满所有节点）
                 if (!m_treePropsActive || m_expandedCompParts.count(partName)) {
                     const std::string rowPrefix = "comp:part:" + partName;
+                    const ShapePartMode shapeMode =
+                        schema == "shape"
+                            ? resolveShapePartMode(resolvedChild, [&](const std::string& p) {
+                                  return readPartPath(partName, id, p);
+                              })
+                            : ShapePartMode{};
+                    const std::function<bool(const std::string&)> hiddenField =
+                        schema == "shape" ? shapeFieldFilterOf(shapeMode)
+                                          : std::function<bool(const std::string&)>();
+                    const bool anyPartScalar = partHasScalarField(schema, pd, hiddenField);
+                    const bool anyTopColorField = partHasTopColorField(schema, pd, hiddenField);
                     const bool anyCommon = allowed(pd, "caption") ||
-                        (schema == "label" && allowed(pd, "alignment"));
+                        allowed(pd, "alignment") || anyPartScalar;
                     const bool anyFont = allowed(pd, "font") || allowed(pd, "font-size") ||
                         allowed(pd, "font.size");
-                    const bool anyBackground = allowed(pd, "colors.background");
-                    const bool anyBorder = allowed(pd, "colors.border") ||
-                        ((schema == "button" || schema == "panel") && allowed(pd, "border-visible"));
-                    const bool anyTextShadow = allowed(pd, "colors.text") ||
-                        allowed(pd, "colors.text-shadow") ||
+                    const bool anyBackground = partAnyColorGroup(schema, pd, "background");
+                    const bool anyBorder = partAnyColorGroup(schema, pd, "border") ||
+                        allowed(pd, "border-visible");
+                    const bool anyTextShadow = partAnyColorGroup(schema, pd, "text") ||
+                        partAnyColorGroup(schema, pd, "text-shadow") ||
                         allowed(pd, "shadow.enabled") || allowed(pd, "shadow.offset.x") ||
                         allowed(pd, "shadow.offset.y") || allowed(pd, "shadow.blur") ||
                         (schema == "label" && allowed(pd, "text-shadow-blur"));
@@ -7103,9 +7709,14 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                         boxStateAllowed(pd, "hover") || boxStateAllowed(pd, "pressed") ||
                         boxStateAllowed(pd, "disabled");
 
-                    const bool gCommon = renderPartFieldGroup(
-                        partName, "common", u8"常规", anyCommon || anyFont);
-                    if (gCommon) {
+                    if (schema == "shape") {
+                        label(rowPrefix + ":shapehint",
+                              shapeMode.multi
+                                  ? u8"多图元模板：顶层 shape/fill/stroke/line-width/radius/ring-width 不生效（由模板 primitives 渲染）"
+                                  : shapeKindHint(shapeMode.kind));
+                    }
+                    renderPartFieldGroup(
+                        partName, "common", u8"常规", anyCommon || anyFont, "", [&] {
                     if (allowed(pd, "caption")) {
                         label("comp:part:lbl:" + partName + ":caption", u8"文本");
                         nlohmann::json v = readPartPath(partName, id, "caption");
@@ -7193,7 +7804,7 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                         y += kPropCtlH + kPropRowGap;
                     }
 
-                    if (schema == "label" && allowed(pd, "alignment")) {
+                    if (allowed(pd, "alignment")) {
                         label("comp:part:lbl:" + partName + ":alignment", u8"对齐");
                         static const char* kAlignNames[] = {
                             "top-left", "top-center", "top-right",
@@ -7227,9 +7838,15 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                         m_dynamicRowY.push_back(y);
                         y += kPropCtlH + kPropRowGap;
                     }
-                    }   // gCommon
-                    if (renderPartFieldGroup(partName, "background", u8"背景色",
-                                             anyBackground)) {
+                    renderPartScalarFields(rowPrefix, schema, pd,
+                        [&](const std::string& path) { return readPartPath(partName, id, path); },
+                        [writePartPath, partName](const std::string& path,
+                                                  const nlohmann::json& value) {
+                            writePartPath(partName, path, value);
+                        }, hiddenField);
+                    });   // gCommon
+                    renderPartFieldGroup(partName, "background", u8"背景色",
+                                             anyBackground, "", [&] {
                         renderPartColorRows(rowPrefix, schema, pd, "background",
                             [&](const std::string& path) {
                                 return readPartPath(partName, id, path);
@@ -7238,8 +7855,8 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                                                       const nlohmann::json& value) {
                                 writePartPath(partName, path, value);
                             });
-                    }
-                    if (renderPartFieldGroup(partName, "border", u8"边框色", anyBorder)) {
+                                        });
+                    renderPartFieldGroup(partName, "border", u8"边框色", anyBorder, "", [&] {
                         renderPartColorRows(rowPrefix, schema, pd, "border",
                             [&](const std::string& path) {
                                 return readPartPath(partName, id, path);
@@ -7248,7 +7865,7 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                                                       const nlohmann::json& value) {
                                 writePartPath(partName, path, value);
                             });
-                        if ((schema == "button" || schema == "panel") && allowed(pd, "border-visible")) {
+                        if (allowed(pd, "border-visible")) {
                             label(rowPrefix + ":border:lbl", u8"显示边框");
                             nlohmann::json v = readPartPath(partName, id, "border-visible");
                             const bool on = v.is_boolean() ? v.get<bool>() : true;
@@ -7270,9 +7887,20 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                             m_dynamicRowY.push_back(y);
                             y += kPropCheckH + kPropRowGap;
                         }
-                    }
-                    if (renderPartFieldGroup(partName, "font", u8"字体及阴影",
-                                             anyTextShadow)) {
+                                        });
+                    renderPartFieldGroup(partName, "color-fields", u8"颜色字段",
+                                             anyTopColorField, "", [&] {
+                        renderPartTopColorFields(rowPrefix, schema, pd,
+                            [&](const std::string& path) {
+                                return readPartPath(partName, id, path);
+                            },
+                            [writePartPath, partName](const std::string& path,
+                                                      const nlohmann::json& value) {
+                                writePartPath(partName, path, value);
+                            }, hiddenField);
+                                        });
+                    renderPartFieldGroup(partName, "font", u8"字体及阴影",
+                                             anyTextShadow, "", [&] {
                         renderPartColorRows(rowPrefix, schema, pd, "text",
                             [&](const std::string& path) {
                                 return readPartPath(partName, id, path);
@@ -7298,8 +7926,8 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                                                       const nlohmann::json& value) {
                                 writePartPath(partName, path, value);
                             });
-                    }
-                    if (renderPartFieldGroup(partName, "box-shadow", u8"轮廓阴影", anyBox)) {
+                                        });
+                    renderPartFieldGroup(partName, "box-shadow", u8"轮廓阴影", anyBox, "", [&] {
                         renderPartShadowRows(
                             rowPrefix, partName, schema, pd, false, true,
                             [&](const std::string& path) {
@@ -7309,7 +7937,7 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                                                       const nlohmann::json& value) {
                                 writePartPath(partName, path, value);
                             });
-                    }
+                                        });
                 }   // 叶子展开态
             }
         }
@@ -7480,10 +8108,10 @@ void CanvasPane::rebuildDynamicRows() {
     // （schema 键名已统一 kebab——skip 名单同步 kebab）
     static const char* kSkip[] = {
         "type", "name", "rect", "scale", "margin",   // layout/anchor 走定制行（P0-59）；id 走重命名定制行
-        "events", "context-menu", "actors", "luotiAni", "caption-label",
+        "events", "context-menu", "context-menu-id", "actors", "luotiAni", "caption-label",
         "file", "resourceId", "providerName",   // 解析期键（引擎无运行时 setter）
         "match-parent-rect", "debug-draw",
-        "expand", "offset", "size", "style", "alignment",
+        "expand", "offset", "size", "style",
         "check-state", "vertical-align", "popup", "position",
         "caption", "enabled", "visible",
         "font-file", "font-resource",   // 资源路径类（border-visible 已随 P0-26 视觉组下放启用）
@@ -7603,6 +8231,10 @@ void CanvasPane::rebuildDynamicRows() {
     }
     // Splitter 两侧链接使用专项控件行（写入模型 + 引擎 SetPtr），
     // 不再生成通用字符串行，避免“改字符串不联动”的歧义。
+    // 控件 id 已置顶常显：从常规组键集移除，避免组折叠/重复行。
+    kvs.erase(std::remove_if(kvs.begin(), kvs.end(),
+                             [](const auto& kv) { return kv.first == "id"; }),
+              kvs.end());
     if (m_schemaType == "splitter" && m_selIds.size() == 1) {
         kvs.erase(std::remove_if(kvs.begin(), kvs.end(), [](const auto& kv) {
             return kv.first == PropertyNames::kFirstLinked ||
@@ -7716,6 +8348,7 @@ void CanvasPane::rebuildDynamicRows() {
             });
             align.SetCallback(PropertyNames::kEventSelectionChanged,
                               [this, align](const Event&) {
+                if (m_propSync) return;   // 行池复用/程序化回填不写回模型
                 if (!m_slotPropPlaced.model || !m_slotPropPlaced.ctl.IsValid()) return;
                 static const char* names[] = { "top-left", "top-center", "top-right",
                     "mid-left", "center", "mid-right",
@@ -8021,6 +8654,65 @@ void CanvasPane::rebuildDynamicRows() {
         genKeys += " [类型:" + typeName + "]";
     }
 
+    // 控件 id：非常基础字段，置顶常显（不进“常规”组，不随组折叠隐藏）
+    if (!m_slotPropEditActive && m_selIds.size() == 1 && merged.contains("id")) {
+        if (ControlModel* mm = findModel(m_selectedId)) {
+            makeLabel(u8"控件 id（代码引用）");
+            Control ta = takePoolRow("edit:id", [&] {
+                return m_ui->CreateEditBox(kPropInsetX, y, rowW, kPropCtlH);
+            });
+            ta.SetRect(kPropInsetX, y, rowW, kPropCtlH);
+            ta.SetStateColor(PropertyNames::kBackground,
+                             UIStateColor{kPropPanelBg, kPropPanelBg, kPropPanelBg, kPropPanelBg});
+            ta.SetStateColor(PropertyNames::kText,
+                             UIStateColor{kPropPanelText, kPropPanelText, kPropPanelText, kPropPanelText});
+            ta.SetStateColor(PropertyNames::kBorder,
+                             UIStateColor{kPropPanelBorder, kPropPanelBorderFocus, kPropPanelBorderFocus, kPropPanelBorder});
+            ta.SetString(PropertyNames::kTextContent,
+                         (m_idRenamePending && m_idRenameTarget == m_selectedId)
+                             ? m_idRenameText : mm->props.id);
+            m_rowRefreshers.push_back([this, ta]() mutable {
+                if (m_idRenamePending && m_idRenameTarget == m_selectedId) {
+                    ta.SetString(PropertyNames::kTextContent, m_idRenameText);   // 保留编辑中文本
+                    return;
+                }
+                ControlModel* m2 = findModel(m_selectedId);
+                if (m2) ta.SetString(PropertyNames::kTextContent, m2->props.id);
+            });
+            ta.SetCallback(PropertyNames::kEventTextChanged, [this](const Event& e) {
+                if (m_propSync) return;
+                ControlModel* m2 = findModel(m_selectedId);
+                if (!m2) return;
+                const std::string v = e.GetTextChanged();
+                if (v == m2->props.id) {   // 无变化/程序回填
+                    m_idRenamePending = false;
+                    return;
+                }
+                // 编辑完成再提交（500ms 空闲；回车立即；切换选中时提交）
+                // 仅"有效候选"启动计时——退格清空/中间非法态不自动回退（用户：删完未及时输入被复原）
+                m_idRenameTarget = m_selectedId;
+                m_idRenameText = v;
+                m_idRenamePending = true;
+                bool validCandidate = !v.empty() && v != "@bench";
+                for (char c : v)
+                    if (std::isspace((unsigned char)c)) validCandidate = false;
+                if (validCandidate)
+                    for (auto& it : m_items)
+                        if (it.model && it.model->props.id == v) validCandidate = false;
+                (void)validCandidate;   // 回车/焦点转移时统一校验，不做空闲定时
+            });
+            ta.SetCallback(PropertyNames::kEventEnter, [this](const Event&) {
+                commitPendingIdRename();
+            });
+            m_idRenameEdit = ta;
+            m_dynamicRows.push_back(ta);
+            m_dynamicRowY.push_back(y);
+            y += kPropCtlH + rowGap;
+            ++rows;
+            genKeys += " id";
+        }
+    }
+
     if (m_schemaType == "context-menu" && m_selIds.size() == 1) {
         makeLabel(u8"目标控件 id");
         Control cb = takePoolRow("ctx:target", [&] {
@@ -8046,11 +8738,11 @@ void CanvasPane::rebuildDynamicRows() {
             ControlModel* m = findModel(m_selectedId);
             if (!m || m->props.type != "context-menu") return;
             const std::string target = targetIn;
-            if (target.empty()) m_contextMenuTargets.erase(m_selectedId);
-            else if (target != m_benchId && !placedById(target)) {
+            if (!target.empty() && target != m_benchId && !placedById(target)) {
                 setStatusHint(u8"ContextMenu 目标控件不存在：" + target);
                 return;
-            } else m_contextMenuTargets[m_selectedId] = target;
+            }
+            setContextMenuTargetMapping(m_selectedId, target);
             bindContextMenuTarget(m_selectedId);
             commitUndo("ctx-target");
         };
@@ -8076,7 +8768,6 @@ void CanvasPane::rebuildDynamicRows() {
 
     for (const auto& kv : kvs) {
         std::string key = kv.first;
-        if (m_slotPropEditActive && key == "id") continue;   // 临时属性对象不可重命名
         bool skip = false;
         for (const char* s : kSkip)
             if (key == s) { skip = true; break; }
@@ -8922,67 +9613,6 @@ void CanvasPane::rebuildDynamicRows() {
             continue;
         }
 
-        // 控件 id（用户需求：代码引用——重命名行；单选；全链更新见 renameControlId）
-        if (key == "id") {
-            if (m_selIds.size() != 1) continue;
-            ControlModel* mm = findModel(m_selectedId);
-            if (!mm) continue;
-            makeLabel(u8"控件 id（代码引用）");
-            Control ta = takePoolRow("edit:id", [&] {
-                return m_ui->CreateEditBox(kPropInsetX, y, rowW, kPropCtlH);
-            });
-            ta.SetRect(kPropInsetX, y, rowW, kPropCtlH);
-            ta.SetStateColor(PropertyNames::kBackground,
-                             UIStateColor{kPropPanelBg, kPropPanelBg, kPropPanelBg, kPropPanelBg});
-            ta.SetStateColor(PropertyNames::kText,
-                             UIStateColor{kPropPanelText, kPropPanelText, kPropPanelText, kPropPanelText});
-            ta.SetStateColor(PropertyNames::kBorder,
-                             UIStateColor{kPropPanelBorder, kPropPanelBorderFocus, kPropPanelBorderFocus, kPropPanelBorder});
-            ta.SetString(PropertyNames::kTextContent,
-                         (m_idRenamePending && m_idRenameTarget == m_selectedId)
-                             ? m_idRenameText : mm->props.id);
-            m_rowRefreshers.push_back([this, ta]() mutable {
-                if (m_idRenamePending && m_idRenameTarget == m_selectedId) {
-                    ta.SetString(PropertyNames::kTextContent, m_idRenameText);   // 保留编辑中文本
-                    return;
-                }
-                ControlModel* m2 = findModel(m_selectedId);
-                if (m2) ta.SetString(PropertyNames::kTextContent, m2->props.id);
-            });
-            ta.SetCallback(PropertyNames::kEventTextChanged, [this](const Event& e) {
-                if (m_propSync) return;
-                ControlModel* m2 = findModel(m_selectedId);
-                if (!m2) return;
-                const std::string v = e.GetTextChanged();
-                if (v == m2->props.id) {   // 无变化/程序回填
-                    m_idRenamePending = false;
-                    return;
-                }
-                // 编辑完成再提交（500ms 空闲；回车立即；切换选中时提交）
-                // 仅"有效候选"启动计时——退格清空/中间非法态不自动回退（用户：删完未及时输入被复原）
-                m_idRenameTarget = m_selectedId;
-                m_idRenameText = v;
-                m_idRenamePending = true;
-                bool validCandidate = !v.empty() && v != "@bench";
-                for (char c : v)
-                    if (std::isspace((unsigned char)c)) validCandidate = false;
-                if (validCandidate)
-                    for (auto& it : m_items)
-                        if (it.model && it.model->props.id == v) validCandidate = false;
-                (void)validCandidate;   // 回车/焦点转移时统一校验，不做空闲定时
-            });
-            ta.SetCallback(PropertyNames::kEventEnter, [this](const Event&) {
-                commitPendingIdRename();
-            });
-            m_idRenameEdit = ta;
-            m_dynamicRows.push_back(ta);
-            m_dynamicRowY.push_back(y);
-            y += kPropCtlH + rowGap;
-            ++rows;
-            genKeys += " id";
-            continue;
-        }
-
         // 布局模式（容器，P0-59 运行期切换）：绝对/h-flow/v-flow/anchor/grid
         if (key == "layout") {
             if (m_selIds.size() != 1) continue;
@@ -9358,14 +9988,27 @@ void CanvasPane::rebuildDynamicRows() {
         if (key == "font") effT = "string";
 
         // 通用枚举行（如 Shape 的 shape=rect/filled-rect/round-rect/circle/...）：
-        // schema inline enum → ComboBox；此前只处理 string/number/integer/boolean，
-        // enum 被直接 continue，导致 Shape 类型无法选择。
+        // schema inline enum 或 $ref 到含 enum 的 $defs（如 alignment → align9）→ ComboBox。
+        const nlohmann::json* enumSpec = nullptr;
         if (spec.is_object() && spec.contains("enum") && spec["enum"].is_array()) {
+            enumSpec = &spec;
+        } else if (spec.is_object() && spec.contains("$ref") && spec["$ref"].is_string()) {
+            const std::string ref = spec["$ref"].get<std::string>();
+            static const std::string kDefPrefix = "#/$defs/";
+            if (ref.rfind(kDefPrefix, 0) == 0) {
+                const std::string dn = ref.substr(kDefPrefix.size());
+                if (defs.contains(dn) && defs[dn].is_object() &&
+                    defs[dn].contains("enum") && defs[dn]["enum"].is_array())
+                    enumSpec = &defs[dn];
+            }
+        }
+        if (enumSpec && enumSpec->contains("enum") && (*enumSpec)["enum"].is_array()) {
             std::vector<std::string> enumVals;
-            for (const auto& ev : spec["enum"])
+            for (const auto& ev : (*enumSpec)["enum"])
                 if (ev.is_string()) enumVals.push_back(ev.get<std::string>());
             if (!enumVals.empty()) {
-                const std::string enumProp = jsonKeyToProp(key);
+                const std::string enumProp = (key == "alignment")
+                    ? std::string(PropertyNames::kAlign) : jsonKeyToProp(key);
                 const bool btnOrder = (key == PropertyNames::kButtonOrder);
                 makeLabel(key == "shape" ? u8"图形类型" : (btnOrder ? u8"按钮顺序" : key));
                 auto enumLabel = [btnOrder](const std::string& v) -> std::string {
@@ -9708,18 +10351,32 @@ void CanvasPane::rebuildDynamicRows() {
             nud.SetRect(kPropInsetX, y, rowW, kPropCtlH);
             nud.SetFloat(PropertyNames::kStep, isInt ? 1.0f : 0.1f);
             nud.SetInt(PropertyNames::kDecimals, isInt ? 0 : 1);
+            // 数值行范围：schema 声明 minimum/maximum 时遵循；未声明允许负值（如 Slider label-gap）
+            const nlohmann::json* rangeSpec = &spec;
+            if (spec.is_object() && spec.contains("$ref") && spec["$ref"].is_string()) {
+                const std::string ref = spec["$ref"].get<std::string>();
+                const std::string dn = ref.substr(ref.find_last_of('/') + 1);
+                if (defs.contains(dn) && defs[dn].is_object()) rangeSpec = &defs[dn];
+            }
+            const float rangeMin = rangeSpec->is_object() &&
+                    rangeSpec->contains("minimum") && (*rangeSpec)["minimum"].is_number()
+                ? (*rangeSpec)["minimum"].get<float>() : -1000000.0f;
+            const float rangeMax = rangeSpec->is_object() &&
+                    rangeSpec->contains("maximum") && (*rangeSpec)["maximum"].is_number()
+                ? (*rangeSpec)["maximum"].get<float>() : 1000000.0f;
+            nud.SetFloat(PropertyNames::kRangeMin, rangeMin);
+            nud.SetFloat(PropertyNames::kRangeMax, rangeMax);
             float v = isInt ? (float)m_schemaTarget.GetInt(prop.c_str())
                             : m_schemaTarget.GetFloat(prop.c_str());
-            if (v <= 0 && (prop == "font-size" || prop == "caption-size"))
-                v = extNum("font-size");
-            if (v > 0) nud.SetFloat(PropertyNames::kValue, v);
-            m_rowRefreshers.push_back([this, nud, prop, isInt,
+            const bool fsProp = (prop == "font-size" || prop == "caption-size");
+            if (fsProp && v <= 0) v = extNum("font-size");
+            if (!fsProp || v > 0) nud.SetFloat(PropertyNames::kValue, v);
+            m_rowRefreshers.push_back([this, nud, prop, isInt, fsProp,
                                        fsFallback = extNum("font-size")]() mutable {
                 float rv = isInt ? (float)m_schemaTarget.GetInt(prop.c_str())
                                  : m_schemaTarget.GetFloat(prop.c_str());
-                if (rv <= 0 && (prop == "font-size" || prop == "caption-size"))
-                    rv = fsFallback;
-                if (rv > 0) nud.SetFloat(PropertyNames::kValue, rv);
+                if (fsProp && rv <= 0) rv = fsFallback;
+                if (!fsProp || rv > 0) nud.SetFloat(PropertyNames::kValue, rv);
             });
             nud.SetCallback(PropertyNames::kEventValueChanged,
                             [this, prop, isInt](const Event& e) {
@@ -10263,7 +10920,7 @@ void CanvasPane::rebuildDynamicRows() {
             { PropertyNames::kTabBackground,         u8"页签背景（常态）" },
             { PropertyNames::kTabHoverBackground,    u8"页签背景（悬停）" },
             { PropertyNames::kTabSelectedBackground, u8"页签背景（选中）" },
-            { PropertyNames::kTabIndicatorColor,     u8"选中指示条" },
+            { PropertyNames::kTabScrollbarThumbColor, u8"滚动条滑块色" },
         };
         for (const auto& tc : kTabColors) {
             makeLabel(tc.label);
@@ -10736,6 +11393,9 @@ void CanvasPane::detachSelHandle() {
     if (m_selHandle.IsValid())
         m_viewport->SetHandleTarget(m_selHandle, Control());
     m_selHandleBound = false;
+    m_rectDragActive = false;
+    m_rectDragType = 0;
+    m_rectDragId.clear();
 }
 
 // 拖拽几何过滤（HandleControl setRect 前回调，target 局部逻辑坐标）：
@@ -10745,10 +11405,128 @@ int CanvasPane::rectFilterThunk(UIControlHandle, float* x, float* y,
     return static_cast<CanvasPane*>(userData)->filterRect(*x, *y, *w, *h);
 }
 
+// CR20261216001：组件实例 resize 手柄过滤——角手柄默认锁当前宽高比（Shift 自由 XY），
+// 边手柄仅改对应单轴；网格吸附保持锚定对缘/比例；返回是否改写四元组。
+bool CanvasPane::componentResizeFilter(float& x, float& y, float& w, float& h, bool& outHandled) {
+    outHandled = false;
+    const ControlModel* m = findModel(m_selectedId);
+    if (!m || !isComponentType(m->props.type)) return false;
+    const SRect start = m_rectDragStart;
+    const int ht = m_rectDragType;
+    const bool corner = (ht == 2 || ht == 4 || ht == 6 || ht == 8);   // NW/NE/SE/SW
+    const bool edgeW = (ht == 5 || ht == 9);                          // E/W
+    const bool edgeH = (ht == 3 || ht == 7);                          // N/S
+    if (!corner && !edgeW && !edgeH) return false;
+    outHandled = true;
+    if (!(std::isfinite(start.w) && start.w > 0.0f &&
+          std::isfinite(start.h) && start.h > 0.0f))
+        return false;   // 起始外框无效：保持候选值
+    const bool snap = m_snapEnabled && m_gridCell > 0.0f;
+    const float g = snap ? m_gridCell : 1.0f;
+    const float minDim = snap ? g : 20.0f;
+    const bool shift = m_shiftSource && m_shiftSource();
+    if (corner) {
+        const bool leftMoved = (ht == 2 || ht == 8);   // NW/SW：右缘固定
+        const bool topMoved = (ht == 2 || ht == 4);    // NW/NE：下缘固定
+        if (!shift) {
+            const float ratio = start.w / start.h;
+            const float relW = std::fabs(w - start.w) / std::max(start.w, 1.0f);
+            const float relH = std::fabs(h - start.h) / std::max(start.h, 1.0f);
+            float nw = w, nh = h;
+            if (relW >= relH) {
+                nw = w;
+                if (snap) {
+                    nw = std::round(nw / g) * g;
+                    if (nw < g) nw = g;
+                }
+                nh = nw / ratio;
+            } else {
+                nh = h;
+                if (snap) {
+                    nh = std::round(nh / g) * g;
+                    if (nh < g) nh = g;
+                }
+                nw = nh * ratio;
+            }
+            if (nw < minDim) { nw = minDim; nh = nw / ratio; }
+            if (nh < minDim) { nh = minDim; nw = nh * ratio; }
+            if (nw < minDim) { nw = minDim; nh = nw / ratio; }
+            w = nw;
+            h = nh;
+            x = leftMoved ? (start.x + start.w - w) : start.x;
+            y = topMoved ? (start.y + start.h - h) : start.y;
+            return true;
+        }
+        // Shift：自由 X/Y 非等比（可网格吸附）；无吸附时不改值，由引擎候选直接生效
+        if (!snap) return false;
+        w = std::round(w / g) * g;
+        h = std::round(h / g) * g;
+        if (w < g) w = g;
+        if (h < g) h = g;
+        x = leftMoved ? (start.x + start.w - w) : start.x;
+        y = topMoved ? (start.y + start.h - h) : start.y;
+        return true;
+    }
+    if (edgeW) {
+        float nw = w;
+        if (snap) {
+            nw = std::round(nw / g) * g;
+            if (nw < g) nw = g;
+            w = nw;
+            x = (ht == 9) ? (start.x + start.w - nw) : start.x;
+            y = start.y;
+            h = start.h;
+            return true;
+        }
+        return false;   // 引擎候选即单轴宽度变化，保持高度不变
+    }
+    // edgeH
+    float nh = h;
+    if (snap) {
+        nh = std::round(nh / g) * g;
+        if (nh < g) nh = g;
+        h = nh;
+        y = (ht == 3) ? (start.y + start.h - nh) : start.y;
+        x = start.x;
+        w = start.w;
+        return true;
+    }
+    return false;
+}
+
 int CanvasPane::filterRect(float& x, float& y, float& w, float& h) {
     const float g = m_gridCell;
     const ControlModel* m = findModel(m_selectedId);
     if (!m) return 0;
+    // CR20261216001：组件实例 resize 手柄（角默认锁当前宽高比 + Shift 自由 / 边单轴）
+    if (isComponentType(m->props.type)) {
+        if (m_rectDragActive && m_rectDragId == m->props.id && m_rectDragType >= 2) {
+            bool handled = false;
+            const bool modified = componentResizeFilter(x, y, w, h, handled);
+            if (handled) return modified ? 1 : 0;
+        } else if (!m_rectDragActive) {
+            // 探针缺失兜底（如直接注入事件）：按相对上帧变化推断手柄类型并锁起始外框
+            const SRect& p = m->props.rect;
+            const bool wCh = std::fabs(w - p.w) >= kResizeEpsilon;
+            const bool hCh = std::fabs(h - p.h) >= kResizeEpsilon;
+            if (wCh || hCh) {
+                m_rectDragStart = p;
+                m_rectDragId = m->props.id;
+                const bool left = std::fabs(x - p.x) >= kResizeEpsilon;
+                const bool top = std::fabs(y - p.y) >= kResizeEpsilon;
+                if (wCh && hCh)
+                    m_rectDragType = left ? (top ? 2 : 8) : (top ? 4 : 6);
+                else if (wCh)
+                    m_rectDragType = left ? 9 : 5;
+                else
+                    m_rectDragType = top ? 3 : 7;
+                m_rectDragActive = true;
+                bool handled = false;
+                const bool modified = componentResizeFilter(x, y, w, h, handled);
+                if (handled) return modified ? 1 : 0;
+            }
+        }
+    }
     // CR20261203008：Splitter 的 linked 重排已经由引擎按比例维护，不能再套用
     // 画布智能对齐/网格吸附；否则 Splitter 被吸附后会连同两侧 Panel 一起错位。
     // 但 HandleControl 的普通移动是 setRect，必须先把目标位置换算成 ratio，
@@ -10852,7 +11630,7 @@ void CanvasPane::tickInput() {
         ExitComponentEdit(apply == 1);
     }
     tickComponentGhosts();   // C4：模板/属性/尺寸变化 → 实例可视化自动刷新 ✗
-    if (m_externalOverlay) {   // App 自有模态 Dialog：阻断画布拖动/点击/Delete
+    if (m_externalOverlay || !m_workspaceCanvasActive) {   // App 自有模态 Dialog / 编辑页：阻断画布拖动/点击/Delete
         if (m_mouseSource) {
             float ex = 0.0f, ey = 0.0f;
             m_mouseWasDown = m_mouseSource(ex, ey);
@@ -10955,7 +11733,8 @@ void CanvasPane::tickInput() {
     // 编辑对话框/浮层覆盖画布：画布不响应鼠标（点击对话框不应被当作空白点击清选择 ✗）
     if (m_externalOverlay ||
         m_slotJsonEditor.IsOpen() || m_compPropsEditor.IsOpen() ||
-        m_jsonEditor.IsOpen() || m_codeEditor.IsOpen() || m_themeEditor.IsOpen() || m_themeMgr.IsOpen() ||
+        m_jsonEditor.IsOpen() || m_handlerCodeEditor.IsOpen() || m_codeEditor.IsOpen() ||
+        m_themeEditor.IsOpen() || m_themeMgr.IsOpen() ||
         (m_compDlg.IsValid() && m_compDlg.GetBool(PropertyNames::kPopupVisible)) ||
         (m_confirmDlg.IsValid() && m_confirmDlg.GetBool(PropertyNames::kPopupVisible)) ||
         (m_msgDlg.IsValid() && m_msgDlg.GetBool(PropertyNames::kPopupVisible)) ||
@@ -11099,6 +11878,8 @@ void CanvasPane::tickInput() {
                 if (vr.w != m->props.rect.w || vr.h != m->props.rect.h ||
                     vr.x != m->props.rect.x || vr.y != m->props.rect.y) {
                     m->props.rect = SRect{ vr.x, vr.y, vr.w, vr.h };
+                    if (isComponentType(m->props.type))
+                        updateComponentGhostRoot(m->props.id);   // 拖动同帧更新幽灵根 scale
                     fillPropertyPanel();
                     m_engineRectDirty = true;   // F2.5：引擎手柄拖拽/缩放中
                     m_engineRectId = m_selectedId;
@@ -11108,6 +11889,9 @@ void CanvasPane::tickInput() {
     }
     if (m_engineRectDirty && !down) {   // F2.5：松开 → 手柄拖拽/缩放一次撤销步
         m_engineRectDirty = false;
+        m_rectDragActive = false;
+        m_rectDragType = 0;
+        m_rectDragId.clear();
         if (!m_engineRectId.empty()) {
             // Splitter 的引擎拖拽会同时改 Splitter 和两侧 Panel；结束拖拽时统一回写模型。
             if (const ControlModel* em = findModel(m_engineRectId);
@@ -11521,6 +12305,9 @@ void CanvasPane::tickInput() {
 
     if (upEdge) {
         // 松开：辅助线隐藏（引擎拖动路径（filter）松开后不再回调——统一在此收尾）
+        m_rectDragActive = false;
+        m_rectDragType = 0;
+        m_rectDragId.clear();
         if (m_alignV.IsValid()) m_alignV.SetBool(PropertyNames::kVisible, 0);
         if (m_alignH.IsValid()) m_alignH.SetBool(PropertyNames::kVisible, 0);
         if (m_bandActive) finalizeBand(cx, cy);   // P2 框选：松开判定
@@ -12850,7 +13637,7 @@ void CanvasPane::applyModelToEngine(PlacedControl& pc) {
     if (m.props.type == "tab-control") {
         static const char* kTabColorKeys[] = { PropertyNames::kTabBackground,
             PropertyNames::kTabHoverBackground, PropertyNames::kTabSelectedBackground,
-            PropertyNames::kTabIndicatorColor, PropertyNames::kTabContentBackground };
+            PropertyNames::kTabScrollbarThumbColor, PropertyNames::kTabContentBackground };
         for (const char* k : kTabColorKeys) {
             auto it = ex.find(k);
             if (it != ex.end() && it->is_string())
@@ -12896,17 +13683,50 @@ void CanvasPane::applyModelToEngine(PlacedControl& pc) {
             }
         }
     }
+    // alignment 是 schema/JSON 键，运行时 Label/EditBox/ComboBox/TextArea/ProgressBar 键为 align；
+    // Button/CheckBox 的文本对齐落在内部 caption Label。
+    if (ex.contains("alignment") && ex["alignment"].is_string()) {
+        Control alignTarget = ctl;
+        if (m.props.type == "button" || m.props.type == "check-box") {
+            void* h = ctl.GetPtr(PropertyNames::kCaptionLabel);
+            if (h) alignTarget = m_viewport->FromHandle(h);
+        }
+        if (alignTarget.IsValid())
+            alignTarget.SetEnum(PropertyNames::kAlign, ex["alignment"].get<std::string>());
+    }
     // 其余 extended 键：schema 类型分派（enum→SetEnum / boolean / integer / number /
-    // x-color→SetColor / string→writeStringPropTo；未知键按 JSON 类型兜底）
+    // x-color→SetColor / string→writeStringPropTo；未知键按 JSON 类型兜底）。
+    // CR20261215001：part 字段按注册表 runtimeKey 映射（如 interval→tick-interval、
+    // closed-text-color→closed-text），并按 applyOrder 排序（CheckBox check-state、
+    // ProgressBar text/custom-text/text-mode 与引擎同序）；char 走 int 通道。
     const auto& defs = m_schema ? (*m_schema)["$defs"] : nlohmann::json::object();
-    for (auto& [k, v] : ex.items()) {
+    std::vector<std::string> exKeys;
+    exKeys.reserve(ex.size());
+    for (auto it = ex.begin(); it != ex.end(); ++it) exKeys.push_back(it.key());
+    auto partApplyOrder = [&](const std::string& key) {
+        const PartFieldInfo* pf = findPartField(m.props.type, key);
+        return pf ? pf->applyOrder : 0;
+    };
+    std::stable_sort(exKeys.begin(), exKeys.end(),
+                     [&](const std::string& a, const std::string& b) {
+        const int oa = partApplyOrder(a), ob = partApplyOrder(b);
+        if (oa != ob) return oa < ob;
+        return a < b;
+    });
+    for (const std::string& k : exKeys) {
+        const auto vit = ex.find(k);
+        if (vit == ex.end()) continue;
+        const nlohmann::json& v = *vit;
         static const char* kHandled[] = {
             "visible", "enabled", "colors", "caption", "font", "font-size", "color",
-            "shadow", "shadow-offset-x", "shadow-offset-y", "flow-weight",
-            "layout", "anchor", "anchor-offset-x", "anchor-offset-y" };
+            "shadow", "shadow-offset-x", "shadow-offset-y", "flow-weight", "alignment",
+            "layout", "anchor", "anchor-offset-x", "anchor-offset-y",
+            PropertyNames::kJsonContextMenuId };   // CR20261211005：JSON-only 键不写运行时属性
         bool handled = false;
         for (const char* h : kHandled)
             if (k == h) { handled = true; break; }
+        // ColorPicker 叶 part 的 color 是字符串字段（非状态色），按 part 字段应用。
+        if (handled && k == "color" && findPartField(m.props.type, k)) handled = false;
         if (handled) continue;
         if (m.props.type == "combo-box" && k == "items") continue;
         if (m.props.type == "status-bar" && k == "items") continue;
@@ -12917,6 +13737,10 @@ void CanvasPane::applyModelToEngine(PlacedControl& pc) {
         if (m.props.type == "splitter" && k == PropertyNames::kOrientation)
             continue;   // CR20261203008 v7：orientation 由 Splitter 专用分支处理，
                         // 通用 enum 会先 SetEnum 掉方向，导致 old==new、union 不触发
+        const PartFieldInfo* pf = findPartField(m.props.type, k);
+        const std::string runtimeKey = (pf && !pf->runtimeKey.empty()) ? pf->runtimeKey : k;
+        const bool isPartColor = pf && pf->typeRef == "#/$defs/color";
+        const bool isPartChar = pf && pf->type == "char";
         // schema 规格（类型 def → common 兜底）
         const nlohmann::json* spec = nullptr;
         if (defs.contains(m.props.type) && defs[m.props.type].contains("properties") &&
@@ -12934,24 +13758,61 @@ void CanvasPane::applyModelToEngine(PlacedControl& pc) {
                 if (defs.contains(dn) && defs[dn].value("x-color", false)) isColorKey = true;
             }
         }
-        if (isColorKey && v.is_string()) {
-            ctl.SetColor(k.c_str(), hexToColor(v.get<std::string>()));
+        if (isPartChar) {
+            if (v.is_string()) {
+                const std::string s = v.get<std::string>();
+                if (s.size() <= 1) {
+                    const int ch = s.empty() ? static_cast<int>('*')
+                                             : static_cast<int>(static_cast<unsigned char>(s[0]));
+                    ctl.SetInt(runtimeKey.c_str(), ch);
+                }
+            }
+            continue;
+        }
+        if (isPartColor) {
+            if (v.is_string()) {
+                ctl.SetColor(runtimeKey.c_str(), hexToColor(v.get<std::string>()));
+            } else if (v.is_object() && v.contains("r") && v.contains("g") &&
+                       v.contains("b")) {
+                ctl.SetColor(runtimeKey.c_str(),
+                             UIColor{ static_cast<uint8_t>(v.value("r", 0)),
+                                      static_cast<uint8_t>(v.value("g", 0)),
+                                      static_cast<uint8_t>(v.value("b", 0)),
+                                      static_cast<uint8_t>(v.value("a", 255)) });
+            }
+            continue;
+        }
+        if (pf && !pf->enums.empty() && v.is_string()) {
+            ctl.SetEnum(runtimeKey.c_str(), v.get<std::string>());
+        } else if (isColorKey && v.is_string()) {
+            ctl.SetColor(runtimeKey.c_str(), hexToColor(v.get<std::string>()));
         } else if (spec && spec->contains("enum") && v.is_string()) {
-            ctl.SetEnum(k.c_str(), v.get<std::string>());
+            ctl.SetEnum(runtimeKey.c_str(), v.get<std::string>());
         } else if (spec && spec->value("type", "") == "boolean") {
-            if (v.is_boolean()) ctl.SetBool(k.c_str(), v.get<bool>());
+            if (v.is_boolean()) ctl.SetBool(runtimeKey.c_str(), v.get<bool>());
         } else if (spec && spec->value("type", "") == "integer") {
-            if (v.is_number()) ctl.SetInt(k.c_str(), v.get<int>());
+            if (v.is_number()) ctl.SetInt(runtimeKey.c_str(), v.get<int>());
         } else if (spec && spec->value("type", "") == "number") {
-            if (v.is_number()) ctl.SetFloat(k.c_str(), v.get<float>());
+            if (v.is_number()) ctl.SetFloat(runtimeKey.c_str(), v.get<float>());
+        } else if (pf && pf->type == "boolean" && v.is_boolean()) {
+            ctl.SetBool(runtimeKey.c_str(), v.get<bool>());
+        } else if (pf && pf->type == "integer" && v.is_number()) {
+            ctl.SetInt(runtimeKey.c_str(), v.get<int>());
+        } else if (pf && pf->type == "number" && v.is_number()) {
+            ctl.SetFloat(runtimeKey.c_str(), v.get<float>());
+        } else if (pf && pf->type == "string" && v.is_string()) {
+            ctl.SetString(runtimeKey.c_str(), v.get<std::string>());
         } else if (v.is_boolean()) {
-            ctl.SetBool(k.c_str(), v.get<bool>());
+            ctl.SetBool(runtimeKey.c_str(), v.get<bool>());
         } else if (v.is_number_integer()) {
-            ctl.SetInt(k.c_str(), v.get<int>());
+            ctl.SetInt(runtimeKey.c_str(), v.get<int>());
         } else if (v.is_number()) {
-            ctl.SetFloat(k.c_str(), v.get<float>());
+            ctl.SetFloat(runtimeKey.c_str(), v.get<float>());
         } else if (v.is_string()) {
-            writeStringPropTo(m.props.id, k, v.get<std::string>());
+            if (runtimeKey != k)
+                ctl.SetString(runtimeKey.c_str(), v.get<std::string>());
+            else
+                writeStringPropTo(m.props.id, k, v.get<std::string>());
         }
     }
     // P0-94 设计态：引擎内置拖拽旗标强制关闭（须置于通用 extended 应用**之后**——
@@ -13072,10 +13933,21 @@ double undoNowSeconds() {
 static nlohmann::json makeUndoSnapshot(const nlohmann::json& layout,
                                        const std::map<std::string, std::string>& bodies,
                                        const std::string& includes,
-                                       const nlohmann::json& tooltipCallbacks) {
+                                       const nlohmann::json& tooltipCallbacks,
+                                       const std::map<std::string, std::string>& contextMenuTargets,
+                                       const nlohmann::json& callbackEntries,
+                                       bool projectMode) {
     nlohmann::json j;
     j["layout"] = layout;
     j["tooltipCallbacks"] = tooltipCallbacks;
+    if (!contextMenuTargets.empty()) {
+        nlohmann::json ct = nlohmann::json::object();
+        for (const auto& [menuId, targetId] : contextMenuTargets)
+            ct[menuId] = targetId;
+        j["contextMenuTargets"] = std::move(ct);
+    }
+    if (projectMode)
+        j["callbackEntries"] = callbackEntries.is_object() ? callbackEntries : nlohmann::json::object();
     if (!bodies.empty()) {
         nlohmann::json h = nlohmann::json::object();
         for (const auto& [k, v] : bodies) h[k] = v;
@@ -13090,8 +13962,81 @@ void CanvasPane::commitUndo(const std::string& coalesceKey) {
     if (m_slotPropEditActive && !m_slotPropEditClosing)
         syncSlotPropToHost();   // 属性面板改动先回写宿主槽 JSON，再生成撤销快照
     if (m_dirtyFn) m_dirtyFn();   // 窗口标题"未保存 *"（编辑提交；撤销/重做内部不再经此）
-    const std::string snap = makeUndoSnapshot(serializeLayoutJson(), m_handlerBodies, m_handlerIncludes, tooltipCallbacksJson()).dump();
     const double now = undoNowSeconds();
+    const bool canCoalesce = !m_undoStack.empty() && !coalesceKey.empty() &&
+                             coalesceKey == m_undoKey && now - m_undoTime < 0.7;
+    nlohmann::json snapJson = makeUndoSnapshot(serializeLayoutJson(), m_handlerBodies, m_handlerIncludes,
+                                               tooltipCallbacksJson(), m_contextMenuTargets,
+                                               m_callbackEntries, m_hasProject);
+    // 删除默认桩按“操作/文件分组”记录：每组保存操作完成后的最终文件内容基线（afterContent/afterHash）
+    // 与该文件被删桩列表；coalesce 合并时累加先前组的桩（不覆盖）。外部修改时 Undo 整组跳过。
+    if (m_hasProject) {
+        std::map<std::string, std::map<std::string, std::string>> groups;   // file -> handler -> kind
+        auto addStub = [&](const nlohmann::json& s) {
+            if (!s.is_object()) return;
+            const std::string file = normalizeRelativePath(s.value("file", std::string()));
+            const std::string handler = s.value("handler", std::string());
+            const std::string kind = s.value("kind", std::string("event"));
+            if (file.empty() || handler.empty()) return;
+            groups[file][handler] = kind;
+        };
+        if (canCoalesce) {
+            const nlohmann::json prev = nlohmann::json::parse(m_undoStack[m_undoPos], nullptr, false);
+            if (prev.is_object() && prev.contains("removedStubs") && prev["removedStubs"].is_array()) {
+                for (const auto& g : prev["removedStubs"]) {
+                    if (!g.is_object() || !g.contains("stubs") || !g["stubs"].is_array()) continue;
+                    const std::string gfile = normalizeRelativePath(g.value("file", std::string()));
+                    for (const auto& s : g["stubs"]) {
+                        if (!s.is_object()) continue;
+                        const std::string handler = s.value("handler", std::string());
+                        const std::string kind = s.value("kind", std::string("event"));
+                        if (gfile.empty() || handler.empty()) continue;
+                        groups[gfile][handler] = kind;
+                    }
+                }
+            }
+        }
+        if (m_pendingRemovedStubs.is_array()) {
+            for (const auto& s : m_pendingRemovedStubs) addStub(s);
+        }
+        if (!groups.empty()) {
+            nlohmann::json outGroups = nlohmann::json::array();
+            for (const auto& [file, stubs] : groups) {
+                nlohmann::json g = nlohmann::json::object();
+                g["file"] = file;
+                std::string abs, rerr;
+                std::string raw;
+                bool readOk = false;
+                if (m_project.resolvePath(file, abs, rerr)) {
+                    std::ifstream f(utf8Path(abs), std::ios::binary);
+                    if (f) {
+                        raw.assign((std::istreambuf_iterator<char>(f)),
+                                   std::istreambuf_iterator<char>());
+                        readOk = true;
+                    }
+                }
+                if (readOk) {
+                    g["afterHash"] = computeContentHash(raw);
+                    g["afterContent"] = raw;
+                } else {
+                    g["afterHash"] = std::string();
+                    g["afterContent"] = std::string();
+                }
+                nlohmann::json arr = nlohmann::json::array();
+                for (const auto& [handler, kind] : stubs) {
+                    nlohmann::json s = nlohmann::json::object();
+                    s["handler"] = handler;
+                    s["kind"] = kind;
+                    arr.push_back(std::move(s));
+                }
+                g["stubs"] = std::move(arr);
+                outGroups.push_back(std::move(g));
+            }
+            snapJson["removedStubs"] = std::move(outGroups);
+        }
+        if (m_pendingRemovedStubs.is_array()) m_pendingRemovedStubs = nlohmann::json::array();
+    }
+    const std::string snap = snapJson.dump();
     if (m_undoStack.empty()) {
         m_undoStack.push_back(snap);
         m_undoPos = 0;
@@ -13099,8 +14044,9 @@ void CanvasPane::commitUndo(const std::string& coalesceKey) {
         m_undoTime = now;
         return;
     }
-    if (!coalesceKey.empty() && coalesceKey == m_undoKey && now - m_undoTime < 0.7) {
-        m_undoStack[m_undoPos] = snap;   // 合并：覆盖当前位置（保留最终值）
+    if (canCoalesce) {
+        m_undoStack[m_undoPos] = snap;   // 合并：覆盖当前位置（removedStubs 已累加）
+        m_undoKey = coalesceKey;
         m_undoTime = now;
         return;
     }
@@ -13115,7 +14061,10 @@ void CanvasPane::commitUndo(const std::string& coalesceKey) {
 
 void CanvasPane::resetUndo() {
     m_undoStack.clear();
-    m_undoStack.push_back(makeUndoSnapshot(serializeLayoutJson(), m_handlerBodies, m_handlerIncludes, tooltipCallbacksJson()).dump());
+    m_pendingRemovedStubs = nlohmann::json::array();
+    m_undoStack.push_back(makeUndoSnapshot(serializeLayoutJson(), m_handlerBodies, m_handlerIncludes,
+                                           tooltipCallbacksJson(), m_contextMenuTargets,
+                                           m_callbackEntries, m_hasProject).dump());
     m_undoPos = 0;
     m_undoKey.clear();
     m_undoTime = 0.0;
@@ -13134,9 +14083,26 @@ void CanvasPane::restoreSnapshot(const std::string& json) {
                     m_handlerBodies[it.key()] = it.value().get<std::string>();
         m_handlerIncludes = snap.value("includes", std::string());
     }
+    if (m_hasProject) {
+        if (snap.is_object() && snap.contains("callbackEntries") && snap["callbackEntries"].is_object())
+            m_callbackEntries = snap["callbackEntries"];
+        else
+            m_callbackEntries = nlohmann::json::object();
+        updateWatcherCallbackFiles();
+    }
+    // 根目标兼容映射仅在快照内恢复；先清旧映射，避免回退到无根目标时残留 bench 绑定
+    m_contextMenuTargets.clear();
     m_undoSuspended = true;
     if (buildFromLayoutJson(layout, true)) refreshStatusRight();
     m_undoSuspended = false;
+    if (snap.is_object() && snap.contains("contextMenuTargets") &&
+        snap["contextMenuTargets"].is_object()) {
+        for (auto it = snap["contextMenuTargets"].begin();
+             it != snap["contextMenuTargets"].end(); ++it)
+            if (it.value().is_string())
+                m_contextMenuTargets[it.key()] = it.value().get<std::string>();
+    }
+    bindAllContextMenuTargets();
     m_tooltipCallbacks.clear();
     if (snap.contains("tooltipCallbacks") && snap["tooltipCallbacks"].is_object())
         for (auto it = snap["tooltipCallbacks"].begin(); it != snap["tooltipCallbacks"].end(); ++it)
@@ -13149,12 +14115,15 @@ bool CanvasPane::Undo() {
     if (m_slotPropEditActive && !m_slotPropEditClosing)
         endSlotPropEdit(false);
     if (m_undoPos == 0) return false;
+    const std::string leaving = m_undoStack[m_undoPos];
     m_undoPos--;
     restoreSnapshot(m_undoStack[m_undoPos]);
+    applyUndoStubTransitions(leaving, m_undoStack[m_undoPos], true);
     m_undoKey.clear();
     m_undoTime = 0.0;
     setStatusHint(u8"已撤销");
     if (m_dirtyFn) m_dirtyFn();   // 撤销同样偏离已保存态
+    regenerateAfterBindingChange("undo");
     return true;
 }
 
@@ -13162,18 +14131,26 @@ bool CanvasPane::Redo() {
     if (m_slotPropEditActive && !m_slotPropEditClosing)
         endSlotPropEdit(false);
     if (m_undoPos + 1 >= m_undoStack.size()) return false;
+    const std::string leaving = m_undoStack[m_undoPos];
     m_undoPos++;
     restoreSnapshot(m_undoStack[m_undoPos]);
+    applyUndoStubTransitions(leaving, m_undoStack[m_undoPos], false);
     m_undoKey.clear();
     m_undoTime = 0.0;
     setStatusHint(u8"已重做");
     if (m_dirtyFn) m_dirtyFn();
+    regenerateAfterBindingChange("redo");
     return true;
 }
 
 void CanvasPane::clearCanvas() {
     if (m_slotPropEditActive && !m_slotPropEditClosing)
         endSlotPropEdit(false);
+    // 设计画布根 context-menu 强绑定先解绑（根控件常驻，菜单随后销毁）
+    if (m_viewport) {
+        Control root = m_viewport->Root();
+        if (root.IsValid()) root.SetPtr(PropertyNames::kPropContextMenu, nullptr);
+    }
     // 画布直显槽先解绑/销毁（借用语义；宿主持有项随后随宿主销毁）
     clearAllSlotGhosts();
     // P0-113：按条目对象收集（不再按 id 去重 ✗）——重复 id 曾致第二项被跳过：
@@ -13209,6 +14186,10 @@ void CanvasPane::clearCanvas() {
     m_items.clear();
     m_ghostSig.clear();           // C4：实例幽灵随画布销毁 ✓
     m_ghostFallback.clear();
+    m_rectDragActive = false;
+    m_rectDragType = 0;
+    m_rectDragId.clear();
+    m_handleProbeDown = false;
     m_statePreviewById.clear();   // P0-114：控件已随清空销毁 ✓
     m_dragId.clear();
     m_dragParentId.clear();
@@ -13388,6 +14369,8 @@ bool CanvasPane::buildFromLayoutJson(const nlohmann::json& layout, bool useViewp
         }
     }
     ensureBenchId();   // P0-112：缺省/冲突时补唯一 bench id ✗
+    rebuildContextMenuTargetsFromFields();   // CR20261211005：节点字段 → 内存映射（保留 bench metadata）
+    bindAllContextMenuTargets();
     expandAllComponentGhosts();   // C4：实例画布内可视化（模板展开 ✗）
     syncToolboxComponents();
     selectItem("");
@@ -13397,29 +14380,62 @@ bool CanvasPane::buildFromLayoutJson(const nlohmann::json& layout, bool useViewp
     return ok;
 }
 
-// 保存 .csd（metadata + layout 整包；layout 为唯一数据源）
-bool CanvasPane::SaveProject(const std::string& path) {
-    if (IsEditingComponent()) { setStatusHint(u8"组件编辑中：请先返回画布"); return false; }
+// .csd JSON（metadata + layout 整包；工程模式写 callbackEntries 且不写旧 handlers/handlerIncludes）
+nlohmann::json CanvasPane::buildCsdDocument() const {
     nlohmann::json csd;
     csd["app"] = "CornerstoneDesigner";
     csd["version"] = 1;
     nlohmann::json meta = { { "canvas", { { "width", m_designW }, { "height", m_designH },
                                            { "title", m_benchTitle } } } };
-    if (!m_handlerBodies.empty()) {   // F4.6：事件生成代码（函数体）随工程保存 ✗
-        nlohmann::json hb = nlohmann::json::object();
-        for (const auto& [k, v] : m_handlerBodies) hb[k] = v;
-        meta["handlers"] = std::move(hb);
+    if (m_hasProject) {
+        meta["callbackEntries"] = m_callbackEntries.is_object()
+                                      ? m_callbackEntries : nlohmann::json::object();
+    } else {
+        if (!m_handlerBodies.empty()) {   // F4.6：旧模式事件生成代码（函数体）随工程保存
+            nlohmann::json hb = nlohmann::json::object();
+            for (const auto& [k, v] : m_handlerBodies) hb[k] = v;
+            meta["handlers"] = std::move(hb);
+        }
+        if (!m_handlerIncludes.empty()) meta["handlerIncludes"] = m_handlerIncludes;   // F4.6
+        if (m_callbackEntries.is_object() && !m_callbackEntries.empty())
+            meta["callbackEntries"] = m_callbackEntries;
     }
-    if (!m_handlerIncludes.empty()) meta["handlerIncludes"] = m_handlerIncludes;   // F4.6 ✗
     if (!m_tooltipCallbacks.empty()) meta["tooltipCallbacks"] = tooltipCallbacksJson();
-    if (!m_contextMenuTargets.empty()) {
+    {
+        // CR20261211005：旧 metadata.contextMenuTargets 仅保留 bench/画布根兼容目标；
+        // 普通控件目标已写入 layout 节点 context-menu-id（无承载根级字段）。
         nlohmann::json ct = nlohmann::json::object();
-        for (const auto& [mid, tid] : m_contextMenuTargets) ct[mid] = tid;
-        meta["contextMenuTargets"] = std::move(ct);
+        for (const auto& [mid, tid] : m_contextMenuTargets)
+            if (!mid.empty() && !tid.empty() && tid == m_benchId) ct[mid] = tid;
+        if (!ct.empty()) meta["contextMenuTargets"] = std::move(ct);
     }
     meta["partMigration"] = m_partMigration;
     csd["metadata"] = std::move(meta);
     csd["layout"] = serializeLayoutJson();
+    return csd;
+}
+
+// 保存 .csd（metadata + layout 整包；layout 为唯一数据源）
+bool CanvasPane::SaveProject(const std::string& path) {
+    if (IsEditingComponent()) { setStatusHint(u8"组件编辑中：请先返回画布"); return false; }
+    const nlohmann::json csd = buildCsdDocument();
+    if (m_hasProject) {
+        // 工程模式：原子写回（UTF-8 无 BOM、LF；写前校验源文档工具负责路径/并发安全）
+        SourceDocument doc;
+        doc.text = csd.dump(2) + "\n";
+        doc.utf8Bom = false;
+        doc.crlf = false;
+        std::string werr;
+        if (!writeSourceDocument(path, doc, werr)) {
+            setStatusHint(u8"保存失败：" + werr);
+            std::printf("[CanvasPane] project save failed: %s (%s)\n", path.c_str(), werr.c_str());
+            return false;
+        }
+        m_projectPath = path;
+        setStatusHint(u8"已保存：" + path);
+        std::printf("[CanvasPane] project saved: %s\n", path.c_str());
+        return true;
+    }
     std::ofstream f(utf8Path(path), std::ios::binary);   // 宽字符路径
     if (!f) {
         setStatusHint(u8"保存失败：无法写入文件");
@@ -13447,6 +14463,7 @@ bool CanvasPane::OpenProject(const std::string& path) {
     std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     nlohmann::json csd;
     try {
+        if (text.rfind("\xEF\xBB\xBF", 0) == 0) text.erase(0, 3);
         csd = nlohmann::json::parse(text);
     } catch (const std::exception& e) {
         std::printf("[CanvasPane] project parse failed: %s\n", e.what());
@@ -13456,24 +14473,57 @@ bool CanvasPane::OpenProject(const std::string& path) {
     if (!csd.contains("layout")) { setStatusHint(u8"打开失败：缺少 layout 段"); return false; }
     const float w = csd.contains("metadata") ? csd["metadata"].value("canvas", nlohmann::json::object()).value("width", 0.0f) : 0.0f;
     const float h = csd.contains("metadata") ? csd["metadata"].value("canvas", nlohmann::json::object()).value("height", 0.0f) : 0.0f;
-    m_benchTitle = csd.contains("metadata")
+    const std::string benchTitle = csd.contains("metadata")
         ? csd["metadata"].value("canvas", nlohmann::json::object()).value("title", std::string()) : std::string();
-    m_handlerBodies.clear();   // F4.6：载入 handler 函数体（缺省空 ✗）
-    m_handlerIncludes = csd.contains("metadata") && csd["metadata"].is_object()
-        ? csd["metadata"].value("handlerIncludes", std::string()) : std::string();
+    const bool projectLoad = m_openingProject;
+    nlohmann::json callbackEntries = nlohmann::json::object();
     if (csd.contains("metadata") && csd["metadata"].is_object() &&
-        csd["metadata"].contains("handlers") && csd["metadata"]["handlers"].is_object())
-        for (auto it = csd["metadata"]["handlers"].begin();
-             it != csd["metadata"]["handlers"].end(); ++it)
-            if (it.value().is_string())
-                m_handlerBodies[it.key()] = it.value().get<std::string>();
-    m_contextMenuTargets.clear();
+        csd["metadata"].contains("callbackEntries") &&
+        csd["metadata"]["callbackEntries"].is_object())
+        callbackEntries = csd["metadata"]["callbackEntries"];
+    std::map<std::string, std::string> handlers;
+    std::string handlerIncludes;
+    if (!projectLoad) {
+        // 旧 .csd 兼容：载入 handler 函数体/头文件包含（缺省空）
+        handlerIncludes = csd.contains("metadata") && csd["metadata"].is_object()
+            ? csd["metadata"].value("handlerIncludes", std::string()) : std::string();
+        if (csd.contains("metadata") && csd["metadata"].is_object() &&
+            csd["metadata"].contains("handlers") && csd["metadata"]["handlers"].is_object())
+            for (auto it = csd["metadata"]["handlers"].begin();
+                 it != csd["metadata"]["handlers"].end(); ++it)
+                if (it.value().is_string())
+                    handlers[it.key()] = it.value().get<std::string>();
+    }
+    // CR20261211005：旧 .csd 的 metadata.contextMenuTargets 兼容读取；
+    // build 先按节点 context-menu-id 重建映射，随后把旧 metadata 迁移为节点字段（bench 根保留 metadata）。
+    std::map<std::string, std::string> legacyContextMenuTargets;
     if (csd.contains("metadata") && csd["metadata"].is_object() &&
         csd["metadata"].contains("contextMenuTargets") &&
         csd["metadata"]["contextMenuTargets"].is_object())
         for (auto it = csd["metadata"]["contextMenuTargets"].begin();
              it != csd["metadata"]["contextMenuTargets"].end(); ++it)
-            if (it.value().is_string()) m_contextMenuTargets[it.key()] = it.value().get<std::string>();
+            if (it.value().is_string())
+                legacyContextMenuTargets[it.key()] = it.value().get<std::string>();
+    // 直接旧 OpenProject 打开 .csd：清理工程模式（保持旧兼容）；OpenProjectDocument 内部经
+    // m_openingProject 走工程模式并保留 callbackEntries。
+    if (!projectLoad) {
+        CloseCodeEditorProject();
+        m_fileWatcher.Reset();
+        m_brokenCallbacks.clear();
+        m_hasProject = false;
+        m_project = ProjectManifest();
+        m_callbackEntries = std::move(callbackEntries);
+    }
+    m_benchTitle = benchTitle;
+    if (projectLoad) {
+        m_callbackEntries = std::move(callbackEntries);
+        m_handlerBodies.clear();
+        m_handlerIncludes.clear();
+    } else {
+        m_handlerBodies = std::move(handlers);
+        m_handlerIncludes = std::move(handlerIncludes);
+    }
+    m_contextMenuTargets.clear();
     m_tooltipCallbacks.clear();
     m_partMigration = csd.contains("metadata") && csd["metadata"].is_object()
         ? csd["metadata"].value("partMigration", 1) : 1;
@@ -13481,6 +14531,7 @@ bool CanvasPane::OpenProject(const std::string& path) {
         setStatusHint(u8"打开失败：layout 无效");
         return false;
     }
+    migrateLegacyContextMenuTargets(legacyContextMenuTargets);
     if (csd.contains("metadata") && csd["metadata"].is_object() &&
         csd["metadata"].contains("tooltipCallbacks") &&
         csd["metadata"]["tooltipCallbacks"].is_object())
@@ -13489,11 +14540,1873 @@ bool CanvasPane::OpenProject(const std::string& path) {
             if (it.value().is_string())
                 m_tooltipCallbacks[it.key()] = it.value().get<std::string>();
     if (w > 0 && h > 0) SetCanvasSize(w, h);
-    for (const auto& [mid, tid] : m_contextMenuTargets) bindContextMenuTarget(mid);
+    bindAllContextMenuTargets();
     resetUndo();   // F2.5：打开文档 = 新撤销基线
     m_projectPath = path;
     setStatusHint(u8"已打开：" + path);
     std::printf("[CanvasPane] project opened: %s\n", path.c_str());
+    return true;
+}
+
+// ══════════════════ 设计 21 阶段 1：工程模式 / 回调入口 / 生成胶水 ══════════════════
+
+namespace {
+
+std::string d21Lower(std::string s) {
+    for (char& c : s)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return s;
+}
+
+bool d21RelUnder(const std::string& relNorm, const std::string& rootNorm) {
+    if (relNorm.empty() || rootNorm.empty()) return false;
+    const std::string f = d21Lower(relNorm);
+    const std::string r = d21Lower(rootNorm);
+    if (f == r) return true;
+    return f.size() > r.size() && f.compare(0, r.size(), r) == 0 && f[r.size()] == '/';
+}
+
+std::string d21ExtLower(const std::string& rel) {
+    const size_t slash = rel.find_last_of('/');
+    const size_t dot = rel.find_last_of('.');
+    if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return {};
+    return d21Lower(rel.substr(dot));
+}
+
+const char* d21SignatureForKind(const std::string& kind) {
+    return kind == "tooltip" ? "const char*(const UITooltipContext*)" : "void(UIControlHandle, void*)";
+}
+
+bool d21IsReservedHandlerName(const std::string& n) {
+    static const std::set<std::string> kReserved = {
+        "g_inst", "g_ui", "g_cs_host_api", "cs_register_event_actions",
+        "cs_apply_runtime_bindings", "cs_tooltip_provider", "cs_detail_set_ptr_checked",
+        "UITooltipContext", "CsGeneratedHostApi", "Control", "ControlState", "Event", "UICornerstone",
+        "UIWindowFlags", "UIEvent", "UIEventType", "UIEventDropFile", "UIEventData",
+        "UIEventCallback", "UIInstance", "UIContext", "UIControlHandle", "UIWindowHandle",
+        "UIRenderDeviceHandle", "UIInputBackendHandle", "UITextRendererHandle",
+        "UIResourceProviderHandle", "UIFontHandle", "UITextHandle", "UITextureHandle",
+        "UIActionCallback", "UITooltipProviderCallback", "UIColor", "UIStateColor",
+        "UIRect", "UIInstanceConfig", "UIBackendCallbacks", "UIListCellControlLayout",
+        "UIDragPayload", "UIDropHint", "PropertyNames", "main", "std", "NULL", "size_t",
+        "uint8_t", "uint16_t", "uint32_t", "uint64_t", "int8_t", "int16_t", "int32_t",
+        "int64_t", "uintptr_t", "intptr_t", "bool", "wchar_t", "char16_t", "char32_t",
+        "nullptr", "true", "false", "FILE", "printf", "fprintf", "sprintf", "snprintf",
+        "vprintf", "puts", "putchar", "fopen", "fclose", "fread", "fwrite", "malloc",
+        "calloc", "realloc", "free", "memcpy", "memmove", "memset", "memcmp", "strlen",
+        "strcmp", "strncmp", "strcpy", "strncpy", "strcat", "strncat", "strchr", "strstr",
+        "min", "max", "abs", "atoi", "atof", "exit", "abort", "assert", "offsetof",
+        "INT_MAX", "INT_MIN", "UINT_MAX",
+    };
+    if (kReserved.count(n) != 0) return true;
+    if (n.rfind("UICornerstone_", 0) == 0) return true;
+    return false;
+}
+
+bool d21ValidHandlerForProject(const std::string& handler, std::string& err) {
+    if (handler.empty() || !isValidCIdentifier(handler)) {
+        err = u8"回调符号非法（不是合法 C 标识符）：" + handler;
+        return false;
+    }
+    if (d21IsReservedHandlerName(handler)) {
+        err = u8"回调符号与保留/引擎符号冲突：" + handler;
+        return false;
+    }
+    if (handler.rfind("_comp_", 0) == 0) {
+        err = u8"组件模板占位符号不登记为宿主回调：" + handler;
+        return false;
+    }
+    return true;
+}
+
+bool d21ReadRawFile(const std::string& abs, std::string& bytes) {
+    std::ifstream f(utf8Path(abs), std::ios::binary);
+    if (!f) return false;
+    bytes.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return true;
+}
+
+std::string d21NormalizeNewlines(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (in[i] == '\r') {
+            if (i + 1 < in.size() && in[i + 1] == '\n') ++i;
+            out.push_back('\n');
+        } else {
+            out.push_back(in[i]);
+        }
+    }
+    return out;
+}
+
+// 判断 current 是否等于 base，或 base 之后仅追加了设计器默认函数桩（未改写、无其它内容）。
+// 用于撤销删除默认桩时允许链式“删除→添加→撤销添加→撤销删除”保留合法追加。
+bool d21SuffixIsDesignerDefaultStubs(const std::string& base, const std::string& cur) {
+    if (cur.size() < base.size()) return false;
+    if (cur.compare(0, base.size(), base) != 0) return false;
+    const std::string rawSuffix = cur.substr(base.size());
+    if (rawSuffix.empty()) return true;
+    std::string norm = d21NormalizeNewlines(rawSuffix);
+    if (norm.rfind("\xEF\xBB\xBF", 0) == 0) return false;   // 追加段不应含 BOM
+    auto trimWs = [](std::string s) {
+        while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ' || s.back() == '\t'))
+            s.pop_back();
+        return s;
+    };
+    const std::vector<SourceFunction> fns = listFunctions(norm);
+    if (fns.empty()) {
+        for (char c : norm)
+            if (c != ' ' && c != '\t' && c != '\n' && c != '\r') return false;
+        return true;
+    }
+    std::vector<char> covered(norm.size(), 0);
+    std::set<std::string> seen;
+    for (const auto& fn : fns) {
+        if (fn.defStart >= fn.defEnd || fn.defEnd > norm.size()) return false;
+        if (!seen.insert(fn.name).second) return false;
+        const std::string got = trimWs(norm.substr(fn.defStart, fn.defEnd - fn.defStart));
+        const std::string ev = trimWs(defaultStubText(fn.name, CallbackKind::Event));
+        const std::string tip = trimWs(defaultStubText(fn.name, CallbackKind::Tooltip));
+        if (got != ev && got != tip) return false;
+        for (size_t i = fn.defStart; i < fn.defEnd; ++i) covered[i] = 1;
+    }
+    for (size_t i = 0; i < norm.size(); ++i) {
+        if (covered[i]) continue;
+        const char c = norm[i];
+        if (c != ' ' && c != '\t' && c != '\n' && c != '\r') return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+std::string CanvasPane::ProjectDisplayName() const {
+    if (m_hasProject) return m_project.name;
+    if (!m_projectPath.empty()) {
+        std::error_code ec;
+        const auto p = std::filesystem::u8path(m_projectPath);
+        const std::string fn = p.filename().u8string();
+        if (!fn.empty()) return fn;
+    }
+    return std::string();
+}
+
+// 转换旧 .csd 时的新工程名默认值：优先旧文件名去扩展名，其次画布标题，最后 MyProject。
+std::string CanvasPane::SuggestedConvertProjectName() const {
+    if (m_hasProject) return m_project.name;
+    if (!m_projectPath.empty()) {
+        std::error_code ec;
+        const auto p = std::filesystem::u8path(m_projectPath);
+        const std::string stem = p.stem().u8string();
+        if (!stem.empty()) return stem;
+    }
+    if (!m_benchTitle.empty()) return m_benchTitle;
+    return std::string("MyProject");
+}
+
+std::string CanvasPane::ValidatorExePath() const {
+    return resolveValidatorExeForRoot(m_hasProject ? m_project.projectRoot : std::string());
+}
+
+std::string CanvasPane::resolveValidatorExeForRoot(const std::string& projectRoot) const {
+    namespace fs = std::filesystem;
+    std::vector<std::string> candidates;
+    auto add = [&](const std::string& base, const std::string& rel) {
+        if (!base.empty()) candidates.push_back(base + "/" + rel);
+    };
+    auto check = [&](std::string& out) -> bool {
+        for (const auto& c : candidates) {
+            std::error_code ec;
+            const auto p = utf8Path(c);
+            if (!fs::is_regular_file(p, ec) || ec) continue;
+            std::error_code ec2;
+            const auto abs = fs::absolute(p, ec2);
+            if (ec2) { out = c; return true; }
+            out = abs.lexically_normal().generic_u8string();
+            return true;
+        }
+        return false;
+    };
+    if (!m_shareDir.empty()) {
+        add(m_shareDir, "tools/validate_layout.exe");
+        add(m_shareDir + "/..", "tools/validate_layout.exe");
+        add(m_shareDir + "/../..", "tools/validate_layout.exe");
+        add(m_shareDir + "/../../..", "subModules/UICornerstone/tools/validate_layout.exe");
+        add(m_shareDir + "/../../../..", "subModules/UICornerstone/tools/validate_layout.exe");
+    }
+    if (!projectRoot.empty()) add(projectRoot, "tools/validate_layout.exe");
+    std::error_code ecCwd;
+    const auto cwd = fs::current_path(ecCwd);
+    if (!ecCwd) {
+        const std::string cwdU8 = cwd.generic_u8string();
+        add(cwdU8, "subModules/UICornerstone/tools/validate_layout.exe");
+        add(cwdU8 + "/../..", "subModules/UICornerstone/tools/validate_layout.exe");
+        add(cwdU8 + "/../../..", "subModules/UICornerstone/tools/validate_layout.exe");
+        add(cwdU8, "tools/validate_layout.exe");
+    }
+    std::string out;
+    if (check(out)) return out;
+    return {};
+}
+
+void CanvasPane::clearProjectState() {
+    CloseCodeEditorProject();
+    m_fileWatcher.Reset();
+    m_brokenCallbacks.clear();
+    m_hasProject = false;
+    m_project = ProjectManifest();
+    m_callbackEntries = nlohmann::json::object();
+    m_openingProject = false;
+}
+
+CanvasPane::CanvasStateSnapshot CanvasPane::captureCanvasState() const {
+    CanvasStateSnapshot s;
+    s.hasProject = m_hasProject;
+    s.project = m_project;
+    s.callbackEntries = m_callbackEntries;
+    s.projectPath = m_projectPath;
+    s.benchTitle = m_benchTitle;
+    s.designW = m_designW;
+    s.designH = m_designH;
+    s.layout = serializeLayoutJson();
+    s.tooltipCallbacks = m_tooltipCallbacks;
+    s.contextMenuTargets = m_contextMenuTargets;
+    s.partMigration = m_partMigration;
+    s.handlerIncludes = m_handlerIncludes;
+    s.handlerBodies = m_handlerBodies;
+    s.selectedId = m_selectedId;
+    s.undoStack = m_undoStack;
+    s.undoPos = m_undoPos;
+    s.undoKey = m_undoKey;
+    s.undoTime = m_undoTime;
+    s.pendingRemovedStubs = m_pendingRemovedStubs;
+    if (m_codeEditorProjectOpen) {
+        s.codeEditorOpened = true;
+        s.codeEditorVisible = m_codeEditor.IsOpen();
+        s.codeEditorActive = m_codeEditor.ActivePath();
+        s.codeEditorTabs = m_codeEditor.OpenTabs();
+        for (const auto& rel : s.codeEditorTabs) {
+            s.codeEditorTexts.push_back({ rel, m_codeEditor.TextOf(rel) });
+            if (m_codeEditor.IsDirty(rel)) s.codeEditorDirty.push_back(rel);
+        }
+    }
+    return s;
+}
+
+void CanvasPane::restoreCanvasState(const CanvasStateSnapshot& s) {
+    CloseCodeEditorProject();
+    m_fileWatcher.Reset();
+    m_brokenCallbacks.clear();
+    m_openingProject = false;
+    m_hasProject = s.hasProject;
+    m_project = s.project;
+    m_callbackEntries = s.callbackEntries;
+    m_projectPath = s.projectPath;
+    m_benchTitle = s.benchTitle;
+    m_partMigration = s.partMigration;
+    m_handlerIncludes = s.handlerIncludes;
+    m_handlerBodies = s.handlerBodies;
+    {
+        UndoSuspendGuard guard(m_undoSuspended);
+        buildFromLayoutJson(s.layout, true);
+        m_benchTitle = s.benchTitle;
+        if (s.designW > 0.0f && s.designH > 0.0f) SetCanvasSize(s.designW, s.designH);
+        // buildFromLayoutJson 会从节点字段重建 contextMenuTargets；恢复快照中的完整映射
+        // （含 bench 根 metadata 目标），并恢复 tooltip 绑定。
+        m_contextMenuTargets = s.contextMenuTargets;
+        m_tooltipCallbacks = s.tooltipCallbacks;
+        bindAllContextMenuTargets();
+        if (!s.selectedId.empty() && findModel(s.selectedId)) selectItem(s.selectedId);
+        else selectItem("");
+    }
+    refreshEventPanel();
+    refreshStatusRight();
+    m_undoStack = s.undoStack;
+    m_undoPos = s.undoPos;
+    m_undoKey = s.undoKey;
+    m_undoTime = s.undoTime;
+    m_pendingRemovedStubs = s.pendingRemovedStubs;
+    if (s.codeEditorOpened && m_hasProject) {
+        if (OpenCodeEditor()) {
+            for (const auto& kv : s.codeEditorTexts) {
+                std::string err;
+                if (!m_codeEditor.HasTab(kv.first)) m_codeEditor.OpenFile(kv.first, "", err);
+                if (m_codeEditor.HasTab(kv.first) && m_codeEditor.TextOf(kv.first) != kv.second)
+                    m_codeEditor.SetText(kv.first, kv.second);
+            }
+            if (!s.codeEditorActive.empty()) m_codeEditor.SetActive(s.codeEditorActive);
+            if (!s.codeEditorVisible) m_codeEditor.Hide();
+        }
+    }
+    if (m_hasProject) {
+        std::string ceErr;
+        if (!EnsureCodeEditorProject(false, ceErr))
+            std::printf("[CanvasPane] workspace editor project restore attach failed: %s\n", ceErr.c_str());
+    }
+    configureProjectWatcher();
+    if (m_sourceDirtyFn) m_sourceDirtyFn();
+}
+
+bool CanvasPane::validateLayoutForOpen(const nlohmann::json& layout, std::string& err) const {
+    err.clear();
+    if (!layout.is_object()) {
+        err = u8"layout 必须是对象";
+        return false;
+    }
+    const bool hasControls = layout.contains("controls") && layout["controls"].is_array();
+    const bool hasDialogs = layout.contains("dialogs") && layout["dialogs"].is_array();
+    if (!hasControls && !hasDialogs) {
+        err = u8"layout 缺少 controls/dialogs 数组";
+        return false;
+    }
+    const nlohmann::json comps = layout.contains("components") && layout["components"].is_object()
+        ? layout["components"] : nlohmann::json::object();
+    std::function<bool(const nlohmann::json&, const std::string&)> checkNode =
+        [&](const nlohmann::json& node, const std::string& where) -> bool {
+        if (!node.is_object()) {
+            err = u8"layout 控件节点不是对象：" + where;
+            return false;
+        }
+        if (node.contains("_compGhost")) return true;
+        const std::string type = node.value("type", std::string());
+        if (type.empty()) {
+            err = u8"layout 控件缺少 type：" + where;
+            return false;
+        }
+        const bool known = !toolboxIdOf(type).empty() ||
+                           (comps.is_object() && comps.contains(type));
+        if (!known) {
+            err = u8"layout 含未知控件类型：" + type + u8"（" + where + u8"）";
+            return false;
+        }
+        const std::string id = node.value("id", std::string());
+        const std::string tag = where + "/" + (id.empty() ? type : id);
+        if (node.contains("children")) {
+            if (!node["children"].is_array()) {
+                err = u8"layout children 必须是数组：" + tag;
+                return false;
+            }
+            for (const auto& c : node["children"])
+                if (!checkNode(c, tag)) return false;
+        }
+        if (type == "tab-control" && node.contains("tabs")) {
+            if (!node["tabs"].is_array()) {
+                err = u8"layout tabs 必须是数组：" + tag;
+                return false;
+            }
+            for (const auto& t : node["tabs"]) {
+                if (!t.is_object()) {
+                    err = u8"layout tab 项必须是对象：" + tag;
+                    return false;
+                }
+                if (t.contains("page")) {
+                    nlohmann::json page = t["page"];
+                    if (page.is_object() && page.value("type", std::string()).empty())
+                        page["type"] = "panel";
+                    if (!checkNode(page, tag + "/tab")) return false;
+                }
+            }
+        }
+        return true;
+    };
+    if (hasControls) {
+        for (size_t i = 0; i < layout["controls"].size(); ++i)
+            if (!checkNode(layout["controls"][i], "controls[" + std::to_string(i) + "]"))
+                return false;
+    }
+    if (hasDialogs) {
+        for (size_t i = 0; i < layout["dialogs"].size(); ++i)
+            if (!checkNode(layout["dialogs"][i], "dialogs[" + std::to_string(i) + "]"))
+                return false;
+    }
+    return true;
+}
+
+bool CanvasPane::validateRuntimeLayoutStrictText(const std::string& layoutText,
+                                                 const std::string& validatorExe,
+                                                 std::string& err) const {
+    err.clear();
+    if (validatorExe.empty()) {
+        err = u8"找不到 validate_layout.exe（strict 校验门禁不可用）";
+        return false;
+    }
+    std::string tmpDir;
+    if (m_hasProject && !m_project.generated.outputDir.empty()) {
+        std::string outAbs, e;
+        if (m_project.resolvePath(m_project.generated.outputDir, outAbs, e)) {
+            std::error_code ec;
+            std::filesystem::create_directories(utf8Path(outAbs), ec);
+            if (!ec) tmpDir = outAbs;
+        }
+    }
+    if (tmpDir.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(utf8Path("Temp"), ec);
+        tmpDir = "Temp";
+    }
+    static unsigned long long seq = 0;
+    ++seq;
+    const std::string tmpPath = tmpDir + "/.strict_layout_" +
+        std::to_string(reinterpret_cast<std::uintptr_t>(static_cast<const void*>(this))) + "_" +
+        std::to_string(seq) + ".json";
+    SourceDocument doc;
+    doc.text = layoutText;
+    doc.utf8Bom = false;
+    doc.crlf = false;
+    std::string werr;
+    if (!writeSourceDocument(tmpPath, doc, werr)) {
+        err = u8"无法写 strict 校验临时布局：" + werr;
+        return false;
+    }
+    std::string log, serr;
+    const bool ok = validateLayoutStrict(tmpPath, validatorExe, log, serr);
+    std::error_code ecRm;
+    std::filesystem::remove(utf8Path(tmpPath), ecRm);
+    if (!ok) {
+        err = serr.empty() ? std::string(u8"派生布局 strict 校验失败") : serr;
+        return false;
+    }
+    return true;
+}
+
+bool CanvasPane::validateProjectArtifacts(std::string& err) const {
+    err.clear();
+    if (!m_hasProject) {
+        err = u8"当前不是工程模式";
+        return false;
+    }
+    if (!m_project.validate(err)) return false;
+    nlohmann::json derived = runtimeLayoutJson(serializeLayoutJson(true));
+    if (!validateDerivedLayoutJson(derived, err)) return false;
+
+    std::vector<std::string> issues;
+    auto addIssue = [&](const std::string& s) { if (!s.empty()) issues.push_back(s); };
+    std::map<std::string, std::string> expected;   // handler -> kind
+    auto requireBinding = [&](const std::string& handler, const std::string& kind,
+                              const std::string& where) {
+        std::string herr;
+        if (!d21ValidHandlerForProject(handler, herr)) {
+            addIssue(herr + u8"（" + where + u8"）");
+            return;
+        }
+        const auto it = expected.find(handler);
+        if (it != expected.end()) {
+            addIssue(u8"回调符号重复绑定（须全局唯一）：" + handler + u8"（" + where + u8"）");
+            return;
+        }
+        expected[handler] = kind;
+    };
+    for (const auto& b : collectEventBindings()) {
+        if (b.handler.empty()) {
+            addIssue(u8"事件绑定缺少 handler：" + b.controlId + u8":" + b.jsonEvent);
+            continue;
+        }
+        requireBinding(b.handler, "event", u8"事件 " + b.controlId + u8":" + b.jsonEvent);
+    }
+    for (const auto& kv : m_tooltipCallbacks) {
+        bool ctrlExists = false;
+        for (const auto& it : m_items)
+            if (it.model && it.model->props.id == kv.first) { ctrlExists = true; break; }
+        if (!ctrlExists) continue;   // 控件已删除/失效绑定
+        if (kv.second.empty()) {
+            addIssue(u8"Tooltip 绑定缺少 handler：" + kv.first);
+            continue;
+        }
+        requireBinding(kv.second, "tooltip", u8"Tooltip " + kv.first);
+    }
+
+    if (!m_callbackEntries.is_object()) {
+        addIssue(u8"metadata.callbackEntries 必须是对象");
+    } else {
+        const std::string generatedRoot = normalizeRelativePath(m_project.generated.outputDir);
+        const std::string buildRoot = normalizeRelativePath(m_project.build.outputDir);
+        for (auto it = m_callbackEntries.begin(); it != m_callbackEntries.end(); ++it) {
+            const std::string handler = it.key();
+            const auto& rec = it.value();
+            std::string herr;
+            if (!d21ValidHandlerForProject(handler, herr)) addIssue(herr);
+            if (!rec.is_object()) {
+                addIssue(u8"callbackEntries 记录不是对象：" + handler);
+                continue;
+            }
+            const std::string kind = rec.value("kind", std::string());
+            if (kind != "event" && kind != "tooltip") {
+                addIssue(u8"callbackEntries kind 非法：" + handler + u8" -> " + kind);
+            }
+            const std::string sig = rec.contains("signature") && rec["signature"].is_string()
+                ? rec["signature"].get<std::string>() : std::string();
+            if (sig.empty()) addIssue(u8"callbackEntries 缺少 signature：" + handler);
+            else if (kind == "event" || kind == "tooltip") {
+                if (sig != d21SignatureForKind(kind))
+                    addIssue(u8"callbackEntries signature 与 kind 不符：" + handler);
+            }
+            const std::string rawFile = rec.contains("file") && rec["file"].is_string()
+                ? rec["file"].get<std::string>() : std::string();
+            const std::string file = normalizeRelativePath(rawFile);
+            if (file.empty()) {
+                addIssue(u8"callbackEntries 文件路径非法：" + handler + u8" -> " + rawFile);
+                continue;
+            }
+            bool underRoot = false;
+            for (const auto& sr : m_project.sourceRoots) {
+                const std::string nroot = normalizeRelativePath(sr);
+                if (!nroot.empty() && d21RelUnder(file, nroot)) { underRoot = true; break; }
+            }
+            if (!underRoot) addIssue(u8"回调入口文件不在源码根内：" + handler + u8" -> " + file);
+            if ((!generatedRoot.empty() && d21RelUnder(file, generatedRoot)) ||
+                (!buildRoot.empty() && d21RelUnder(file, buildRoot)))
+                addIssue(u8"回调入口文件位于生成/构建输出范围：" + handler + u8" -> " + file);
+            const std::string ext = d21ExtLower(file);
+            if (ext != ".c" && ext != ".cpp" && ext != ".h" && ext != ".hpp")
+                addIssue(u8"回调入口文件扩展名非法：" + file);
+            std::string abs, rerr;
+            if (!m_project.resolvePath(file, abs, rerr)) {
+                addIssue(u8"回调入口文件路径越界：" + handler + u8"：" + rerr);
+                continue;
+            }
+            SourceDocument doc;
+            std::string derr;
+            if (!readSourceDocument(abs, doc, derr)) {
+                addIssue(u8"回调入口源文件不存在或不可读：" + file + u8"：" + derr);
+                continue;
+            }
+            SourceFunction fn;
+            std::string ferr;
+            if (!findFunctionDefinition(doc.text, handler, fn, ferr)) {
+                addIssue(u8"回调入口函数定义缺失：" + handler + u8"（" + file + u8"）：" + ferr);
+                continue;
+            }
+            if (kind == "event" || kind == "tooltip") {
+                const CallbackKind ck = kind == "tooltip" ? CallbackKind::Tooltip : CallbackKind::Event;
+                std::string reason;
+                if (!matchCallbackSignature(fn, ck, reason))
+                    addIssue(u8"回调入口签名不符：" + handler + u8"（" + file + u8"）：" + reason);
+            }
+        }
+        for (const auto& kv : expected) {
+            if (!m_callbackEntries.contains(kv.first)) {
+                addIssue(u8"缺少回调入口记录：" + kv.first);
+                continue;
+            }
+            const auto& rec = m_callbackEntries[kv.first];
+            if (!rec.is_object()) continue;
+            const std::string kind = rec.value("kind", std::string());
+            if (kind != kv.second)
+                addIssue(u8"回调入口 kind 与绑定不符：" + kv.first + u8"（绑定 " + kv.second +
+                         u8"，记录 " + kind + u8"）");
+        }
+    }
+    if (!issues.empty()) {
+        err = u8"工程校验失败（" + std::to_string(issues.size()) + u8" 项）：";
+        for (size_t i = 0; i < issues.size(); ++i) {
+            if (i) err += u8"；";
+            err += issues[i];
+        }
+        return false;
+    }
+    return true;
+}
+
+bool CanvasPane::projectCallbackEntryValid(const std::string& handler,
+                                           const std::string& expectedKind,
+                                           std::string& err) const {
+    err.clear();
+    if (!m_callbackEntries.is_object() || !m_callbackEntries.contains(handler)) {
+        err = u8"缺少回调入口记录：" + handler;
+        return false;
+    }
+    const auto& rec = m_callbackEntries[handler];
+    if (!rec.is_object()) {
+        err = u8"回调入口记录损坏：" + handler;
+        return false;
+    }
+    const std::string kind = rec.value("kind", std::string());
+    if (kind != "event" && kind != "tooltip") {
+        err = u8"回调入口 kind 非法：" + handler + u8" -> " + kind;
+        return false;
+    }
+    if (!expectedKind.empty() && kind != expectedKind) {
+        err = u8"回调入口 kind 不匹配：" + handler + u8"（期望 " + expectedKind + u8"，记录 " + kind + u8"）";
+        return false;
+    }
+    const std::string sig = rec.value("signature", std::string());
+    if (sig != d21SignatureForKind(kind)) {
+        err = u8"回调入口 signature 不符：" + handler;
+        return false;
+    }
+    const std::string file = normalizeRelativePath(rec.value("file", std::string()));
+    if (file.empty()) {
+        err = u8"回调入口文件路径非法：" + handler;
+        return false;
+    }
+    std::string abs, rerr;
+    if (!m_project.resolvePath(file, abs, rerr)) {
+        err = u8"回调入口文件越界：" + rerr;
+        return false;
+    }
+    SourceDocument doc;
+    std::string derr;
+    if (!readSourceDocument(abs, doc, derr)) {
+        err = u8"回调源文件不存在或不可读：" + file + u8"：" + derr;
+        return false;
+    }
+    SourceFunction fn;
+    std::string ferr;
+    if (!findFunctionDefinition(doc.text, handler, fn, ferr)) {
+        err = u8"回调入口函数定义缺失（broken）：" + handler + u8"（" + file + u8"）：" + ferr;
+        return false;
+    }
+    const CallbackKind ck = kind == "tooltip" ? CallbackKind::Tooltip : CallbackKind::Event;
+    std::string reason;
+    if (!matchCallbackSignature(fn, ck, reason)) {
+        err = u8"回调入口签名不符（broken）：" + handler + u8"（" + file + u8"）：" + reason;
+        return false;
+    }
+    return true;
+}
+
+bool CanvasPane::prepareProjectBindingHandler(const std::string& handler,
+                                              const std::string& kind,
+                                              std::string& err) {
+    err.clear();
+    if (!m_hasProject || IsEditingComponent()) return true;
+    if (kind != "event" && kind != "tooltip") {
+        err = u8"回调入口 kind 非法：" + kind;
+        return false;
+    }
+    if (!d21ValidHandlerForProject(handler, err)) return false;
+    if (!m_callbackEntries.is_object()) m_callbackEntries = nlohmann::json::object();
+    if (m_callbackEntries.contains(handler)) {
+        const auto& rec = m_callbackEntries[handler];
+        if (!rec.is_object()) {
+            err = u8"已有回调入口记录损坏：" + handler;
+            return false;
+        }
+        const std::string existingKind = rec.value("kind", std::string("event"));
+        if (existingKind != kind) {
+            err = u8"回调入口已登记为 " + existingKind + u8"，不能作为 " + kind + u8" 使用：" + handler;
+            return false;
+        }
+        const std::string file = normalizeRelativePath(rec.value("file", std::string()));
+        if (file.empty()) {
+            err = u8"已有回调入口文件路径非法：" + handler;
+            return false;
+        }
+        std::string abs;
+        if (!m_project.resolvePath(file, abs, err)) return false;
+        const CallbackKind ck = kind == "tooltip" ? CallbackKind::Tooltip : CallbackKind::Event;
+        bool appended = false;
+        if (!appendMissingStub(abs, handler, ck, err, &appended)) return false;
+        m_callbackEntries[handler]["file"] = file;
+        m_callbackEntries[handler]["kind"] = kind;
+        m_callbackEntries[handler]["signature"] = d21SignatureForKind(kind);
+        updateWatcherCallbackFiles();
+        if (appended) notifyHostSourceWrite(file);
+        return true;
+    }
+    const std::string rel = projectEventsSourceRel(m_project.language);
+    std::string abs;
+    if (!m_project.resolvePath(rel, abs, err)) return false;
+    const CallbackKind ck = kind == "tooltip" ? CallbackKind::Tooltip : CallbackKind::Event;
+    bool appended = false;
+    if (!appendMissingStub(abs, handler, ck, err, &appended)) return false;
+    nlohmann::json rec = nlohmann::json::object();
+    rec["file"] = rel;
+    rec["kind"] = kind;
+    rec["signature"] = d21SignatureForKind(kind);
+    m_callbackEntries[handler] = std::move(rec);
+    updateWatcherCallbackFiles();
+    if (appended) notifyHostSourceWrite(rel);
+    return true;
+}
+
+bool CanvasPane::projectHandlerReferenced(const std::string& handler) const {
+    if (handler.empty()) return false;
+    for (const auto& b : collectEventBindings())
+        if (b.handler == handler) return true;
+    for (const auto& kv : m_tooltipCallbacks)
+        if (kv.second == handler) return true;
+    return false;
+}
+
+bool CanvasPane::scanProjectSourceReference(const std::string& handler,
+                                            const std::string& excludeRel) const {
+    if (handler.empty() || !m_hasProject) return false;
+    const std::string excludeNorm = normalizeRelativePath(excludeRel);
+    const std::string generatedRoot = normalizeRelativePath(m_project.generated.outputDir);
+    const std::string buildRoot = normalizeRelativePath(m_project.build.outputDir);
+    std::set<std::string> rels;
+    auto addFileRel = [&](const std::string& relRaw) {
+        const std::string rel = normalizeRelativePath(relRaw);
+        if (rel.empty()) return;
+        if (d21RelUnder(rel, excludeNorm)) return;
+        if (!generatedRoot.empty() && d21RelUnder(rel, generatedRoot)) return;
+        if (!buildRoot.empty() && d21RelUnder(rel, buildRoot)) return;
+        const std::string ext = d21ExtLower(rel);
+        if (ext != ".c" && ext != ".cpp" && ext != ".h" && ext != ".hpp") return;
+        rels.insert(rel);
+    };
+    auto scanRoot = [&](const std::string& rootRelRaw) {
+        const std::string rootRel = normalizeRelativePath(rootRelRaw);
+        if (rootRel.empty()) return;
+        std::string rootAbs, rerr;
+        if (!resolveProjectPath(m_project.projectRoot, rootRel, rootAbs, rerr)) return;
+        std::error_code ec;
+        if (!std::filesystem::is_directory(utf8Path(rootAbs), ec) || ec) return;
+        std::filesystem::recursive_directory_iterator it(
+            utf8Path(rootAbs), std::filesystem::directory_options::skip_permission_denied, ec);
+        if (ec) return;
+        const std::filesystem::recursive_directory_iterator end;
+        for (; it != end; it.increment(ec)) {
+            if (ec) { ec.clear(); continue; }
+            std::error_code ec2;
+            if (!it->is_regular_file(ec2) || ec2) continue;
+            std::string rel, errRel;
+            if (!m_project.relativePath(it->path().generic_u8string(), rel, errRel)) continue;
+            addFileRel(rel);
+        }
+    };
+    for (const auto& sr : m_project.sourceRoots) scanRoot(sr);
+    scanRoot("include");
+    if (m_callbackEntries.is_object()) {
+        for (auto it = m_callbackEntries.begin(); it != m_callbackEntries.end(); ++it)
+            if (it.value().is_object() && it.value().contains("file") &&
+                it.value()["file"].is_string())
+                addFileRel(it.value()["file"].get<std::string>());
+    }
+    for (const auto& rel : rels) {
+        std::string abs, rerr;
+        if (!m_project.resolvePath(rel, abs, rerr)) continue;
+        SourceDocument doc;
+        std::string derr;
+        if (readSourceDocument(abs, doc, derr)) {
+            if (sourceContainsIdentifier(doc.text, handler)) return true;
+            continue;
+        }
+        std::string raw;
+        if (d21ReadRawFile(abs, raw) && sourceContainsIdentifier(raw, handler)) return true;
+    }
+    return false;
+}
+
+void CanvasPane::removeProjectCallbackIfUnused(const std::string& handler) {
+    if (!m_hasProject || IsEditingComponent() || handler.empty()) return;
+    if (!m_callbackEntries.is_object() || !m_callbackEntries.contains(handler)) return;
+    if (projectHandlerReferenced(handler)) return;
+    const nlohmann::json rec = m_callbackEntries[handler];
+    m_callbackEntries.erase(handler);
+    updateWatcherCallbackFiles();
+    if (!rec.is_object()) return;
+    const std::string cbKind = rec.value("kind", std::string("event"));
+    const std::string file = normalizeRelativePath(rec.value("file", std::string()));
+    if (file.empty()) return;
+    std::string abs, rerr;
+    if (!m_project.resolvePath(file, abs, rerr)) return;
+    if (scanProjectSourceReference(handler, file)) {
+        std::printf("[CanvasPane] callback source kept (referenced elsewhere): %s (%s)\n",
+                    handler.c_str(), file.c_str());
+        setStatusHint(u8"已删除最后绑定；回调函数仍被其他源码引用，已保留：" + handler);
+        return;
+    }
+    DeleteStubResult r = deleteDefaultStubIfUnused(abs, handler);
+    if (r.deleted) {
+        std::printf("[CanvasPane] default callback stub deleted: %s (%s)\n",
+                    handler.c_str(), file.c_str());
+        nlohmann::json item = nlohmann::json::object();
+        item["handler"] = handler;
+        item["file"] = file;
+        item["kind"] = cbKind;
+        m_pendingRemovedStubs.push_back(std::move(item));
+        notifyHostSourceWrite(file);
+    } else if (r.error || r.conflict || r.keptNonDefault || r.keptReferenced) {
+        std::printf("[CanvasPane] callback source kept (%s): %s (%s)\n",
+                    r.reason.c_str(), handler.c_str(), file.c_str());
+        if (r.error || r.conflict)
+            setStatusHint(u8"回调绑定已删除，但源码清理失败：" + handler + u8"：" + r.reason);
+        else
+            setStatusHint(u8"回调绑定已删除；源码函数保留：" + handler + u8"（" + r.reason + u8"）");
+    }
+}
+
+void CanvasPane::cleanupUnreferencedProjectCallbacks() {
+    if (!m_hasProject || IsEditingComponent()) return;
+    if (!m_callbackEntries.is_object()) return;
+    std::vector<std::string> keys;
+    for (auto it = m_callbackEntries.begin(); it != m_callbackEntries.end(); ++it)
+        keys.push_back(it.key());
+    for (const auto& h : keys)
+        if (!projectHandlerReferenced(h)) removeProjectCallbackIfUnused(h);
+}
+
+void CanvasPane::regenerateAfterBindingChange(const char* context) {
+    if (!m_hasProject || IsEditingComponent()) return;
+    std::string err;
+    bool conflict = false;
+    if (!RegenerateProjectArtifacts(err, &conflict)) {
+        std::printf("[CanvasPane] regenerate after %s failed: %s\n",
+                    context ? context : "binding", err.c_str());
+        setStatusHint(u8"绑定已更新，但生成物未更新：" + err);
+    }
+}
+
+void CanvasPane::applyUndoStubTransitions(const std::string& leavingSnap,
+                                          const std::string& targetSnap, bool undo) {
+    if (!m_hasProject) return;
+    auto groupsOf = [](const std::string& snapText) {
+        std::vector<nlohmann::json> out;
+        const nlohmann::json j = nlohmann::json::parse(snapText, nullptr, false);
+        if (j.is_object() && j.contains("removedStubs") && j["removedStubs"].is_array())
+            for (const auto& g : j["removedStubs"])
+                if (g.is_object()) out.push_back(g);
+        return out;
+    };
+    if (undo) {
+        // 撤销“删除默认桩绑定”：离开的 S1 记录按文件分组的删除后最终内容基线；
+        // 当前文件等于基线或仅追加了设计器默认桩时，一次恢复该组全部缺失桩；外部修改则整组跳过并提示 broken。
+        for (const auto& g : groupsOf(leavingSnap)) {
+            const std::string file = normalizeRelativePath(g.value("file", std::string()));
+            if (file.empty()) continue;
+            const std::string baseContent = g.value("afterContent", std::string());
+            const std::string baseHash = g.value("afterHash", std::string());
+            std::string abs, rerr;
+            if (!m_project.resolvePath(file, abs, rerr)) continue;
+            std::string cur;
+            if (!d21ReadRawFile(abs, cur)) {
+                setStatusHint(u8"已撤销绑定，但源码文件缺失，未自动恢复函数：" + file + u8"（broken，请手工处理）");
+                std::printf("[CanvasPane] undo stub restore skipped (missing file): %s\n", file.c_str());
+                continue;
+            }
+            const bool safe = (baseContent.empty() && baseHash.empty())
+                ? false
+                : (cur == baseContent || d21SuffixIsDesignerDefaultStubs(baseContent, cur));
+            if (!safe) {
+                setStatusHint(u8"已撤销绑定，但源码已外部修改，未自动恢复函数：" + file +
+                              u8"（broken，请手工处理）");
+                std::printf("[CanvasPane] undo stub restore skipped (external change): %s\n", file.c_str());
+                continue;
+            }
+            const nlohmann::json stubs = g.contains("stubs") && g["stubs"].is_array()
+                ? g["stubs"] : nlohmann::json::array();
+            for (const auto& s : stubs) {
+                if (!s.is_object()) continue;
+                const std::string handler = s.value("handler", std::string());
+                const std::string kind = s.value("kind", std::string("event"));
+                if (handler.empty()) continue;
+                if (!m_callbackEntries.is_object() || !m_callbackEntries.contains(handler)) continue;
+                const CallbackKind ck = kind == "tooltip" ? CallbackKind::Tooltip : CallbackKind::Event;
+                std::string perr;
+                bool appended = false;
+                if (!appendMissingStub(abs, handler, ck, perr, &appended)) {
+                    setStatusHint(u8"已撤销绑定，但恢复源码函数失败：" + handler + u8"：" + perr);
+                    std::printf("[CanvasPane] undo stub restore failed: %s (%s)\n",
+                                handler.c_str(), perr.c_str());
+                } else {
+                    std::printf("[CanvasPane] undo restored default stub: %s (%s)\n",
+                                handler.c_str(), file.c_str());
+                    if (appended) notifyHostSourceWrite(file);
+                }
+            }
+        }
+    } else {
+        // 重做“删除默认桩绑定”：目标 S1 记录了按文件分组的桩；若函数仍为未改写默认桩且无引用则再次删除。
+        for (const auto& g : groupsOf(targetSnap)) {
+            const std::string file = normalizeRelativePath(g.value("file", std::string()));
+            if (file.empty()) continue;
+            std::string abs, rerr;
+            if (!m_project.resolvePath(file, abs, rerr)) continue;
+            const nlohmann::json stubs = g.contains("stubs") && g["stubs"].is_array()
+                ? g["stubs"] : nlohmann::json::array();
+            for (const auto& s : stubs) {
+                if (!s.is_object()) continue;
+                const std::string handler = s.value("handler", std::string());
+                if (handler.empty()) continue;
+                if (m_callbackEntries.is_object() && m_callbackEntries.contains(handler)) continue;
+                if (projectHandlerReferenced(handler)) continue;
+                if (scanProjectSourceReference(handler, file)) continue;
+                DeleteStubResult r = deleteDefaultStubIfUnused(abs, handler);
+                if (r.deleted) {
+                    notifyHostSourceWrite(file);
+                } else if (r.conflict || r.error) {
+                    setStatusHint(u8"已重做绑定删除，但源码清理未完成：" + handler + u8"：" + r.reason);
+                    std::printf("[CanvasPane] redo stub delete failed: %s (%s)\n",
+                                handler.c_str(), r.reason.c_str());
+                }
+            }
+        }
+    }
+    if (m_hasProject) refreshProjectCallbackValidity();
+}
+
+void CanvasPane::syncCodeEditorReadOnlyPaths() {
+    if (!m_codeEditorProjectOpen) return;
+    const std::string outDir = normalizeRelativePath(m_project.generated.outputDir);
+    auto userOwned = [&](const std::string& rel) {
+        for (const auto& kv : m_project.generated.files) {
+            if (normalizeRelativePath(kv.first) == rel &&
+                kv.second.ownership == kProjectOwnershipUser)
+                return true;
+        }
+        return false;
+    };
+    std::vector<std::string> ro;
+    if (!outDir.empty()) {
+        const std::string a = outDir + "/event_bindings.h";
+        const std::string b = outDir + "/event_bindings." + projectSourceExtension(m_project.language);
+        const std::string c = outDir + "/layout.json";
+        if (!userOwned(a)) ro.push_back(a);
+        if (!userOwned(b)) ro.push_back(b);
+        if (!userOwned(c)) ro.push_back(c);
+    }
+    for (const auto& kv : m_project.generated.files) {
+        const std::string rel = normalizeRelativePath(kv.first);
+        if (!rel.empty() && kv.second.ownership == kProjectOwnershipGenerated)
+            ro.push_back(rel);
+    }
+    m_codeEditor.SetReadOnlyPaths(ro);
+}
+
+void CanvasPane::configureProjectWatcher() {
+    if (!m_hasProject) {
+        m_fileWatcher.Reset();
+        m_brokenCallbacks.clear();
+        return;
+    }
+    std::vector<std::string> roots = m_project.sourceRoots;
+    roots.push_back("include");
+    const std::vector<std::string> callbacks = collectWatcherCallbackFiles();
+    const std::vector<std::string> managed = collectWatcherManagedGeneratedFiles();
+    m_fileWatcher.Configure(m_project.projectRoot, roots, callbacks, managed,
+                            FileWatcher::kDefaultPollIntervalMs,
+                            FileWatcher::kDefaultDebounceMs);
+    m_fileWatcher.Prime();
+    m_brokenCallbacks.clear();
+    refreshProjectCallbackValidity();
+}
+
+std::vector<std::string> CanvasPane::collectWatcherCallbackFiles() const {
+    std::vector<std::string> files;
+    if (!m_callbackEntries.is_object()) return files;
+    for (auto it = m_callbackEntries.begin(); it != m_callbackEntries.end(); ++it) {
+        if (!it.value().is_object()) continue;
+        const std::string file = normalizeRelativePath(it.value().value("file", std::string()));
+        if (file.empty()) continue;
+        if (std::find(files.begin(), files.end(), file) == files.end()) files.push_back(file);
+    }
+    return files;
+}
+
+std::vector<std::string> CanvasPane::collectWatcherManagedGeneratedFiles() const {
+    std::vector<std::string> files;
+    const std::string genOut = normalizeRelativePath(m_project.generated.outputDir);
+    const std::string buildOut = normalizeRelativePath(m_project.build.outputDir);
+    for (const auto& kv : m_project.generated.files) {
+        const std::string rel = normalizeRelativePath(kv.first);
+        if (rel.empty()) continue;
+        if (!genOut.empty() && d21RelUnder(rel, genOut)) continue;
+        if (!buildOut.empty() && d21RelUnder(rel, buildOut)) continue;
+        if (std::find(files.begin(), files.end(), rel) == files.end()) files.push_back(rel);
+    }
+    return files;
+}
+
+void CanvasPane::updateWatcherCallbackFiles() {
+    if (!m_hasProject || !m_fileWatcher.IsConfigured()) return;
+    m_fileWatcher.SetCallbackFiles(collectWatcherCallbackFiles());
+}
+
+void CanvasPane::refreshProjectCallbackValidity() {
+    if (!m_hasProject) {
+        m_brokenCallbacks.clear();
+        return;
+    }
+    std::set<std::string> broken;
+    std::map<std::string, std::string> reasons;
+    if (m_callbackEntries.is_object()) {
+        for (auto it = m_callbackEntries.begin(); it != m_callbackEntries.end(); ++it) {
+            std::string reason;
+            if (!projectCallbackEntryValid(it.key(), std::string(), reason)) {
+                broken.insert(it.key());
+                reasons[it.key()] = reason;
+            }
+        }
+    }
+    if (broken == m_brokenCallbacks) return;
+    const bool hadBroken = !m_brokenCallbacks.empty();
+    m_brokenCallbacks = std::move(broken);
+    if (!m_brokenCallbacks.empty()) {
+        std::string list;
+        for (const auto& h : m_brokenCallbacks) {
+            if (!list.empty()) list += u8"、";
+            list += h;
+        }
+        setStatusHint(u8"检测到外部修改，回调入口 broken：" + list +
+                      u8"（不自动迁移，请手动修复或重定位）");
+        std::printf("[CanvasPane] callback entries broken (%zu): %s | ",
+                    m_brokenCallbacks.size(), list.c_str());
+        for (const auto& kv : reasons)
+            std::printf("%s=%s; ", kv.first.c_str(), kv.second.c_str());
+        std::printf("\n");
+    } else if (hadBroken) {
+        setStatusHint(u8"回调入口已恢复正常");
+        std::printf("[CanvasPane] callback entries recovered\n");
+    }
+    std::fflush(stdout);
+}
+
+void CanvasPane::notifyHostSourceWrite(const std::string& relRaw) {
+    const std::string rel = normalizeRelativePath(relRaw);
+    if (rel.empty()) return;
+    m_fileWatcher.NotifySelfWrite(rel);
+    if (m_codeEditorProjectOpen) m_codeEditor.NotifyHostWrite(rel);
+    refreshProjectCallbackValidity();
+    std::printf("[CanvasPane] host source write synced: %s\n", rel.c_str());
+}
+
+void CanvasPane::handleProjectExternalChanges(const std::vector<FileChange>& changes) {
+    if (!m_hasProject || changes.empty()) return;
+    std::vector<std::string> sourceRels;
+    bool treeChanged = false;
+    for (const auto& ch : changes) {
+        const std::string rel = normalizeRelativePath(ch.rel);
+        if (rel.empty()) continue;
+        const bool isManaged = (ch.roles & kFileWatchRoleManagedGenerated) != 0;
+        const bool isSourceLike = (ch.roles & (kFileWatchRoleSource | kFileWatchRoleCallback)) != 0;
+        const char* kindText = ch.kind == FileChange::Kind::Created ? "created"
+                             : ch.kind == FileChange::Kind::Deleted ? "deleted" : "modified";
+        std::printf("[CanvasPane] watcher external %s: %s (roles=%u)\n",
+                    kindText, rel.c_str(), ch.roles);
+        if (isManaged) {
+            bool recordFound = false;
+            bool needTakeover = false;
+            for (const auto& kv : m_project.generated.files) {
+                if (normalizeRelativePath(kv.first) != rel) continue;
+                recordFound = true;
+                needTakeover = kv.second.ownership != kProjectOwnershipUser;
+                break;
+            }
+            if (recordFound && needTakeover) {
+                GeneratedFileGuard guard(m_project);
+                std::string gerr;
+                if (!guard.takeoverGeneratedFile(rel, gerr)) {
+                    // manifest 保存失败：仍保守将内存所有权标为用户并记录错误，避免后续自动覆盖
+                    for (auto& kv : m_project.generated.files) {
+                        if (normalizeRelativePath(kv.first) != rel) continue;
+                        kv.second.ownership = kProjectOwnershipUser;
+                        break;
+                    }
+                    std::printf("[CanvasPane] managed generated takeover save failed: %s (%s)\n",
+                                rel.c_str(), gerr.c_str());
+                }
+            }
+            if (recordFound) {
+                syncCodeEditorReadOnlyPaths();
+                setStatusHint(u8"受管生成文件已被外部修改，标记为用户所有并停止自动覆盖：" + rel);
+                std::printf("[CanvasPane] managed generated marked user-owned: %s\n", rel.c_str());
+            }
+        }
+        if (isSourceLike) {
+            sourceRels.push_back(rel);
+            if (ch.kind == FileChange::Kind::Created || ch.kind == FileChange::Kind::Deleted)
+                treeChanged = true;
+        }
+    }
+    if (!sourceRels.empty()) {
+        if (m_codeEditorProjectOpen) {
+            m_codeEditor.NotifyExternalChanges(sourceRels);
+            if (treeChanged && m_codeEditor.RefreshFileTree())
+                std::printf("[CanvasPane] watcher refreshed code editor file tree\n");
+        }
+    }
+    refreshProjectCallbackValidity();
+    if (treeChanged && m_brokenCallbacks.empty())
+        setStatusHint(u8"检测到外部文件新增/删除，已刷新文件树");
+}
+
+bool CanvasPane::RegenerateProjectArtifacts(std::string& err, bool* conflict) {
+    err.clear();
+    if (conflict) *conflict = false;
+    if (!m_hasProject) {
+        err = u8"当前不是工程模式";
+        return false;
+    }
+    if (IsEditingComponent()) {
+        err = u8"组件编辑中：请先返回画布";
+        return false;
+    }
+    if (!validateProjectArtifacts(err)) return false;
+    const std::string validatorExe = ValidatorExePath();
+    if (validatorExe.empty()) {
+        err = u8"找不到 validate_layout.exe（strict 校验门禁不可用）";
+        return false;
+    }
+    const std::string outDir = normalizeRelativePath(m_project.generated.outputDir);
+    if (outDir.empty()) {
+        err = u8"generated.outputDir 非法：" + m_project.generated.outputDir;
+        return false;
+    }
+    const std::string ext = projectSourceExtension(m_project.language);
+    const std::string headerRel = outDir + "/event_bindings.h";
+    const std::string sourceRel = outDir + "/event_bindings." + ext;
+
+    GlueBuildInput input;
+    input.cpp = m_project.isCpp();
+    if (m_callbackEntries.is_object()) {
+        for (auto it = m_callbackEntries.begin(); it != m_callbackEntries.end(); ++it) {
+            if (!it.value().is_object()) continue;
+            GlueCallbackInfo cb;
+            cb.handler = it.key();
+            cb.kind = it.value().value("kind", std::string("event"));
+            input.callbacks.push_back(cb);
+        }
+    }
+    for (const auto& kv : m_tooltipCallbacks) {
+        bool exists = false;
+        for (const auto& it : m_items)
+            if (it.model && it.model->props.id == kv.first) { exists = true; break; }
+        if (!exists || kv.second.empty()) continue;
+        input.tooltipBindings.push_back({ kv.first, kv.second });
+    }
+    for (const auto& kv : m_contextMenuTargets) {
+        if (!kv.first.empty() && !kv.second.empty())
+            input.contextMenuTargets.push_back({ kv.first, kv.second });
+    }
+    input.benchId = m_benchId;
+
+    const std::string headerText = buildEventBindingsHeader(input);
+    const std::string sourceText = buildEventBindingsSource(input);
+    nlohmann::json derived = runtimeLayoutJson(serializeLayoutJson(true));
+    const std::string layoutText = derived.dump(2);
+    const std::string layoutRel = outDir + "/layout.json";
+    const std::vector<std::string> targetRels = { layoutRel, headerRel, sourceRel };
+
+    auto findRecord = [&](const std::string& rel) -> const GeneratedFileRecord* {
+        for (const auto& kv : m_project.generated.files)
+            if (normalizeRelativePath(kv.first) == rel) return &kv.second;
+        return nullptr;
+    };
+    struct PreTarget {
+        std::string rel;
+        bool existed = false;
+        std::string bytes;
+    };
+    std::vector<PreTarget> preStates;
+    std::vector<std::string> conflicts;
+    for (const auto& rel : targetRels) {
+        PreTarget p;
+        p.rel = rel;
+        std::string abs, rerr;
+        if (!m_project.resolvePath(rel, abs, rerr)) {
+            err = rerr.empty() ? (u8"生成物路径非法：" + rel) : rerr;
+            return false;
+        }
+        std::error_code ec;
+        const bool ex = std::filesystem::exists(utf8Path(abs), ec);
+        if (ec) {
+            err = u8"无法检查生成物是否存在：" + rel;
+            return false;
+        }
+        p.existed = ex;
+        if (ex && !d21ReadRawFile(abs, p.bytes)) {
+            err = u8"无法读取生成物：" + rel;
+            return false;
+        }
+        const GeneratedFileRecord* rec = findRecord(rel);
+        bool conflictHere = false;
+        if (rec && rec->ownership == kProjectOwnershipUser) {
+            conflictHere = true;
+        } else if (ex) {
+            const std::string hash = computeContentHash(p.bytes);
+            if (!rec || rec->hash != hash) conflictHere = true;
+        }
+        if (conflictHere) conflicts.push_back(rel);
+        preStates.push_back(std::move(p));
+    }
+    if (!conflicts.empty()) {
+        GeneratedFileGuard guard(m_project);
+        std::string detail;
+        for (const auto& rel : conflicts) {
+            std::string ge;
+            bool cf = false;
+            guard.writeGeneratedFile(rel, std::string(), ge, &cf);
+            if (!detail.empty()) detail += u8"；";
+            detail += rel + u8"：" + ge;
+        }
+        syncCodeEditorReadOnlyPaths();
+        if (conflict) *conflict = true;
+        err = u8"生成文件与基线不一致/已由用户接管，拒绝覆盖（未写入任何生成物）：" + detail;
+        return false;
+    }
+    // strict 预校验在任何生成物落盘前执行（不留瞬态不一致）
+    if (!validateRuntimeLayoutStrictText(layoutText, validatorExe, err)) return false;
+
+    const ProjectManifest preManifest = m_project;
+    auto restoreTargets = [&]() {
+        for (const auto& p : preStates) {
+            std::string abs, rerr;
+            if (!m_project.resolvePath(p.rel, abs, rerr)) continue;
+            if (!p.existed) {
+                std::error_code ecRm;
+                std::filesystem::remove(utf8Path(abs), ecRm);
+                continue;
+            }
+            SourceDocument doc;
+            const bool bom = p.bytes.rfind("\xEF\xBB\xBF", 0) == 0;
+            doc.text = d21NormalizeNewlines(bom ? p.bytes.substr(3) : p.bytes);
+            doc.utf8Bom = bom;
+            doc.crlf = false;
+            std::string we;
+            writeSourceDocument(abs, doc, we);
+        }
+        m_project = preManifest;
+        std::string se;
+        m_project.save(se);
+    };
+
+    GeneratedFileGuard guard(m_project);
+    std::string werr;
+    bool anyConflict = false;
+    // 先写派生布局（writeGeneratedRuntimeLayout 内置 validateDerivedLayoutJson + strict 门禁）
+    std::string conflictErr;
+    bool layoutConflict = false;
+    if (!guard.writeGeneratedRuntimeLayout(layoutText, conflictErr, &layoutConflict, validatorExe)) {
+        err = conflictErr.empty() ? std::string(u8"写入派生布局失败") : conflictErr;
+        if (conflict) *conflict = layoutConflict;
+        restoreTargets();
+        syncCodeEditorReadOnlyPaths();
+        return false;
+    }
+    static const std::string kBom = "\xEF\xBB\xBF";
+    bool b = false;
+    if (!guard.writeGeneratedFile(headerRel, kBom + headerText, werr, &b)) {
+        err = werr;
+        anyConflict = b;
+        if (conflict) *conflict = anyConflict;
+        restoreTargets();
+        syncCodeEditorReadOnlyPaths();
+        return false;
+    }
+    b = false;
+    if (!guard.writeGeneratedFile(sourceRel, kBom + sourceText, werr, &b)) {
+        err = werr;
+        anyConflict = b;
+        if (conflict) *conflict = anyConflict;
+        restoreTargets();
+        syncCodeEditorReadOnlyPaths();
+        return false;
+    }
+    if (!m_project.save(werr)) {
+        err = werr;
+        restoreTargets();
+        syncCodeEditorReadOnlyPaths();
+        return false;
+    }
+    syncCodeEditorReadOnlyPaths();
+    if (conflict) *conflict = anyConflict;
+    for (const auto& rel : targetRels) m_fileWatcher.NotifySelfWrite(rel);
+    return true;
+}
+
+bool CanvasPane::OpenProjectDocument(const std::string& cdprojPath, std::string& err) {
+    err.clear();
+    if (IsEditingComponent()) {
+        err = u8"组件编辑中：请先返回画布";
+        return false;
+    }
+    ProjectManifest manifest;
+    if (!ProjectManifest::load(cdprojPath, manifest, err)) return false;
+    if (!manifest.validate(err)) return false;
+    std::string layoutAbs;
+    if (!manifest.resolvePath(manifest.layout, layoutAbs, err)) return false;
+    // 切换前完整预检布局可解析且可构建（拒绝缺 controls/dialogs、未知控件类型等），失败不触碰当前文档。
+    {
+        SourceDocument doc;
+        std::string derr;
+        if (!readSourceDocument(layoutAbs, doc, derr)) {
+            err = u8"工程布局不存在或不可读：" + layoutAbs + u8"：" + derr;
+            return false;
+        }
+        nlohmann::json csd = nlohmann::json::parse(doc.text, nullptr, false);
+        if (csd.is_discarded() || !csd.is_object() || !csd.contains("layout")) {
+            err = u8"工程布局 .csd JSON 无效：" + layoutAbs;
+            return false;
+        }
+        if (!validateLayoutForOpen(csd["layout"], err)) {
+            err = u8"工程布局无法构建：" + err;
+            return false;
+        }
+    }
+    const CanvasStateSnapshot pre = captureCanvasState();
+    CloseCodeEditorProject();
+    m_fileWatcher.Reset();
+    m_brokenCallbacks.clear();
+    m_hasProject = true;
+    m_project = manifest;
+    m_callbackEntries = nlohmann::json::object();
+    m_handlerBodies.clear();
+    m_handlerIncludes.clear();
+    const bool prevOpening = m_openingProject;
+    m_openingProject = true;
+    const bool opened = OpenProject(layoutAbs);
+    m_openingProject = prevOpening;
+    if (!opened) {
+        restoreCanvasState(pre);
+        err = u8"打开工程布局失败：" + layoutAbs;
+        setStatusHint(err);
+        return false;
+    }
+    m_projectPath = layoutAbs;
+    if (m_projectOpFault && !m_projectOpFault("open:after-load")) {
+        restoreCanvasState(pre);
+        err = u8"模拟打开工程后置失败（已回滚当前工程/画布）";
+        setStatusHint(err);
+        return false;
+    }
+    std::string regenErr;
+    bool conflict = false;
+    if (!RegenerateProjectArtifacts(regenErr, &conflict)) {
+        std::printf("[CanvasPane] project opened but artifacts not regenerated: %s\n", regenErr.c_str());
+        setStatusHint(u8"工程已打开，但生成物未更新：" + regenErr);
+        err.clear();
+    } else {
+        setStatusHint(u8"已打开工程：" + m_project.name + u8"（" + layoutAbs + u8"）");
+    }
+    configureProjectWatcher();
+    {
+        std::string ceErr;
+        if (!EnsureCodeEditorProject(false, ceErr))
+            std::printf("[CanvasPane] workspace editor project attach failed: %s\n", ceErr.c_str());
+    }
+    std::printf("[CanvasPane] project document opened: %s (name=%s lang=%s)\n",
+                m_project.manifestPath.c_str(), m_project.name.c_str(), m_project.language.c_str());
+    return true;
+}
+
+bool CanvasPane::SaveProjectDocument(std::string& err) {
+    err.clear();
+    if (!m_hasProject) {
+        err = u8"当前不是工程模式（旧 .csd 请使用旧保存）";
+        return false;
+    }
+    if (IsEditingComponent()) {
+        err = u8"组件编辑中：请先返回画布";
+        return false;
+    }
+    // 生成物校验+strict 门禁+guard 更新（冲突不覆盖并提前失败，不先写 .csd）
+    if (!RegenerateProjectArtifacts(err)) {
+        setStatusHint(u8"工程保存失败：" + err);
+        return false;
+    }
+    std::string layoutAbs;
+    if (!m_project.resolvePath(m_project.layout, layoutAbs, err)) return false;
+    if (!SaveProject(layoutAbs)) {
+        err = u8"写入工程布局失败：" + layoutAbs;
+        return false;
+    }
+    if (!m_project.save(err)) {
+        setStatusHint(u8"工程清单保存失败：" + err);
+        return false;
+    }
+    setStatusHint(u8"工程已保存：" + m_project.name + u8"（" + m_project.manifestPath + u8"）");
+    std::printf("[CanvasPane] project document saved: %s\n", m_project.manifestPath.c_str());
+    return true;
+}
+
+bool CanvasPane::CreateProject(const std::string& parentDir, const std::string& name,
+                               const std::string& language, std::string& err) {
+    err.clear();
+    if (!m_ui) {
+        err = u8"UI 实例未就绪";
+        return false;
+    }
+    if (IsEditingComponent()) {
+        err = u8"组件编辑中：请先返回画布";
+        return false;
+    }
+    if (resolveValidatorExeForRoot(std::string()).empty()) {
+        err = u8"找不到 validate_layout.exe（strict 校验门禁不可用）";
+        return false;
+    }
+    const CanvasStateSnapshot pre = captureCanvasState();
+    std::string projectDir;
+    ProjectManifest manifest;
+    if (!createProjectSkeleton(parentDir, name, language, m_shareDir, projectDir, err, &manifest))
+        return false;
+    if (!OpenProjectDocument(manifest.manifestPath, err)) {
+        std::error_code ecRm;
+        std::filesystem::remove_all(utf8Path(projectDir), ecRm);
+        return false;
+    }
+    if (m_projectOpFault && !m_projectOpFault("create:after-open")) {
+        std::error_code ecRm;
+        std::filesystem::remove_all(utf8Path(projectDir), ecRm);
+        restoreCanvasState(pre);
+        err = u8"模拟新建工程后置失败（已回滚当前工程/画布并清理目标目录）";
+        setStatusHint(err);
+        return false;
+    }
+    if (!SaveProjectDocument(err)) {
+        std::error_code ecRm;
+        std::filesystem::remove_all(utf8Path(projectDir), ecRm);
+        restoreCanvasState(pre);
+        return false;
+    }
+    setStatusHint(u8"已创建工程：" + name + u8"（" + projectDir + u8"）");
+    std::printf("[CanvasPane] project created: %s (%s)\n", projectDir.c_str(), language.c_str());
+    return true;
+}
+
+bool CanvasPane::EnsureCodeEditorProject(bool activate, std::string& err) {
+    err.clear();
+    if (!m_hasProject) {
+        err = u8"请先打开或创建工程（.cdproj）";
+        return false;
+    }
+    if (!m_ui) {
+        err = u8"代码编辑器：UI 实例未就绪";
+        return false;
+    }
+    if (!m_codeEditorProjectOpen) {
+        if (!m_codeEditor.Open(m_ui, m_project.projectRoot, m_project.sourceRoots, err, activate)) {
+            return false;
+        }
+        m_codeEditorProjectOpen = true;
+        m_codeEditor.SetDirtyNotify([this]() {
+            if (m_sourceDirtyFn) m_sourceDirtyFn();
+        });
+        m_codeEditor.SetFileWrittenNotify([this](const std::string& rel) {
+            m_fileWatcher.NotifySelfWrite(rel);
+        });
+    }
+    syncCodeEditorReadOnlyPaths();
+    return true;
+}
+
+bool CanvasPane::OpenCodeEditor(const std::string& relFile, const std::string& symbol) {
+    if (!m_hasProject) {
+        setStatusHint(u8"请先打开或创建工程（.cdproj）再使用代码编辑器");
+        return false;
+    }
+    if (!m_ui) {
+        setStatusHint(u8"代码编辑器：UI 实例未就绪");
+        return false;
+    }
+    std::string err;
+    if (!EnsureCodeEditorProject(false, err)) {
+        setStatusHint(u8"代码编辑器打开工程失败：" + err);
+        return false;
+    }
+    if (!relFile.empty()) {
+        if (!m_codeEditor.OpenFile(relFile, symbol, err)) {
+            setStatusHint(u8"代码编辑器打开文件失败：" + err);
+            return false;
+        }
+    } else if (m_codeEditor.TabCount() == 0) {
+        // 工作区编辑页必须有文件标签；未指定文件时默认打开工程事件源码入口
+        const std::string defaultRel = projectEventsSourceRel(m_project.language);
+        if (!defaultRel.empty() && !m_codeEditor.OpenFile(defaultRel, "", err)) {
+            setStatusHint(u8"代码编辑器打开文件失败：" + err);
+            return false;
+        }
+    }
+    m_codeEditor.Show();
+    return true;
+}
+
+void CanvasPane::CloseCodeEditorProject() {
+    if (m_codeEditorProjectOpen) {
+        m_codeEditor.SetDirtyNotify(std::function<void()>());
+        m_codeEditor.SetFileWrittenNotify(std::function<void(const std::string&)>());
+        m_codeEditor.CloseProject();
+        m_codeEditorProjectOpen = false;
+        if (m_sourceDirtyFn) m_sourceDirtyFn();
+    }
+}
+
+void CanvasPane::TickCodeEditor(double deltaSeconds) {
+    if (m_hasProject) {
+        const std::vector<FileChange> changes = m_fileWatcher.Tick(deltaSeconds);
+        if (!changes.empty()) handleProjectExternalChanges(changes);
+    }
+    if (m_codeEditorProjectOpen) m_codeEditor.Tick(deltaSeconds);
+}
+
+bool CanvasPane::IsCodeEditorDirty() const {
+    return m_codeEditorProjectOpen && m_codeEditor.HasUnsavedChanges();
+}
+
+bool CanvasPane::HasUnsavedSourceChanges() const {
+    return IsCodeEditorDirty();
+}
+
+bool CanvasPane::IsCodeEditorOpen() const {
+    return m_codeEditorProjectOpen && m_codeEditor.IsOpen();
+}
+
+std::vector<std::string> CanvasPane::BrokenProjectCallbacks() const {
+    return std::vector<std::string>(m_brokenCallbacks.begin(), m_brokenCallbacks.end());
+}
+
+void CanvasPane::RequestCloseCodeEditor() {
+    if (m_codeEditorProjectOpen) m_codeEditor.RequestCloseWindow();
+}
+
+bool CanvasPane::SaveProjectAsDocument(const std::string& parentDir, const std::string& newName,
+                                       std::string& err) {
+    err.clear();
+    if (!m_hasProject) {
+        err = u8"当前不是工程模式";
+        return false;
+    }
+    if (IsEditingComponent()) {
+        err = u8"组件编辑中：请先返回画布";
+        return false;
+    }
+    std::string reason;
+    if (!isValidProjectName(newName, &reason)) {
+        err = u8"工程名非法：" + reason;
+        return false;
+    }
+    if (parentDir.empty()) {
+        err = u8"父目录为空";
+        return false;
+    }
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path src = utf8Path(m_project.projectRoot);
+    const fs::path dst = utf8Path(parentDir + "/" + newName);
+    std::error_code ecAbs;
+    const fs::path srcAbs = fs::absolute(src, ecAbs).lexically_normal();
+    std::error_code ecAbs2;
+    const fs::path dstAbs = fs::absolute(dst, ecAbs2).lexically_normal();
+    if (ecAbs || ecAbs2) {
+        err = u8"工程路径无效";
+        return false;
+    }
+    const std::string srcNorm = d21Lower(srcAbs.generic_u8string());
+    const std::string dstNorm = d21Lower(dstAbs.generic_u8string());
+    if (dstNorm == srcNorm || dstNorm.rfind(srcNorm + "/", 0) == 0) {
+        err = u8"目标目录不能位于当前工程目录内";
+        return false;
+    }
+    if (fs::exists(dst, ec) && !ec) {
+        const bool empty = fs::is_empty(dst, ec);
+        if (ec || !empty) {
+            err = u8"目标工程目录已存在且非空：" + dst.generic_u8string();
+            return false;
+        }
+        std::error_code ecRmEmpty;
+        fs::remove(dst, ecRmEmpty);
+        if (ecRmEmpty) {
+            err = u8"无法清理目标空目录：" + dst.generic_u8string();
+            return false;
+        }
+    }
+    fs::create_directories(utf8Path(parentDir), ec);
+    if (ec) {
+        err = u8"无法创建父目录：" + parentDir;
+        return false;
+    }
+    const CanvasStateSnapshot pre = captureCanvasState();
+    const nlohmann::json csdDoc = buildCsdDocument();
+    fs::copy(src, dst, fs::copy_options::recursive, ec);
+    if (ec) {
+        std::error_code ecRm;
+        fs::remove_all(dst, ecRm);
+        err = u8"复制工程目录失败：" + ec.message();
+        return false;
+    }
+    auto cleanupDst = [&]() {
+        std::error_code ecRm;
+        fs::remove_all(dst, ecRm);
+    };
+    ProjectManifest copied = m_project;
+    copied.name = newName;
+    copied.projectRoot = dstAbs.generic_u8string();
+    copied.manifestPath = copied.projectRoot + "/" + newName + ".cdproj";
+    const std::string oldManifestName = fs::path(m_project.manifestPath).filename().u8string();
+    if (oldManifestName != newName + ".cdproj") {
+        std::error_code ecRm;
+        fs::remove(dst / fs::u8path(oldManifestName), ecRm);
+    }
+    // 把当前内存文档（含未保存的画布/绑定/入口）写入新工程副本 csd，再更新清单
+    {
+        std::string csdAbs;
+        if (!copied.resolvePath(copied.layout, csdAbs, err)) {
+            cleanupDst();
+            return false;
+        }
+        SourceDocument doc;
+        doc.text = csdDoc.dump(2) + "\n";
+        doc.utf8Bom = false;
+        doc.crlf = false;
+        if (!writeSourceDocument(csdAbs, doc, err)) {
+            cleanupDst();
+            return false;
+        }
+    }
+    if (!copied.saveTo(copied.manifestPath, err)) {
+        cleanupDst();
+        return false;
+    }
+    if (!copied.build.file.empty()) {
+        std::string cmakeAbs;
+        if (!copied.resolvePath(copied.build.file, cmakeAbs, err)) {
+            cleanupDst();
+            return false;
+        }
+        std::error_code ecCmake;
+        const bool cmakeExists =
+            fs::is_regular_file(utf8Path(cmakeAbs), ecCmake) && !ecCmake;
+        if (cmakeExists) {
+            bool changed = false;
+            std::string uerr;
+            if (!updateProjectCmakeProjectName(cmakeAbs, m_project.name, newName, changed, uerr)) {
+                cleanupDst();
+                err = u8"更新副本 CMake 工程名失败：" + uerr;
+                return false;
+            }
+            std::printf("[CanvasPane] save-as CMake project name updated=%d (%s -> %s)\n",
+                        changed ? 1 : 0, m_project.name.c_str(), newName.c_str());
+        }
+    }
+    if (!OpenProjectDocument(copied.manifestPath, err)) {
+        cleanupDst();
+        return false;
+    }
+    if (m_projectOpFault && !m_projectOpFault("saveas:after-open")) {
+        cleanupDst();
+        restoreCanvasState(pre);
+        err = u8"模拟工程另存为后置失败（已回滚当前工程/画布并清理目标目录）";
+        setStatusHint(err);
+        return false;
+    }
+    if (!SaveProjectDocument(err)) {
+        cleanupDst();
+        restoreCanvasState(pre);
+        return false;
+    }
+    setStatusHint(u8"工程已另存为：" + copied.manifestPath);
+    std::printf("[CanvasPane] project saved as: %s\n", copied.manifestPath.c_str());
+    return true;
+}
+
+bool CanvasPane::ConvertLegacyToProject(const std::string& parentDir, const std::string& name,
+                                        const std::string& language, std::string& err) {
+    err.clear();
+    if (!m_ui) {
+        err = u8"UI 实例未就绪";
+        return false;
+    }
+    if (m_hasProject) {
+        err = u8"当前已是工程模式，无需转换";
+        return false;
+    }
+    if (IsEditingComponent()) {
+        err = u8"组件编辑中：请先返回画布";
+        return false;
+    }
+    if (resolveValidatorExeForRoot(std::string()).empty()) {
+        err = u8"找不到 validate_layout.exe（strict 校验门禁不可用）";
+        return false;
+    }
+    const std::string ext = projectSourceExtension(language);
+    if (ext.empty()) {
+        err = u8"工程语言非法：" + language;
+        return false;
+    }
+    const std::string eventsRel = projectEventsSourceRel(language);
+
+    // 汇集旧绑定 → callbackEntries；同时校验符号合法性
+    nlohmann::json entries = nlohmann::json::object();
+    std::vector<std::string> eventOrder;
+    std::vector<std::string> tooltipOrder;
+    {
+        std::string verr;
+        for (const auto& b : collectEventBindings()) {
+            if (b.handler.empty()) continue;
+            if (!d21ValidHandlerForProject(b.handler, verr)) {
+                err = u8"旧绑定无法转换：" + verr;
+                return false;
+            }
+            if (entries.contains(b.handler)) continue;
+            if (std::find(eventOrder.begin(), eventOrder.end(), b.handler) == eventOrder.end())
+                eventOrder.push_back(b.handler);
+            nlohmann::json rec = nlohmann::json::object();
+            rec["file"] = eventsRel;
+            rec["kind"] = "event";
+            rec["signature"] = d21SignatureForKind("event");
+            entries[b.handler] = std::move(rec);
+        }
+        for (const auto& kv : m_tooltipCallbacks) {
+            bool ctrlExists = false;
+            for (const auto& it : m_items)
+                if (it.model && it.model->props.id == kv.first) { ctrlExists = true; break; }
+            if (!ctrlExists) continue;
+            if (kv.second.empty()) continue;
+            if (!d21ValidHandlerForProject(kv.second, verr)) {
+                err = u8"旧 Tooltip 绑定无法转换：" + verr;
+                return false;
+            }
+            if (entries.contains(kv.second)) {
+                if (entries[kv.second].value("kind", std::string()) == "tooltip") continue;
+                err = u8"旧绑定同一符号同时用于事件与 Tooltip：" + kv.second;
+                return false;
+            }
+            if (std::find(tooltipOrder.begin(), tooltipOrder.end(), kv.second) == tooltipOrder.end())
+                tooltipOrder.push_back(kv.second);
+            nlohmann::json rec = nlohmann::json::object();
+            rec["file"] = eventsRel;
+            rec["kind"] = "tooltip";
+            rec["signature"] = d21SignatureForKind("tooltip");
+            entries[kv.second] = std::move(rec);
+        }
+    }
+
+    // 记录当前 legacy 内容（切换前）
+    const nlohmann::json layoutJson = serializeLayoutJson();
+    const std::string legacyIncludes = m_handlerIncludes;
+    const std::map<std::string, std::string> legacyBodies = m_handlerBodies;
+    const std::map<std::string, std::string> legacyTooltips = m_tooltipCallbacks;
+    const std::map<std::string, std::string> legacyContextMenuTargets = m_contextMenuTargets;
+    const float canvasW = m_designW, canvasH = m_designH;
+    const std::string benchTitle = m_benchTitle;
+    const int partMigration = m_partMigration;
+    const CanvasStateSnapshot pre = captureCanvasState();
+
+    std::string projectDir;
+    ProjectManifest manifest;
+    if (!createProjectSkeleton(parentDir, name, language, m_shareDir, projectDir, err, &manifest))
+        return false;
+
+    // src/events.c(pp)：模板头 + 旧 include + 完整函数定义（保留旧 body；缺失补默认桩）
+    std::string sourceText = buildProjectEventsSourceText(language);
+    if (!sourceText.empty() && sourceText.back() != '\n') sourceText += '\n';
+    {
+        std::string inc = legacyIncludes;
+        while (!inc.empty() && (inc.back() == '\n' || inc.back() == '\r' || inc.back() == ' '))
+            inc.pop_back();
+        if (!inc.empty()) {
+            sourceText += "\n";
+            sourceText += inc;
+            sourceText += "\n";
+        }
+    }
+    std::set<std::string> emitted;
+    auto emitFunction = [&](const std::string& handler, CallbackKind kind) {
+        if (handler.empty() || !emitted.insert(handler).second) return;
+        const auto bit = legacyBodies.find(handler);
+        if (bit != legacyBodies.end() && !bit->second.empty()) {
+            sourceText += "\n";
+            if (kind == CallbackKind::Tooltip)
+                sourceText += "const char* " + handler + "(const UITooltipContext* ctx) {\n";
+            else
+                sourceText += "void " + handler + "(UIControlHandle ctl, void* user) {\n";
+            sourceText += bit->second;
+            if (sourceText.back() != '\n') sourceText += "\n";
+            sourceText += "}\n";
+        } else {
+            sourceText += "\n";
+            sourceText += defaultStubText(handler, kind);
+        }
+    };
+    for (const auto& h : eventOrder) emitFunction(h, CallbackKind::Event);
+    for (const auto& h : tooltipOrder) emitFunction(h, CallbackKind::Tooltip);
+    {
+        std::string verr;
+        for (const auto& kv : legacyBodies) {
+            if (emitted.count(kv.first)) continue;
+            if (kv.first.empty() || !isValidCIdentifier(kv.first) ||
+                d21IsReservedHandlerName(kv.first))
+                continue;   // 旧数据中的无效/保留名不写入
+            const bool isTip = std::find(tooltipOrder.begin(), tooltipOrder.end(), kv.first) != tooltipOrder.end();
+            emitFunction(kv.first, isTip ? CallbackKind::Tooltip : CallbackKind::Event);
+        }
+    }
+    if (!sourceText.empty() && sourceText.back() != '\n') sourceText += '\n';
+    {
+        std::string eventsAbs;
+        if (!manifest.resolvePath(eventsRel, eventsAbs, err)) {
+            std::error_code ecRm; std::filesystem::remove_all(utf8Path(projectDir), ecRm);
+            return false;
+        }
+        SourceDocument doc;
+        doc.text = sourceText;
+        doc.utf8Bom = true;
+        doc.crlf = false;
+        if (!writeSourceDocument(eventsAbs, doc, err)) {
+            std::error_code ecRm; std::filesystem::remove_all(utf8Path(projectDir), ecRm);
+            return false;
+        }
+    }
+    // 新 ui/main.csd（新格式，不写旧 handlers/handlerIncludes；原旧 .csd 不覆盖）
+    {
+        nlohmann::json csd;
+        csd["app"] = "CornerstoneDesigner";
+        csd["version"] = 1;
+        nlohmann::json meta = nlohmann::json::object();
+        meta["canvas"] = { { "width", canvasW }, { "height", canvasH }, { "title", benchTitle } };
+        meta["callbackEntries"] = entries;
+        if (!legacyTooltips.empty()) {
+            nlohmann::json tj = nlohmann::json::object();
+            for (const auto& kv : legacyTooltips) {
+                if (!kv.second.empty()) tj[kv.first] = kv.second;
+            }
+            if (!tj.empty()) meta["tooltipCallbacks"] = std::move(tj);
+        }
+        {
+            nlohmann::json ct = nlohmann::json::object();
+            for (const auto& kv : legacyContextMenuTargets)
+                if (!kv.first.empty() && !kv.second.empty() && kv.second == m_benchId)
+                    ct[kv.first] = kv.second;
+            if (!ct.empty()) meta["contextMenuTargets"] = std::move(ct);
+        }
+        meta["partMigration"] = partMigration >= 3 ? partMigration : 3;
+        csd["metadata"] = std::move(meta);
+        csd["layout"] = layoutJson;
+        std::string csdAbs;
+        if (!manifest.resolvePath(manifest.layout, csdAbs, err)) {
+            std::error_code ecRm; std::filesystem::remove_all(utf8Path(projectDir), ecRm);
+            return false;
+        }
+        SourceDocument doc;
+        doc.text = csd.dump(2) + "\n";
+        doc.utf8Bom = false;
+        doc.crlf = false;
+        if (!writeSourceDocument(csdAbs, doc, err)) {
+            std::error_code ecRm; std::filesystem::remove_all(utf8Path(projectDir), ecRm);
+            return false;
+        }
+    }
+    // 打开新工程（原旧 .csd 文件未触碰；legacy 状态在成功前保留，失败由快照完整恢复）
+    if (!OpenProjectDocument(manifest.manifestPath, err)) {
+        std::error_code ecRm; std::filesystem::remove_all(utf8Path(projectDir), ecRm);
+        return false;
+    }
+    auto rollbackConverted = [&](const std::string& msg) {
+        std::error_code ecRm;
+        std::filesystem::remove_all(utf8Path(projectDir), ecRm);
+        restoreCanvasState(pre);
+        err = msg;
+        setStatusHint(err);
+    };
+    if (m_projectOpFault && !m_projectOpFault("convert:after-open")) {
+        rollbackConverted(u8"模拟转换后置失败（已回滚 legacy 文档并清理目标目录）");
+        return false;
+    }
+    std::string regenErr;
+    bool conflict = false;
+    if (!RegenerateProjectArtifacts(regenErr, &conflict)) {
+        rollbackConverted(u8"工程已创建，但生成/校验失败：" + regenErr);
+        return false;
+    }
+    if (!SaveProjectDocument(err)) {
+        rollbackConverted(u8"工程转换保存失败：" + err);
+        return false;
+    }
+    setStatusHint(u8"已转换为工程：" + name + u8"（" + projectDir + u8"）");
+    std::printf("[CanvasPane] legacy csd converted to project: %s (%s)\n",
+                projectDir.c_str(), language.c_str());
     return true;
 }
 
@@ -14470,6 +17383,7 @@ bool CanvasPane::ImportLayout(const std::string& path) {
         return false;
     }
     m_tooltipCallbacks.clear();   // 导入布局 = 控件 id 可能变化，旧绑定不保留
+    m_contextMenuTargets.clear(); // CR20261211005：导入以布局节点 context-menu-id 为准
     m_partMigration = 1;          // 外部布局可能来自旧版本：执行全部 part 迁移
     if (!buildFromLayoutJson(j, true)) {
         setStatusHint(u8"导入失败：controls 无效");
@@ -14783,6 +17697,17 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                         engc = tp10->ctl.GetColor(PropertyNames::kTabBackground);
                     check(hx == "#112233FF" && engc.r == 0x11 && engc.g == 0x22 && engc.b == 0x33,
                           "tab: strip color write (model + engine)");
+                    writeTabColorTo(tabsId, PropertyNames::kTabScrollbarThumbColor,
+                                    UIColor{0x33, 0x44, 0x55, 0xFF});
+                    ControlModel* tms = findModel(tabsId);
+                    PlacedControl* tps = placedById(tabsId);
+                    const std::string shx = tms ? tms->props.extended.value(
+                        PropertyNames::kTabScrollbarThumbColor, std::string()) : "";
+                    UIColor sengc{0, 0, 0, 0};
+                    if (tps && tps->ctl.IsValid())
+                        sengc = tps->ctl.GetColor(PropertyNames::kTabScrollbarThumbColor);
+                    check(shx == "#334455FF" && sengc.r == 0x33 && sengc.g == 0x44 && sengc.b == 0x55,
+                          "tab: scrollbar thumb color write (new key, model + engine)");
                     // 保留特征色用于 save/open/导出 往返断言（P0-92）
                     writeTabColorTo(tabsId, PropertyNames::kTabBackground,
                                     UIColor{0x44, 0x55, 0x66, 0xFF});
@@ -15257,6 +18182,19 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             selectItem(ctxId);
             check(m_evMenuTree.IsValid() && m_ui->TreeViewSelectNode(m_evMenuTree, "ctx:0"),
                   "context-menu: event tree item selectable");
+            // 删除绑定后自动回填可用建议名；再绑定同 handler 不误报已存在
+            const std::string oldH = flatItemHandlerAt("ctx:0");
+            check(!oldH.empty() && removeFlatItemEventBinding("ctx:0"),
+                  "context-menu: remove item binding");
+            refreshEventPanel();
+            const std::string prefill = m_evHandler.IsValid()
+                ? m_evHandler.GetString(PropertyNames::kTextContent) : std::string();
+            check(!prefill.empty() && isValidIdentifier(prefill) &&
+                      isHandlerNameUnique(prefill, "ctx:0"),
+                  "context-menu: unbound item prefills valid handler");
+            check(addOrUpdateFlatItemEventBinding("ctx:0", oldH) &&
+                      flatItemHandlerAt("ctx:0") == oldH,
+                  "context-menu: rebind same handler after delete");
         }
         SetEventPanelVisible(false);
         selectItem("");
@@ -15306,6 +18244,21 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                       hasPressedColor && hasDisabledColor,
                   "designer: box-shadow state rows");
             check(hasBlur, "designer: text-shadow.blur dynamic row");
+            {
+                auto alignIt = m_rowPool.find("enum:alignment");
+                check(alignIt != m_rowPool.end() && alignIt->second.IsValid() &&
+                          m_rowPoolUsed.count("enum:alignment") != 0,
+                      "designer: label alignment enum row");
+                if (alignIt != m_rowPool.end() && alignIt->second.IsValid()) {
+                    alignIt->second.SetInt(PropertyNames::kSelectedIndex, 4);   // mid-right
+                    PlacedControl* lp2 = placedById(labelId);
+                    ControlModel* lm2 = findModel(labelId);
+                    check(lm2 && lm2->props.extended.value("alignment", "") == "mid-right" &&
+                              lp2 && lp2->ctl.IsValid() &&
+                              lp2->ctl.GetEnum(PropertyNames::kAlign) == "mid-right",
+                          "designer: label alignment applies model/engine");
+                }
+            }
 
             // text-shadow.blur 行写回：先关闭文字阴影并置透明色，再通过行控件改值，
             // 验证设计器会自动启用阴影/补默认色，而不是让用户以为 blur 无效。
@@ -16074,13 +19027,16 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
     }
     if (slotTabs) {
         auto& tabs = slotTabs->props.extended["tabs"];
-        if (tabs.is_array() && !tabs.empty() && tabs[0].is_object())
+        if (tabs.is_array() && !tabs.empty() && tabs[0].is_object()) {
             tabs[0]["leadingControl"] = { { "type", "check-box" }, { "checked", true } };
+            tabs[0]["trailingControl"] = { { "type", "button" }, { "caption", "x" } };
+        }
         // G5：文本编辑（标题不变）不得丢 tab 槽字段
         applyTabsText(*slotTabs, u8"首页\n设置");
         const auto& tabs2 = slotTabs->props.extended.value("tabs", nlohmann::json::array());
-        check(tabs2.is_array() && !tabs2.empty() && tabs2[0].contains("leadingControl"),
-              "g5: tab slot survives tab text edit");
+        check(tabs2.is_array() && !tabs2.empty() && tabs2[0].contains("leadingControl") &&
+                  tabs2[0].contains("trailingControl"),
+              "g5: tab leading/trailing slots survive tab text edit");
     }
     if (slotStatus) {
         auto& items = slotStatus->props.extended["items"];
@@ -16156,6 +19112,16 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                     if (c.IsValid() && c.GetInt(PropertyNames::kFontSize) != 18)
                         fontsOk = false;
                 check(fontsOk, "slot ui: dialog fonts are 18 (incl combos)");
+                bool fontNamesOk = true;
+                for (const Control& c : fontCtrls)
+                    if (c.IsValid() && c.GetString(PropertyNames::kFont) != DialogStyle::kFontName)
+                        fontNamesOk = false;
+                check(fontNamesOk, "slot ui: dialog font family harmonyos");
+                bool btnStyleOk = true;
+                for (const Control& b : { m_slotEditBtn, m_slotPropBtn, m_slotClearBtn,
+                                          m_slotCloseBtn, m_slotAddBtn })
+                    if (b.IsValid() && !dialogButtonHasThemeStates(b)) btnStyleOk = false;
+                check(btnStyleOk, "slot ui: dialog buttons have hover/pressed states");
                 const UIRect dr = m_slotDlg.GetRect();
                 const UIRect cr = m_slotCloseBtn.GetRect();   // 弹窗内局部坐标
                 check(cr.x > dr.w * 0.5f && cr.y > dr.h * 0.5f &&
@@ -16250,7 +19216,9 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                              !m0["items"].empty() && m0["items"][0].contains("leadingControl");
             } else if (it.model->props.type == "tab-control" && ex.contains("tabs") &&
                        ex["tabs"].is_array() && !ex["tabs"].empty()) {
-                tabSlotOk = ex["tabs"][0].contains("leadingControl");
+                tabSlotOk = ex["tabs"][0].contains("leadingControl") &&
+                            ex["tabs"][0].contains("trailingControl") &&
+                            ex["tabs"][0]["trailingControl"].value("caption", "") == "x";
             } else if (it.model->props.type == "status-bar" && ex.contains("items") &&
                        ex["items"].is_array() && !ex["items"].empty()) {
                 statusSlotOk = ex["items"][0].contains("leadingControl");
@@ -16259,12 +19227,13 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
         check(treeSlotOk, "open: tree editor/leading slot fields preserved");
         check(listSlotOk, "open: list column/row/cell slots + icon migration preserved");
         check(menuSlotOk, "open: menu item leading slot preserved");
-        check(tabSlotOk, "open: tab leading slot preserved");
+        check(tabSlotOk, "open: tab leading/trailing slots preserved");
         check(statusSlotOk, "open: status item leading slot preserved");
     }
     // P0-92：tab 配色 save/open 往返（schema 白名单透传 + 解析/回放全链）
     {
         bool tcOk = false;
+        bool thumbOk = false;
         for (auto& it2 : m_items)
             if (it2.model->props.type == "tab-control") {
                 const std::string v = it2.model->props.extended.value(
@@ -16274,8 +19243,16 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                     engc = it2.ctl.GetColor(PropertyNames::kTabBackground);
                 if (v == "#445566FF" && engc.r == 0x44 && engc.g == 0x55 && engc.b == 0x66)
                     tcOk = true;
+                const std::string tv = it2.model->props.extended.value(
+                    PropertyNames::kTabScrollbarThumbColor, std::string());
+                UIColor engg{0, 0, 0, 0};
+                if (it2.ctl.IsValid())
+                    engg = it2.ctl.GetColor(PropertyNames::kTabScrollbarThumbColor);
+                if (tv == "#334455FF" && engg.r == 0x33 && engg.g == 0x44 && engg.b == 0x55)
+                    thumbOk = true;
             }
         check(tcOk, "open: tab strip color roundtrip (model + engine)");
+        check(thumbOk, "open: tab scrollbar thumb color roundtrip (new key, model + engine)");
     }
     // Shape 多图元 save/open 往返（JSON primitives → 模型 → 引擎重放）
     {
@@ -16449,8 +19426,9 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
         std::ifstream jf(utf8Path(js), std::ios::binary);
         const std::string jt((std::istreambuf_iterator<char>(jf)),
                              std::istreambuf_iterator<char>());
-        check(jt.find("\"tab-background\"") != std::string::npos,
-              "export: tab color key carried");
+        check(jt.find("\"tab-background\"") != std::string::npos &&
+              jt.find("\"tab-scrollbar-thumb-color\"") != std::string::npos,
+              "export: tab color keys carried (including scrollbar thumb)");
         check(jt.find("\"reorderable\": true") != std::string::npos,
               "export: reorderable carried (preview/runtime drag)");
         // P0-96 已闭环（引擎自含）：不再自动补 draggable/droppable（过渡耦合已回收）
@@ -16505,7 +19483,9 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                 menuSlotOk = ex["menus"][0]["items"][0].contains("leadingControl");
             } else if (it.model->props.type == "tab-control" && ex.contains("tabs") &&
                        ex["tabs"].is_array() && !ex["tabs"].empty()) {
-                tabSlotOk = ex["tabs"][0].contains("leadingControl");
+                tabSlotOk = ex["tabs"][0].contains("leadingControl") &&
+                            ex["tabs"][0].contains("trailingControl") &&
+                            ex["tabs"][0]["trailingControl"].value("caption", "") == "x";
             } else if (it.model->props.type == "status-bar" && ex.contains("items") &&
                        ex["items"].is_array() && !ex["items"].empty()) {
                 statusSlotOk = ex["items"][0].contains("leadingControl");
@@ -16514,7 +19494,7 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
         check(treeSlotOk, "import: tree slots preserved");
         check(listSlotOk, "import: list slots preserved");
         check(menuSlotOk, "import: menu leading preserved");
-        check(tabSlotOk, "import: tab leading preserved");
+        check(tabSlotOk, "import: tab leading/trailing preserved");
         check(statusSlotOk, "import: status leading preserved");
     }
     // P0-94 设计态约束（续）：模型保留 reorderable、引擎侧强制关闭
@@ -16619,6 +19599,7 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                 } else if (type == "tab-control" && n.contains("tabs") && n["tabs"].is_array() &&
                            !n["tabs"].empty()) {
                     expTab = n["tabs"][0].contains("leadingControl") &&
+                             n["tabs"][0].contains("trailingControl") &&
                              !n["tabs"][0].contains("page-id");
                 } else if (type == "status-bar" && n.contains("items") && n["items"].is_array() &&
                            !n["items"].empty()) {
@@ -16633,7 +19614,7 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             check(expTree, "export: tree editor/leading slots native");
             check(expList, "export: list slots native + icon migrated");
             check(expMenu, "export: menu leading native");
-            check(expTab, "export: tab leading preserved + page-id stripped");
+            check(expTab, "export: tab leading/trailing preserved + page-id stripped");
             check(expStatus, "export: status leading native");
         }
         // 树/状态栏项 hb# → 独立 hover-background-color 键（引擎 P0-75 已支持；模型 1:1）
@@ -17055,26 +20036,35 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             ShowHandlerCodeDialog(handler);
             check(m_selectedId == selBefore && !selBefore.empty(),
                   "code: selection kept while editing");
-            check(m_codeEditor.IsOpen(), "code: editor dialog ready");
-            check(!m_codeEditor.DialogHandle().GetBool(PropertyNames::kConfirmVisible),
+            check(m_handlerCodeEditor.IsOpen(), "code: editor dialog ready");
+            check(!m_handlerCodeEditor.DialogHandle().GetBool(PropertyNames::kConfirmVisible),
                   "code: enter-confirm disabled");
-            check(m_codeEditor.TopHandle().IsValid() && m_codeEditor.BodyHandle().IsValid(),
+            check(m_handlerCodeEditor.TopHandle().IsValid() && m_handlerCodeEditor.BodyHandle().IsValid(),
                   "code: includes/body editors present");
-            check(m_codeEditor.SliderHandle().IsValid() && m_codeEditor.ZoomHandle().IsValid(),
+            check(m_handlerCodeEditor.SliderHandle().IsValid() && m_handlerCodeEditor.ZoomHandle().IsValid(),
                   "code: font slider + zoom present");
+            check(m_handlerCodeEditor.ZoomHandle().GetString(PropertyNames::kFont) == DialogStyle::kFontName &&
+                  m_handlerCodeEditor.ZoomHandle().GetInt(PropertyNames::kFontSize) == 16 &&
+                  dialogButtonHasThemeStates(m_handlerCodeEditor.ZoomHandle()),
+                  "code: editor dialog zoom button style/font");
             {
-                std::string f = m_codeEditor.BodyHandle().GetString(PropertyNames::kFont);
+                const UIColor dbg = m_handlerCodeEditor.DialogHandle().GetColor(PropertyNames::kBackground);
+                check(dbg.r == 0x25 && dbg.g == 0x2B && dbg.b == 0x35,
+                      "code: editor dialog panel style");
+            }
+            {
+                std::string f = m_handlerCodeEditor.BodyHandle().GetString(PropertyNames::kFont);
                 std::string norm;
                 for (char ch : f)
                     if (ch != '_' && ch != '-')
                         norm += (char)std::tolower((unsigned char)ch);
                 check(norm == "maplemononfcnregular", "code: editor monospace font");
             }
-            m_codeEditor.ApplyFontSize(20);
-            check(m_codeEditor.BodyHandle().GetInt(PropertyNames::kFontSize) == 20,
+            m_handlerCodeEditor.ApplyFontSize(20);
+            check(m_handlerCodeEditor.BodyHandle().GetInt(PropertyNames::kFontSize) == 20,
                   "code: font size applies");
-            m_codeEditor.ApplyFontSize(16);
-            m_codeEditor.Close();
+            m_handlerCodeEditor.ApplyFontSize(16);
+            m_handlerCodeEditor.Close();
             const std::string incBefore = m_handlerIncludes;
             applyHandlerCodeText(handler, "#include <stdio.h>", "    // selftest edited body");
             const std::string src = buildEventsSourceText();
@@ -17256,17 +20246,20 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                     check(seeded && gb2 &&
                           gb2->props.extended.value("caption", std::string()) == "实例标题",
                           "comp4: ghost substitutes instance props");
-                    // 尺寸变化 → 根幽灵跟随（缩放语义 ✗）
+                    // CR20261216001：尺寸变化 → 幽灵根逻辑 rect 保持模板 D，原地更新 scale
+                    const SRect instBefore = findModel(iid)->props.rect;
                     findModel(iid)->props.rect.w += 40.0f;
                     tickComponentGhosts();
-                    bool stretched = false;
+                    bool scaled = false;
                     for (auto& it : m_items)
                         if (it.parentId == iid && it.model && isGhostModel(*it.model)) {
-                            stretched = std::fabs(it.model->props.rect.w -
-                                                  findModel(iid)->props.rect.w) < 0.5f;
+                            const float expSx = (instBefore.w + 40.0f) / instBefore.w;
+                            scaled = std::fabs(it.model->props.rect.w - instBefore.w) < 0.5f &&
+                                     it.ctl.IsValid() &&
+                                     std::fabs(it.ctl.GetScaleX() - expSx) < 0.02f;
                             break;
                         }
-                    check(stretched, "comp4: ghost root follows instance size");
+                    check(scaled, "comp4: ghost root scale updates in place");
                     findModel(iid)->props.rect.w -= 40.0f;
                     tickComponentGhosts();
                     // 颜色占位符：实例 bgColor 变化 → ghost 引擎色同步（✗）
@@ -18425,6 +21418,42 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             }
         }
     }
+    // 控件 id 置顶：基础代码引用字段，不随“常规”组折叠隐藏
+    {
+        const auto savedGroups = m_collapsedGroups;
+        NewProject();
+        placeControl("tBtn", 60, 60, false);
+        const std::string id = m_items.back().model->props.id;
+        m_collapsedGroups.clear();
+        m_collapsedGroups.insert(u8"常规");
+        m_rowsBuiltSig.clear();
+        selectItem(id);
+        rebuildDynamicRows();
+        auto idRow = m_rowPool.find("edit:id");
+        const bool idRowOk = idRow != m_rowPool.end() && idRow->second.IsValid();
+        check(idRowOk && idRow->second.GetBool(PropertyNames::kVisible) &&
+                  m_treeAttachedHandles.count(idRow->second.Handle()) != 0,
+              "property-id: pinned top row visible with regular group collapsed");
+        std::string idParent = "missing";
+        int idOrder = -1, firstGroupOrder = -1, order = 0;
+        if (idRowOk) {
+            Control idEditor = idRow->second;
+            emitPropertyTreeSpec([&](const std::string& nid, const std::string& parent,
+                                     const std::string&, bool, const Control& editor) {
+                if (editor.IsValid() && editor.Handle() == idEditor.Handle()) {
+                    idParent = parent;
+                    idOrder = order;
+                }
+                if (nid.rfind("pg:", 0) == 0 && firstGroupOrder < 0)
+                    firstGroupOrder = order;
+                ++order;
+            });
+        }
+        check(idParent.empty() && idOrder >= 0 && firstGroupOrder > idOrder,
+              "property-id: top-level before groups (not inside regular group)");
+        m_collapsedGroups = savedGroups;
+        selectItem("");
+    }
     // 通用「边框可见」行（border-visible）：边框色组槽后开关，读写 live/模型/导出
     const auto savedCollapsedGroups = m_collapsedGroups;
     const int savedSeq = m_seq;   // 放置序号影响瀑布位置；测试后恢复，避免影响后续 splitter 夹具
@@ -18565,8 +21594,8 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
               "tooltip-callback: redo restores binding");
         m_handlerBodies.erase(handler);
         ShowTooltipCodeDialog(handler);
-        check(m_codeEditor.IsOpen(), "tooltip-callback: code editor opens");
-        m_codeEditor.Close();
+        check(m_handlerCodeEditor.IsOpen(), "tooltip-callback: code editor opens");
+        m_handlerCodeEditor.Close();
 
         const std::string cdir = dir + "/selftest_tooltip_export";
         const std::string cppDir = dir + "/selftest_tooltip_export_cpp";
@@ -19649,7 +22678,7 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
 
         nlohmann::json parts = {
             { "title", { { "id", titleId }, { "schema", "label" },
-                         { "include", { "caption", "colors", "font", "font-size" } } } },
+                         { "include", { "caption", "colors", "font", "font-size", "alignment" } } } },
             { "ok", { { "id", okId }, { "schema", "button" },
                       { "include", { "caption", "colors", "border-visible" } } } }
         };
@@ -19664,7 +22693,10 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
         check(m_compPartsDlg.IsValid() && m_compPartsChild.IsValid() &&
                   m_compPartsDraft.contains("title"),
               "m3: parts visual dialog");
-        check(m_compPartsChecks.size() == 9,
+        check(std::find(m_compPartsCheckFields.begin(), m_compPartsCheckFields.end(),
+                        "shadow") != m_compPartsCheckFields.end() &&
+                  std::find(m_compPartsCheckFields.begin(), m_compPartsCheckFields.end(),
+                            "alignment") != m_compPartsCheckFields.end(),
               "m3: part field options include shadow");
         if (m_compPartsDlg.IsValid()) {
             m_compPartsChild.SetInt(PropertyNames::kSelectedIndex, 1);   // 0=模板根；1=title
@@ -19700,22 +22732,27 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
         if (im) {
             im->props.extended["parts"] = {
                 { "title", { { "caption", "Hello" }, { "font-size", 20 },
+                             { "alignment", "mid-right" },
                              { "colors", { { "text", { { "normal", "#112233FF" } } } } } } },
                 { "ok", { { "colors", { { "background", { { "normal", "#445566FF" } } } } } } }
             };
             expandComponentGhosts(iid);
-            bool ghostTitle = false, ghostButton = false;
+            bool ghostTitle = false, ghostButton = false, ghostAlign = false;
             for (auto& g : m_items) {
                 if (!g.model || g.model->props.extended.value("_compGhost", "") != iid) continue;
                 if (g.model->props.type == "label" &&
-                    g.model->props.extended.value("caption", "") == "Hello")
+                    g.model->props.extended.value("caption", "") == "Hello") {
                     ghostTitle = true;
+                    if (g.ctl.IsValid() && g.ctl.GetEnum(PropertyNames::kAlign) == "mid-right")
+                        ghostAlign = true;
+                }
                 if (g.model->props.type == "button" &&
                     g.model->props.extended["colors"]["background"].value("normal", "") ==
                         "#445566FF")
                     ghostButton = true;
             }
             check(ghostTitle, "m3: ghost title override");
+            check(ghostAlign, "m3: ghost title alignment replay");
             check(ghostButton, "m3: ghost button color override");
 
             selectItem(iid);
@@ -19756,6 +22793,10 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                       (int)row("comp:part:title:font-size")->second.GetFloat(
                           PropertyNames::kValue) == 20,
                   "m3: part font-size row");
+            check(row("comp:part:title:alignment") != m_rowPool.end() &&
+                      row("comp:part:title:alignment")->second.GetInt(
+                          PropertyNames::kSelectedIndex) == 5,
+                  "m3: part alignment row");
             check(row("comp:part:ok:color:background") != m_rowPool.end() &&
                       row("comp:part:ok:color:background")->second.GetString(
                           PropertyNames::kColor) == "#445566FF",
@@ -20460,6 +23501,3250 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
         }
     }
 
+    // CR20261215001/15002：11 类叶 part 注册表 v2、通用字段行、幽灵与导出
+    {
+        const PartFieldInfo* sfInterval = findPartField("slider", "interval");
+        const PartFieldInfo* efPwd = findPartField("edit-box", "password-char");
+        const PartFieldInfo* pfMode = findPartField("progress-bar", "text-mode");
+        check(m_partTypeInfos.size() >= 14 &&
+                  sfInterval && sfInterval->runtimeKey == "tick-interval" &&
+                  efPwd && efPwd->type == "char" &&
+                  pfMode && pfMode->applyOrder == 20 &&
+                  findPartField("button", "alignment") != nullptr,
+              "cr15001/15002: registry v2 metadata parsed");
+
+        NewProject();
+        SetCanvasSize(1100.0f, 700.0f);
+        struct LeafSpec { const char* type; const char* id; };
+        static const LeafSpec kSpecs[] = {
+            { "check-box", "cb" }, { "edit-box", "eb" }, { "image", "img" },
+            { "animation", "ani" }, { "shape", "shp" }, { "slider", "sld" },
+            { "numeric-up-down", "nud" }, { "combo-box", "cmb" },
+            { "text-area", "ta" }, { "progress-bar", "pb" },
+            { "color-picker", "cp" }
+        };
+        nlohmann::json leafParts = nlohmann::json::object();
+        nlohmann::json leafChildren = nlohmann::json::array();
+        int leafIdx = 0;
+        for (const auto& sp : kSpecs) {
+            const PartTypeInfo* ti = findPartType(sp.type);
+            nlohmann::json inc = nlohmann::json::array();
+            if (ti)
+                for (const auto& f : ti->fields) inc.push_back(f);
+            leafParts[sp.id] = { { "id", sp.id }, { "schema", sp.type },
+                                 { "include", inc } };
+            nlohmann::json child = {
+                { "type", sp.type }, { "id", sp.id },
+                { "rect", { { "x", 8 + (leafIdx % 3) * 165 },
+                            { "y", 8 + (leafIdx / 3) * 36 },
+                            { "w", 150 }, { "h", 28 } } } };
+            if (std::string(sp.type) == "animation")
+                child["path"] = "assets/animations/rotateBtn/rotateBtn.jsonc";
+            if (std::string(sp.type) == "image")
+                child["image"] = "assets/images/bitmap1.bmp";
+            leafChildren.push_back(std::move(child));
+            ++leafIdx;
+        }
+        leafParts["btn"] = { { "id", "btn" }, { "schema", "button" },
+                             { "include", { "caption", "alignment" } } };
+        leafChildren.push_back({
+            { "type", "button" }, { "id", "btn" },
+            { "rect", { { "x", 8 + (leafIdx % 3) * 165 },
+                        { "y", 8 + (leafIdx / 3) * 36 },
+                        { "w", 150 }, { "h", 28 } } },
+            { "caption", "B" } });
+        ++leafIdx;
+        m_components["LeafCard"] = {
+            { "props", nlohmann::json::object() },
+            { "parts", leafParts },
+            { "template", {
+                { "type", "panel" }, { "id", "leafRoot" },
+                { "rect", { { "x", 0 }, { "y", 0 }, { "w", 520 }, { "h", 180 } } },
+                { "children", leafChildren }
+            } }
+        };
+        syncToolboxComponents();
+        // 部件声明对话框：字段列表由 part-types 注册表驱动（新类型字段数量/可见性）
+        if (EnterComponentEdit("LeafCard")) {
+            ShowComponentPartsDialog();
+            int sldIdx = -1, cbIdx = -1, btnIdx = -1;
+            for (int i = 0; i < (int)m_compPartsChildIds.size(); ++i) {
+                if (m_compPartsChildIds[(size_t)i] == "sld") sldIdx = i;
+                if (m_compPartsChildIds[(size_t)i] == "cb") cbIdx = i;
+                if (m_compPartsChildIds[(size_t)i] == "btn") btnIdx = i;
+            }
+            if (sldIdx >= 0 && findPartType("slider")) {
+                m_compPartsChild.SetInt(PropertyNames::kSelectedIndex, sldIdx);
+                loadComponentPartEditor(sldIdx);
+                int vis = 0;
+                for (size_t i = 0; i < m_compPartsChecks.size(); ++i)
+                    if (m_compPartsChecks[i].GetBool(PropertyNames::kVisible) &&
+                        m_compPartsChecks[i].GetBool(PropertyNames::kEnabled))
+                        ++vis;
+                check(vis == (int)findPartType("slider")->fields.size(),
+                      "cr15001: part dialog slider fields table-driven");
+            } else {
+                check(false, "cr15001: part dialog slider target");
+            }
+            if (cbIdx >= 0 && findPartType("check-box")) {
+                m_compPartsChild.SetInt(PropertyNames::kSelectedIndex, cbIdx);
+                loadComponentPartEditor(cbIdx);
+                int vis = 0;
+                for (size_t i = 0; i < m_compPartsChecks.size(); ++i)
+                    if (m_compPartsChecks[i].GetBool(PropertyNames::kVisible) &&
+                        m_compPartsChecks[i].GetBool(PropertyNames::kEnabled))
+                        ++vis;
+                check(vis == (int)findPartType("check-box")->fields.size(),
+                      "cr15001: part dialog checkbox fields table-driven");
+            }
+            if (btnIdx >= 0 && findPartType("button")) {
+                m_compPartsChild.SetInt(PropertyNames::kSelectedIndex, btnIdx);
+                loadComponentPartEditor(btnIdx);
+                bool alignVisible = false;
+                int vis = 0;
+                for (size_t i = 0; i < m_compPartsChecks.size(); ++i) {
+                    if (m_compPartsChecks[i].GetBool(PropertyNames::kVisible) &&
+                        m_compPartsChecks[i].GetBool(PropertyNames::kEnabled)) {
+                        ++vis;
+                        if (i < m_compPartsCheckFields.size() &&
+                            m_compPartsCheckFields[i] == "alignment")
+                            alignVisible = true;
+                    }
+                }
+                check(vis == (int)findPartType("button")->fields.size() && alignVisible,
+                      "cr15002: part dialog button alignment field");
+            }
+            if (m_compPartsDlg.IsValid())
+                m_compPartsDlg.SetBool(PropertyNames::kVisible, 0);
+            ExitComponentEdit(false);
+        } else {
+            check(false, "cr15001: enter leaf component");
+        }
+
+        placeControl("LeafCard", 180.0f, 180.0f, false);
+        std::string iid;
+        for (auto& it : m_items)
+            if (it.model && it.model->props.type == "LeafCard" &&
+                !it.model->props.extended.contains("_compGhost"))
+                iid = it.model->props.id;
+        check(!iid.empty(), "cr15001: leaf component instance");
+        ControlModel* lm = findModel(iid);
+        check(lm != nullptr, "cr15001: leaf instance model");
+        if (lm) {
+            lm->props.extended["parts"] = {
+                { "cb", { { "caption", "CB" }, { "check-state", "indeterminate" },
+                          { "tri-state", true }, { "check-color", "#112233FF" },
+                          { "box-border-color", "#223344FF" }, { "size-ratio", 1.5 },
+                          { "style", "circle" }, { "layout", "text-left" },
+                          { "vertical-align", "top" } } },
+                { "eb", { { "text", "hi" }, { "placeholder", "ph" },
+                          { "read-only", true }, { "password-mode", true },
+                          { "password-char", "1" }, { "alignment", "mid-right" },
+                          { "colors", { { "background",
+                                          { { "normal", "#112233FF" } } },
+                                        { "text",
+                                          { { "normal", "#445566FF" } } } } } } },
+                { "img", { { "image", "assets/images/bitmap1.bmp" }, { "alpha", 128 },
+                           { "scale-type", "fit-center" }, { "match-parent-rect", true },
+                           { "colors", { { "background",
+                                           { { "hover", "#AABBCCFF" } } } } } } },
+                { "ani", { { "playing", true } } },
+                { "shp", { { "shape", "circle" }, { "fill", "#AABBCCFF" },
+                           { "stroke", "#112233FF" }, { "line-width", 3 },
+                           { "ring-width", 2 }, { "clip", false } } },
+                { "sld", { { "value", 5 }, { "step", 2 }, { "interval", 7 },
+                           { "length", 9 }, { "thickness", 4 }, { "size", 16 },
+                           { "thumb-shape", "circle" }, { "reverse", true },
+                           { "show-value-label", true }, { "label-format", "%v" },
+                           { "label-gap", 3 }, { "track", "#010203FF" },
+                           { "thumb", "#A1B2C3FF" } } },
+                { "nud", { { "value", 1.5 }, { "step", 0.5 }, { "page-step", 5 },
+                           { "decimals", 2 }, { "button-width", 30 },
+                           { "placeholder", "n" }, { "read-only", true } } },
+                { "cmb", { { "text", "c" }, { "editable", true },
+                           { "placeholder", "p" }, { "selected-index", 0 },
+                           { "arrow-width", 18 }, { "item-height", 24 },
+                           { "max-visible-items", 4 }, { "cycle-enabled", true },
+                           { "alignment", "mid-right" } } },
+                { "ta", { { "text", "ta" }, { "placeholder", "tp" },
+                          { "read-only", true }, { "auto-scroll", true },
+                          { "word-wrap", false }, { "line-height", 20 },
+                          { "scrollbar-thickness", 8 }, { "alignment", "center" } } },
+                { "pb", { { "value", 42 }, { "text", "T" }, { "custom-text", "C" },
+                          { "text-mode", "custom" }, { "alignment", "center" },
+                          { "animation-speed", 3 }, { "background", "#010203FF" },
+                          { "progress", "#AABBCCFF" } } },
+                { "cp", { { "color", "#123456" }, { "closed-font-size", 14 },
+                          { "closed-swatch-size", 18 },
+                          { "closed-text-color", "#FFEEDDCC" },
+                          { "popup-bg", "#112233FF" }, { "allow-expression", true },
+                          { "color-expression", "x" } } },
+                { "btn", { { "caption", "B2" }, { "alignment", "mid-right" } } }
+            };
+            expandComponentGhosts(iid);
+            auto ghostOf = [&](const char* type) -> PlacedControl* {
+                for (auto& g : m_items)
+                    if (g.model && g.model->props.type == type &&
+                        g.model->props.extended.value("_compGhost", "") == iid)
+                        return &g;
+                return nullptr;
+            };
+            auto colorIs = [](const UIColor& c, int r, int g, int b) {
+                return c.r == r && c.g == g && c.b == b;
+            };
+            PlacedControl* gsld = ghostOf("slider");
+            check(gsld && gsld->ctl.IsValid() &&
+                      std::fabs(gsld->ctl.GetFloat("tick-interval") - 7.0f) < 0.01f &&
+                      std::fabs(gsld->ctl.GetFloat("tick-length") - 9.0f) < 0.01f &&
+                      std::fabs(gsld->ctl.GetFloat("track-thickness") - 4.0f) < 0.01f &&
+                      gsld->ctl.GetInt("label-font-size") == 16 &&
+                      ieqNoCase(gsld->ctl.GetEnum("thumb-shape"), "circle") &&
+                      colorIs(gsld->ctl.GetColor("track"), 0x01, 0x02, 0x03),
+                  "cr15001: slider ghost runtimeKey replay");
+            PlacedControl* geb = ghostOf("edit-box");
+            check(geb && geb->ctl.IsValid() &&
+                      geb->ctl.GetString(PropertyNames::kTextContent) == "hi" &&
+                      geb->ctl.GetInt("password-char") == (int)'1' &&
+                      ieqNoCase(geb->ctl.GetEnum(PropertyNames::kAlign), "mid-right") &&
+                      colorIs(geb->ctl.GetColor(PropertyNames::kText), 0x44, 0x55, 0x66),
+                  "cr15001/15002: edit-box ghost text/char/align/color replay");
+            PlacedControl* gcb = ghostOf("check-box");
+            check(gcb && gcb->ctl.IsValid() &&
+                      ieqNoCase(gcb->ctl.GetEnum("check-state"), "indeterminate") &&
+                      gcb->ctl.GetBool("tri-state") &&
+                      colorIs(gcb->ctl.GetColor("check-color"), 0x11, 0x22, 0x33),
+                  "cr15001: check-box ghost check-state/color replay");
+            PlacedControl* gpb = ghostOf("progress-bar");
+            check(gpb && gpb->ctl.IsValid() &&
+                      ieqNoCase(gpb->ctl.GetEnum("text-mode"), "custom") &&
+                      gpb->ctl.GetString("custom-text") == "C" &&
+                      colorIs(gpb->ctl.GetColor("progress"), 0xAA, 0xBB, 0xCC),
+                  "cr15001: progress-bar ghost text-mode/color replay");
+            PlacedControl* gshp = ghostOf("shape");
+            check(gshp && gshp->ctl.IsValid() &&
+                      ieqNoCase(gshp->ctl.GetEnum("shape"), "circle") &&
+                      colorIs(gshp->ctl.GetColor("fill"), 0xAA, 0xBB, 0xCC) &&
+                      std::fabs(gshp->ctl.GetFloat("line-width") - 3.0f) < 0.01f,
+                  "cr15001: shape ghost fill/line-width replay");
+            PlacedControl* gcp = ghostOf("color-picker");
+            check(gcp && gcp->ctl.IsValid() &&
+                      colorIs(gcp->ctl.GetColor("closed-text"), 0xFF, 0xEE, 0xDD) &&
+                      gcp->ctl.GetInt("closed-font-size") == 14 &&
+                      gcp->ctl.GetBool("allow-expression"),
+                  "cr15001: color-picker ghost runtimeKey/color replay");
+            PlacedControl* gimg = ghostOf("image");
+            check(gimg && gimg->ctl.IsValid() &&
+                      gimg->ctl.GetInt("alpha") == 128 &&
+                      ieqNoCase(gimg->ctl.GetEnum("scale-type"), "fit-center") &&
+                      gimg->ctl.GetBool("match-parent-rect"),
+                  "cr15001: image ghost alpha/scale-type replay");
+            PlacedControl* gbtn = ghostOf("button");
+            check(gbtn && gbtn->ctl.IsValid() &&
+                      ieqNoCase(gbtn->ctl.GetEnum(PropertyNames::kAlign), "mid-right"),
+                  "cr15002: button part alignment ghost replay");
+
+            selectItem(iid);
+            for (const auto& sp : kSpecs) {
+                m_expandedCompParts.insert(sp.id);
+                for (const char* g : { "common", "background", "border",
+                                       "color-fields", "font", "box-shadow" })
+                    m_expandedCompPartFieldGroups.insert(
+                        std::string("comp:fieldgrp:") + sp.id + "#" + g);
+            }
+            m_expandedCompParts.insert("btn");
+            m_expandedCompPartFieldGroups.insert("comp:fieldgrp:btn#common");
+            m_rowsBuiltSig.clear();
+            rebuildDynamicRows();
+            auto row = [&](const char* k) { return m_rowPool.find(k); };
+            check(row("comp:part:cb:field:check-state") != m_rowPool.end() &&
+                      row("comp:part:cb:colorfield:check-color") != m_rowPool.end() &&
+                      row("comp:part:cb:field:tri-state") != m_rowPool.end(),
+                  "cr15001: check-box part rows");
+            check(row("comp:part:eb:field:password-char") != m_rowPool.end() &&
+                      row("comp:part:eb:field:password-char")->second.GetString(
+                          PropertyNames::kTextContent) == "1" &&
+                      row("comp:part:eb:field:read-only") != m_rowPool.end(),
+                  "cr15001: edit-box part rows (char/string/bool)");
+            check(row("comp:part:img:field:scale-type") != m_rowPool.end() &&
+                      row("comp:part:img:field:match-parent-rect") != m_rowPool.end() &&
+                      row("comp:part:img:field:alpha") != m_rowPool.end(),
+                  "cr15001: image part rows");
+            check(row("comp:part:ani:field:playing") != m_rowPool.end(),
+                  "cr15001: animation part rows");
+            check(row("comp:part:shp:field:shape") != m_rowPool.end() &&
+                      row("comp:part:shp:colorfield:fill") != m_rowPool.end() &&
+                      row("comp:part:shp:field:line-width") != m_rowPool.end(),
+                  "cr15001: shape part rows");
+            check(row("comp:part:sld:field:interval") != m_rowPool.end() &&
+                      row("comp:part:sld:field:thickness") != m_rowPool.end() &&
+                      row("comp:part:sld:field:thumb-shape") != m_rowPool.end() &&
+                      row("comp:part:sld:colorfield:track") != m_rowPool.end(),
+                  "cr15001: slider part rows");
+            check(row("comp:part:nud:field:decimals") != m_rowPool.end() &&
+                      row("comp:part:cmb:field:editable") != m_rowPool.end() &&
+                      row("comp:part:ta:field:word-wrap") != m_rowPool.end(),
+                  "cr15001: nud/combo/text-area part rows");
+            check(row("comp:part:pb:field:text") != m_rowPool.end() &&
+                      row("comp:part:pb:field:custom-text") != m_rowPool.end() &&
+                      row("comp:part:pb:field:text-mode") != m_rowPool.end() &&
+                      row("comp:part:pb:colorfield:progress") != m_rowPool.end(),
+                  "cr15001: progress-bar part rows");
+            check(row("comp:part:cp:field:closed-font-size") != m_rowPool.end() &&
+                      row("comp:part:cp:field:allow-expression") != m_rowPool.end() &&
+                      row("comp:part:cp:colorfield:closed-text-color") != m_rowPool.end(),
+                  "cr15001: color-picker part rows");
+            check(row("comp:part:btn:alignment") != m_rowPool.end() &&
+                      row("comp:part:btn:alignment")->second.GetInt(
+                          PropertyNames::kSelectedIndex) == 5 &&
+                      row("comp:part:btn:caption") != m_rowPool.end() &&
+                      row("comp:part:btn:caption")->second.GetString(
+                          PropertyNames::kTextContent) == "B2",
+                  "cr15002: button part alignment row/readback");
+            // 通用枚举/数值行写回：check-state 行切换 → 模型 + 幽灵更新
+            auto csRow = row("comp:part:cb:field:check-state");
+            if (csRow != m_rowPool.end() && csRow->second.IsValid()) {
+                csRow->second.SetInt(PropertyNames::kSelectedIndex, 1);   // checked
+                bool stateOk = false;
+                if (ControlModel* mm2 = findModel(iid))
+                    stateOk = mm2->props.extended["parts"]["cb"].value("check-state", "") == "checked";
+                PlacedControl* g2 = ghostOf("check-box");
+                stateOk = stateOk && g2 && g2->ctl.IsValid() &&
+                          ieqNoCase(g2->ctl.GetEnum("check-state"), "checked");
+                check(stateOk, "cr15001: check-state row writes model/ghost");
+            } else {
+                check(false, "cr15001: check-state row handle");
+            }
+            // 单图元 Shape：按图形类型隐藏不生效字段（circle 隐藏 radius，保留 ring-width）
+            check(!m_rowPoolUsed.count("comp:part:shp:field:radius") &&
+                      m_rowPoolUsed.count("comp:part:shp:field:ring-width") &&
+                      m_rowPoolUsed.count("comp:part:shp:shapehint"),
+                  "cr15001: shape part rows follow kind applicability");
+            // 部件色槽未设置值默认不透明（避免全透明起步滑杆取色无变化）
+            check(row("comp:part:sld:color:border") != m_rowPool.end() &&
+                      row("comp:part:sld:color:border")->second.GetString(
+                          PropertyNames::kColor) == "#000000FF",
+                  "cr15001: unset part color row defaults opaque");
+            // 通用枚举行写回：Shape 图形类型切换 → 模型 + 幽灵更新
+            {
+                auto shpRow = row("comp:part:shp:field:shape");
+                bool shapeRowOk = false;
+                if (shpRow != m_rowPool.end() && shpRow->second.IsValid()) {
+                    int ellipseIdx = -1;
+                    if (const PartFieldInfo* sf = findPartField("shape", "shape"))
+                        for (int i = 0; i < (int)sf->enums.size(); ++i)
+                            if (sf->enums[(size_t)i] == "ellipse") ellipseIdx = i;
+                    if (ellipseIdx >= 0) {
+                        shpRow->second.SetInt(PropertyNames::kSelectedIndex, ellipseIdx);
+                        ControlModel* mm2 = findModel(iid);
+                        PlacedControl* gg = ghostOf("shape");
+                        shapeRowOk = mm2 &&
+                            mm2->props.extended["parts"]["shp"].value("shape", "") == "ellipse" &&
+                            gg && gg->ctl.IsValid() &&
+                            ieqNoCase(gg->ctl.GetEnum("shape"), "ellipse");
+                    }
+                }
+                check(shapeRowOk, "cr15001: shape enum row writes model/ghost");
+            }
+            // 部件通用数值行：Slider label-gap 允许负值（范围 + 写回 + 幽灵）
+            {
+                auto rowGap = row("comp:part:sld:field:label-gap");
+                bool rangeMinOk = false, negativeOk = false, ghostOk = false;
+                if (rowGap != m_rowPool.end() && rowGap->second.IsValid()) {
+                    const float rmin = rowGap->second.GetFloat(PropertyNames::kRangeMin);
+                    rangeMinOk = rmin <= -1.0f;
+                    rowGap->second.SetFloat(PropertyNames::kValue, -2.5f);
+                    ControlModel* mm2 = findModel(iid);
+                    negativeOk = mm2 &&
+                        std::fabs(mm2->props.extended["parts"]["sld"].value("label-gap", 0.0f) + 2.5f) < 0.01f &&
+                        std::fabs(rowGap->second.GetFloat(PropertyNames::kValue) + 2.5f) < 0.01f;
+                    PlacedControl* gsl = ghostOf("slider");
+                    ghostOk = gsl && gsl->ctl.IsValid() &&
+                        std::fabs(gsl->ctl.GetFloat("label-gap") + 2.5f) < 0.01f;
+                }
+                check(rangeMinOk && negativeOk && ghostOk,
+                      "cr15001: part slider label-gap allows negative");
+            }
+            const std::string savePath = dir + "/selftest_cr15001_parts.csd";
+            const std::string expPath = dir + "/selftest_cr15001_parts_export.json";
+            check(SaveProject(savePath), "cr15001: save parts project");
+            check(ExportLayout(expPath), "cr15001: export parts layout");
+            std::ifstream ef(utf8Path(expPath), std::ios::binary);
+            const std::string exported((std::istreambuf_iterator<char>(ef)),
+                                       std::istreambuf_iterator<char>());
+            check(exported.find("\"LeafCard\"") != std::string::npos &&
+                      exported.find("\"check-state\"") != std::string::npos &&
+                      exported.find("\"password-char\"") != std::string::npos &&
+                      exported.find("\"tick-interval\"") == std::string::npos &&
+                      exported.find("\"interval\"") != std::string::npos,
+                  "cr15001: runtime export keeps part JSON field paths");
+            NewProject();
+            check(OpenProject(savePath), "cr15001: reopen parts project");
+            ControlModel* lm2 = findModel(iid);
+            check(lm2 && lm2->props.extended.contains("parts") &&
+                      lm2->props.extended["parts"].contains("sld") &&
+                      lm2->props.extended["parts"]["sld"].value("interval", 0.0f) == 7.0f &&
+                      std::fabs(lm2->props.extended["parts"]["sld"].value("label-gap", 0.0f) + 2.5f) < 0.01f,
+                  "cr15001: parts reopen model");
+        }
+        // 普通 Slider label-gap 允许负值（范围 + 写回 + 读回）
+        {
+            NewProject();
+            placeControl("tSlider", 200, 200, false);
+            std::string sid;
+            for (auto& it : m_items)
+                if (it.model && it.model->props.type == "slider") sid = it.model->props.id;
+            bool normRowOk = false, normNegOk = false;
+            if (!sid.empty()) {
+                selectItem(sid);
+                m_rowsBuiltSig.clear();
+                rebuildDynamicRows();
+                auto nit = m_rowPool.find("nud:label-gap");
+                if (nit != m_rowPool.end() && nit->second.IsValid()) {
+                    const float rmin = nit->second.GetFloat(PropertyNames::kRangeMin);
+                    normRowOk = rmin <= -1.0f;
+                    nit->second.SetFloat(PropertyNames::kValue, -2.5f);
+                    ControlModel* sm2 = findModel(sid);
+                    PlacedControl* sp = placedById(sid);
+                    normNegOk = sm2 && sp && sp->ctl.IsValid() &&
+                        std::fabs(sm2->props.extended.value("label-gap", 0.0f) + 2.5f) < 0.01f &&
+                        std::fabs(sp->ctl.GetFloat("label-gap") + 2.5f) < 0.01f &&
+                        std::fabs(nit->second.GetFloat(PropertyNames::kValue) + 2.5f) < 0.01f;
+                }
+            }
+            check(normRowOk && normNegOk,
+                  "cr15001: normal slider label-gap allows negative");
+        }
+        // Shape 多图元模板作为部件：隐藏会被 primitives 替代的顶层字段并提示
+        {
+            NewProject();
+            m_components["PrimCard"] = {
+                { "props", nlohmann::json::object() },
+                { "parts", {
+                    { "shp", { { "id", "shp" }, { "schema", "shape" },
+                               { "include", { "colors", "border-visible", "shape", "fill",
+                                              "stroke", "line-width", "radius", "ring-width",
+                                              "clip" } } } } } },
+                { "template", {
+                    { "type", "panel" }, { "id", "primRoot" },
+                    { "rect", { { "x", 0 }, { "y", 0 }, { "w", 160 }, { "h", 120 } } },
+                    { "children", {
+                        { { "type", "shape" }, { "id", "shp" },
+                          { "rect", { { "x", 10 }, { "y", 10 }, { "w", 40 }, { "h", 40 } } },
+                          { "primitives", nlohmann::json::array({
+                              { { "shape", "circle" }, { "rect", { 0, 0, 40, 40 } },
+                                { "fill", "#4A90D9FF" } } }) } }
+                    } } } }
+            };
+            syncToolboxComponents();
+            placeControl("PrimCard", 220.0f, 180.0f, false);
+            std::string pid;
+            for (auto& it : m_items)
+                if (it.model && it.model->props.type == "PrimCard" &&
+                    !it.model->props.extended.contains("_compGhost"))
+                    pid = it.model->props.id;
+            bool primShapeOk = false;
+            if (!pid.empty()) {
+                expandComponentGhosts(pid);
+                selectItem(pid);
+                m_expandedCompParts.clear();
+                m_expandedCompPartFieldGroups.clear();
+                m_expandedCompParts.insert("shp");
+                m_expandedCompPartFieldGroups.insert("comp:fieldgrp:shp#common");
+                m_expandedCompPartFieldGroups.insert("comp:fieldgrp:shp#color-fields");
+                m_expandedCompPartFieldGroups.insert("comp:fieldgrp:shp#background");
+                m_expandedCompPartFieldGroups.insert("comp:fieldgrp:shp#border");
+                m_rowsBuiltSig.clear();
+                rebuildDynamicRows();
+                auto hintIt = m_rowPool.find("comp:part:shp:shapehint");
+                const bool hintOk = hintIt != m_rowPool.end() && hintIt->second.IsValid() &&
+                    hintIt->second.GetString(PropertyNames::kCaption).find(u8"多图元") != std::string::npos;
+                const bool hiddenOk =
+                    !m_rowPoolUsed.count("comp:part:shp:field:shape") &&
+                    !m_rowPoolUsed.count("comp:part:shp:field:line-width") &&
+                    !m_rowPoolUsed.count("comp:part:shp:colorfield:fill") &&
+                    !m_rowPoolUsed.count("comp:part:shp:colorfield:stroke");
+                const bool keptOk =
+                    m_rowPoolUsed.count("comp:part:shp:field:clip") &&
+                    m_rowPoolUsed.count("comp:part:shp:color:background") &&
+                    m_rowPoolUsed.count("comp:part:shp:border");
+                bool noEmptyGroups = true;
+                for (const auto& kv : m_propTreeChildren)
+                    if (kv.first.rfind("cfg:", 0) == 0 && kv.second.empty())
+                        noEmptyGroups = false;
+                const bool hiddenGroupsOk =
+                    m_propTreeChildren.find("cfg:shp#font") == m_propTreeChildren.end() &&
+                    m_propTreeChildren.find("cfg:shp#color-fields") == m_propTreeChildren.end();
+                primShapeOk = hintOk && hiddenOk && keptOk && noEmptyGroups && hiddenGroupsOk;
+            }
+            check(primShapeOk, "cr15001: multi-primitive shape part hides inactive fields");
+        }
+        // 颜色行真实 UI 回调（Shape 图形类型/颜色字段 + EditBox 字体颜色）
+        {
+            NewProject();
+            SetCanvasSize(900.0f, 600.0f);
+            m_components["UiDiag"] = {
+                { "props", nlohmann::json::object() },
+                { "parts", {
+                    { "shp", { { "id", "shp" }, { "schema", "shape" },
+                               { "include", { "shape", "fill", "line-width" } } } },
+                    { "eb", { { "id", "eb" }, { "schema", "edit-box" },
+                              { "include", { "text", "colors" } } } } } },
+                { "template", {
+                    { "type", "panel" }, { "id", "diagRoot" },
+                    { "rect", { { "x", 0 }, { "y", 0 }, { "w", 400 }, { "h", 180 } } },
+                    { "children", {
+                        { { "type", "shape" }, { "id", "shp" },
+                          { "rect", { { "x", 10 }, { "y", 10 }, { "w", 100 }, { "h", 40 } } } },
+                        { { "type", "edit-box" }, { "id", "eb" },
+                          { "rect", { { "x", 10 }, { "y", 60 }, { "w", 160 }, { "h", 28 } } },
+                          { "text", "Hi" } }
+                    } } } }
+            };
+            syncToolboxComponents();
+            placeControl("UiDiag", 200.0f, 150.0f, false);
+            std::string diagId;
+            for (auto& it : m_items)
+                if (it.model && it.model->props.type == "UiDiag" &&
+                    !it.model->props.extended.contains("_compGhost"))
+                    diagId = it.model->props.id;
+            ControlModel* dm = findModel(diagId);
+            bool uiColorOk = false, uiShapeComboOk = false;
+            if (dm && !diagId.empty()) {
+                dm->props.extended["parts"] = {
+                    { "shp", { { "shape", "rect" }, { "fill", "#112233FF" }, { "line-width", 2 } } },
+                    { "eb", { { "text", "Hi" }, { "colors", { { "text", { { "normal", "#445566FF" } } } } } } }
+                };
+                expandComponentGhosts(diagId);
+                selectItem(diagId);
+                m_expandedCompParts.clear();
+                m_expandedCompPartFieldGroups.clear();
+                m_expandedCompParts.insert("shp");
+                m_expandedCompParts.insert("eb");
+                m_expandedCompPartFieldGroups.insert("comp:fieldgrp:shp#common");
+                m_rowsBuiltSig.clear();
+                rebuildDynamicRows();
+                m_ui->Render();
+                Control rootC = m_ui->FindControl("root");
+                Control midC = m_ui->FindControl("middleArea");
+                Control tabsC = m_ui->FindControl("propertyTabs");
+                UIRect rr = rootC.IsValid() ? rootC.GetRect() : UIRect{};
+                UIRect mr = midC.IsValid() ? midC.GetRect() : UIRect{};
+                UIRect pr = m_propPanel.GetRect();
+                UIRect dr = m_propDynamic.GetRect();
+                UIRect tr = m_propTree.GetRect();
+                UIRect tabsR = tabsC.IsValid() ? tabsC.GetRect() : UIRect{};
+                UIRect tabIt{};
+                m_ui->TabGetItemRect(tabsC, 0, tabIt);
+                const float pageOff = tabIt.h > 0.0f ? tabIt.h : 0.0f;
+                auto clickAt = [&](float gx2, float gy2) {
+                    UIEvent down{};
+                    down.type = UI_EVENT_MOUSE_DOWN;
+                    UI_EVENT_MOUSE_X(&down) = gx2;
+                    UI_EVENT_MOUSE_Y(&down) = gy2;
+                    UI_EVENT_BUTTON(&down) = 1;
+                    m_ui->PushEvent(down);
+                    UIEvent up{};
+                    up.type = UI_EVENT_MOUSE_UP;
+                    UI_EVENT_MOUSE_X(&up) = gx2;
+                    UI_EVENT_MOUSE_Y(&up) = gy2;
+                    UI_EVENT_BUTTON(&up) = 1;
+                    m_ui->PushEvent(up);
+                    m_ui->ProcessEvents();
+                    m_ui->Update(0.016);
+                };
+                auto sendKey = [&](int code, int mod, bool down) {
+                    UIEvent k{};
+                    k.type = down ? UI_EVENT_KEY_DOWN : UI_EVENT_KEY_UP;
+                    UI_EVENT_KEY_CODE(&k) = code;
+                    UI_EVENT_KEY_MOD(&k) = (uint16_t)mod;
+                    m_ui->PushEvent(k);
+                    m_ui->ProcessEvents();
+                };
+                auto sendText = [&](const char* text) {
+                    UIEvent tx{};
+                    tx.type = UI_EVENT_TEXT_INPUT;
+                    std::strncpy((char*)tx.data, text, sizeof(tx.data) - 1);
+                    m_ui->PushEvent(tx);
+                    m_ui->ProcessEvents();
+                };
+                auto editColorRow = [&](const char* rowKey, const char* hex) -> bool {
+                    auto it = m_rowPool.find(rowKey);
+                    if (it == m_rowPool.end() || !it->second.IsValid())
+                        return false;
+                    const UIRect er = it->second.GetRect();
+                    const float gx = rr.x + mr.x + pr.x + tabsR.x + dr.x + tr.x + er.x + er.w * 0.5f;
+                    const float gy = rr.y + mr.y + pr.y + tabsR.y + pageOff + dr.y + tr.y +
+                                     er.y + er.h * 0.5f;
+                    clickAt(gx, gy);
+                    m_ui->Render();
+                    sendKey(0x41, 0x40, true);   // Ctrl+A
+                    sendKey(0x41, 0x40, false);
+                    sendText(hex);
+                    sendKey(0x0D, 0, true);      // Return
+                    sendKey(0x0D, 0, false);
+                    m_ui->Update(0.016);
+                    return true;
+                };
+                // 图形类型枚举行真实 UI：点击 ComboBox → Down → Return
+                if (auto sit = m_rowPool.find("comp:part:shp:field:shape");
+                    sit != m_rowPool.end() && sit->second.IsValid()) {
+                    const UIRect er = sit->second.GetRect();
+                    const float gx = rr.x + mr.x + pr.x + tabsR.x + dr.x + tr.x + er.x + er.w * 0.5f;
+                    const float gy = rr.y + mr.y + pr.y + tabsR.y + pageOff + dr.y + tr.y +
+                                     er.y + er.h * 0.5f;
+                    clickAt(gx, gy);
+                    m_ui->Render();
+                    sendKey(0x103, 0, true);   // Down
+                    sendKey(0x103, 0, false);
+                    sendKey(0x0D, 0, true);    // Return
+                    sendKey(0x0D, 0, false);
+                    m_ui->Update(0.016);
+                    dm = findModel(diagId);
+                    PlacedControl* gs = nullptr;
+                    for (auto& g : m_items)
+                        if (g.model && g.model->props.type == "shape" &&
+                            g.model->props.extended.value("_compGhost", "") == diagId)
+                            gs = &g;
+                    uiShapeComboOk = dm && gs && gs->ctl.IsValid() &&
+                        dm->props.extended["parts"]["shp"].value("shape", "") == "filled-rect" &&
+                        ieqNoCase(gs->ctl.GetEnum("shape"), "filled-rect");
+                }
+                m_expandedCompPartFieldGroups.erase("comp:fieldgrp:shp#common");
+                m_expandedCompPartFieldGroups.insert("comp:fieldgrp:shp#color-fields");
+                m_expandedCompPartFieldGroups.insert("comp:fieldgrp:eb#font");
+                m_rowsBuiltSig.clear();
+                rebuildDynamicRows();
+                m_ui->Render();
+                editColorRow("comp:part:shp:colorfield:fill", "AABBCCFF");
+                ControlModel* dm2 = findModel(diagId);
+                PlacedControl* gshp = nullptr, *geb = nullptr;
+                for (auto& g : m_items)
+                    if (g.model && g.model->props.extended.value("_compGhost", "") == diagId) {
+                        if (g.model->props.type == "shape") gshp = &g;
+                        if (g.model->props.type == "edit-box") geb = &g;
+                    }
+                std::string fillModel = dm2
+                    ? dm2->props.extended["parts"]["shp"].value("fill", "") : "";
+                UIColor fillC = (gshp && gshp->ctl.IsValid())
+                    ? gshp->ctl.GetColor("fill") : UIColor{};
+                // 再改 EditBox text color
+                if (dm2 && gshp) {
+                    editColorRow("comp:part:eb:color:text", "AABBCCFF");
+                    std::string textModel = dm2->props.extended["parts"]["eb"]["colors"]["text"].value("normal", "");
+                    UIColor textC = (geb && geb->ctl.IsValid())
+                        ? geb->ctl.GetColor(PropertyNames::kText) : UIColor{};
+                    uiColorOk = fillModel == "#AABBCCFF" &&
+                                fillC.r == 0xAA && fillC.g == 0xBB && fillC.b == 0xCC &&
+                                textModel == "#AABBCCFF" &&
+                                textC.r == 0xAA && textC.g == 0xBB && textC.b == 0xCC;
+                }
+            }
+            check(uiColorOk && uiShapeComboOk,
+                  "cr15001: part shape combo/colorfield/color rows UI callback");
+        }
+    }
+
+    // CR20261216001：组件实例整体缩放（幽灵 D + scale / 嵌套 / 模板 D 变化 / 手柄过滤 / 导出无新字段）
+    {
+        NewProject();
+        SetCanvasSize(1280.0f, 800.0f);
+        // 1) 创建组件：非 panel 根统一包透明 panel（含容器根 TabControl）
+        placeControl("tBtn", 60, 60, false);
+        const std::string wbId = m_selectedId;
+        check(createComponentFromSelection("WrapBtn", wbId) &&
+                  m_components.contains("WrapBtn") &&
+                  m_components["WrapBtn"]["template"].value("type", "") == "panel" &&
+                  m_components["WrapBtn"]["template"]["rect"]["w"].get<float>() > 0 &&
+                  m_components["WrapBtn"]["template"].contains("children") &&
+                  m_components["WrapBtn"]["template"]["children"][0].value("type", "") == "button",
+              "cr16001: non-panel component root wrapped in transparent panel");
+        placeControl("tTabs", 300, 60, false);
+        const std::string wtId = m_selectedId;
+        check(createComponentFromSelection("WrapTabs", wtId) &&
+                  m_components.contains("WrapTabs") &&
+                  m_components["WrapTabs"]["template"].value("type", "") == "panel" &&
+                  m_components["WrapTabs"]["template"]["rect"]["w"].get<float>() > 0 &&
+                  m_components["WrapTabs"]["template"].contains("children") &&
+                  m_components["WrapTabs"]["template"]["children"][0].value("type", "") ==
+                      "tab-control",
+              "cr16001: container non-panel component root also wrapped in panel");
+
+        // 2) 幽灵缩放：合法 panel 模板 D + t×s_d；非 panel 旧模板回退
+        NewProject();
+        SetCanvasSize(1280.0f, 800.0f);
+        auto makePanelComp = [&](const std::string& name, float dw, float dh,
+                                 float rootScale, const nlohmann::json& children) {
+            nlohmann::json tmpl = {
+                { "type", "panel" }, { "id", "root" },
+                { "rect", { { "x", 0 }, { "y", 0 }, { "w", dw }, { "h", dh } } },
+                { "transparent", true }, { "border-visible", false },
+                { "children", children }
+            };
+            if (rootScale != 1.0f)
+                tmpl["scale"] = { { "x", rootScale }, { "y", rootScale } };
+            m_components[name] = { { "props", nlohmann::json::object() },
+                                   { "template", tmpl } };
+        };
+        const nlohmann::json redBody = nlohmann::json::array({ {
+            { "type", "panel" }, { "id", "body" },
+            { "rect", { { "x", 0 }, { "y", 0 }, { "w", 100 }, { "h", 50 } } },
+            { "transparent", false }, { "border-visible", false },
+            { "colors", { { "background", { { "normal", "#CC3333FF" } } } } }
+        } });
+        makePanelComp("ScaleCard", 100, 50, 1.0f, redBody);
+        makePanelComp("TplScaleCard", 100, 50, 2.0f, redBody);
+        const nlohmann::json blueBody = nlohmann::json::array({ {
+            { "type", "panel" }, { "id", "body" },
+            { "rect", { { "x", 0 }, { "y", 0 }, { "w", 80 }, { "h", 40 } } },
+            { "transparent", false }, { "border-visible", false },
+            { "colors", { { "background", { { "normal", "#3366CCFF" } } } } }
+        } });
+        makePanelComp("InnerCard", 80, 40, 1.0f, blueBody);
+        makePanelComp("OuterCard", 160, 80, 1.0f, nlohmann::json::array({ {
+            { "type", "InnerCard" }, { "id", "inner" },
+            { "rect", { { "x", 20 }, { "y", 20 }, { "w", 120 }, { "h", 60 } } }
+        } }));
+        syncToolboxComponents();
+
+        auto near = [](float a, float b) { return std::fabs(a - b) < 0.05f; };
+        auto placeComp = [&](const std::string& type, float x, float y) -> std::string {
+            placeControl(type, x, y, false);
+            for (auto& it : m_items)
+                if (it.model && it.model->props.type == type && !isGhostModel(*it.model))
+                    return it.model->props.id;
+            return std::string();
+        };
+        auto ghostRootOf = [&](const std::string& iid) -> PlacedControl* {
+            for (auto& g : m_items)
+                if (g.parentId == iid && g.model && isGhostModel(*g.model))
+                    return &g;
+            return nullptr;
+        };
+        auto resizeInstance = [&](const std::string& iid, float x, float y, float w, float h) {
+            ControlModel* im = findModel(iid);
+            if (!im) return;
+            im->props.rect = SRect{ x, y, w, h };
+            if (PlacedControl* pc = placedById(iid); pc && pc->ctl.IsValid())
+                pc->ctl.SetRect(x, y, w, h);
+        };
+        const std::string sid = placeComp("ScaleCard", 100, 100);
+        ControlModel* sm = findModel(sid);
+        PlacedControl* gr = ghostRootOf(sid);
+        check(sm && near(sm->props.rect.w, 100.0f) && near(sm->props.rect.h, 50.0f),
+              "cr16001: placed instance defaults R=D");
+        check(gr && gr->ctl.IsValid() && near(gr->model->props.rect.w, 100.0f) &&
+                  near(gr->model->props.rect.h, 50.0f) && near(gr->ctl.GetScaleX(), 1.0f) &&
+                  near(gr->ctl.GetScaleY(), 1.0f),
+              "cr16001: ghost root uses D rect + t*s_d scale (1:1)");
+        if (gr && gr->ctl.IsValid()) gr->ctl.SetFloat("corner-radius", 7.0f);
+        resizeInstance(sid, 100, 100, 200, 100);
+        tickComponentGhosts();
+        gr = ghostRootOf(sid);
+        check(gr && gr->ctl.IsValid() && near(gr->model->props.rect.w, 100.0f) &&
+                  near(gr->model->props.rect.h, 50.0f) && near(gr->ctl.GetScaleX(), 2.0f) &&
+                  near(gr->ctl.GetScaleY(), 2.0f) &&
+                  near(gr->ctl.GetFloat("corner-radius"), 7.0f),
+              "cr16001: ghost root updates 2x scale in place (no rebuild)");
+        resizeInstance(sid, 100, 100, 200, 75);
+        tickComponentGhosts();
+        gr = ghostRootOf(sid);
+        check(gr && gr->ctl.IsValid() && near(gr->model->props.rect.w, 100.0f) &&
+                  near(gr->model->props.rect.h, 50.0f) && near(gr->ctl.GetScaleX(), 2.0f) &&
+                  near(gr->ctl.GetScaleY(), 1.5f),
+              "cr16001: ghost root non-uniform scale");
+        resizeInstance(sid, 100, 100, 100, 50);
+        tickComponentGhosts();
+
+        const std::string tid = placeComp("TplScaleCard", 350, 100);
+        gr = ghostRootOf(tid);
+        check(gr && gr->ctl.IsValid() && near(gr->model->props.rect.w, 100.0f) &&
+                  near(gr->model->props.rect.h, 50.0f) && near(gr->ctl.GetScaleX(), 2.0f) &&
+                  near(gr->ctl.GetScaleY(), 2.0f),
+              "cr16001: ghost root includes template t=2 at R=D");
+        resizeInstance(tid, 350, 100, 200, 100);
+        tickComponentGhosts();
+        gr = ghostRootOf(tid);
+        check(gr && gr->ctl.IsValid() && near(gr->model->props.rect.w, 100.0f) &&
+                  near(gr->model->props.rect.h, 50.0f) && near(gr->ctl.GetScaleX(), 4.0f) &&
+                  near(gr->ctl.GetScaleY(), 4.0f),
+              "cr16001: ghost root t*s_d=4 at t=2, R=2D");
+
+        const std::string oid = placeComp("OuterCard", 500, 100);
+        PlacedControl* outerGhost = ghostRootOf(oid);
+        const std::string outerGhostId = outerGhost ? outerGhost->model->props.id : std::string();
+        auto findNestedInner = [&](PlacedControl*& phOut, PlacedControl*& rootOut) {
+            phOut = nullptr;
+            rootOut = nullptr;
+            for (auto& g : m_items)
+                if (g.parentId == outerGhostId && g.model && isGhostModel(*g.model) &&
+                    near(g.model->props.rect.w, 120.0f) && near(g.model->props.rect.h, 60.0f)) {
+                    phOut = &g;
+                    break;
+                }
+            if (phOut)
+                for (auto& g : m_items)
+                    if (g.parentId == phOut->model->props.id && g.model &&
+                        isGhostModel(*g.model)) {
+                        rootOut = &g;
+                        break;
+                    }
+        };
+        PlacedControl* innerPh = nullptr;
+        PlacedControl* innerRoot = nullptr;
+        findNestedInner(innerPh, innerRoot);
+        check(outerGhost && near(outerGhost->model->props.rect.w, 160.0f) &&
+                  near(outerGhost->model->props.rect.h, 80.0f) && innerPh && innerRoot &&
+                  innerRoot->ctl.IsValid() && near(innerRoot->model->props.rect.w, 80.0f) &&
+                  near(innerRoot->model->props.rect.h, 40.0f) &&
+                  near(innerRoot->ctl.GetScaleX(), 1.5f) &&
+                  near(innerRoot->ctl.GetScaleY(), 1.5f),
+              "cr16001: nested ghost root uses D_inner and s_d=1.5");
+        resizeInstance(oid, 500, 100, 320, 160);
+        tickComponentGhosts();
+        outerGhost = ghostRootOf(oid);
+        findNestedInner(innerPh, innerRoot);
+        check(outerGhost && outerGhost->ctl.IsValid() &&
+                  near(outerGhost->ctl.GetScaleX(), 2.0f) &&
+                  near(outerGhost->ctl.GetScaleY(), 2.0f) && innerPh &&
+                  near(innerPh->model->props.rect.w, 120.0f) &&
+                  near(innerPh->model->props.rect.h, 60.0f) && innerRoot &&
+                  innerRoot->ctl.IsValid() && near(innerRoot->ctl.GetScaleX(), 1.5f),
+              "cr16001: nested ghost outer 2x updates in place");
+
+        // 3) 模板根 D 变化：已有实例保持 R 并按新 D 重算 s_d；新放置实例默认 R=D
+        resizeInstance(sid, 100, 100, 200, 100);
+        tickComponentGhosts();
+        m_components["ScaleCard"]["template"]["rect"]["w"] = 200;
+        m_components["ScaleCard"]["template"]["rect"]["h"] = 100;
+        tickComponentGhosts();
+        ControlModel* sm2 = findModel(sid);
+        gr = ghostRootOf(sid);
+        check(sm2 && near(sm2->props.rect.w, 200.0f) && near(sm2->props.rect.h, 100.0f) &&
+                  gr && gr->ctl.IsValid() && near(gr->model->props.rect.w, 200.0f) &&
+                  near(gr->model->props.rect.h, 100.0f) && near(gr->ctl.GetScaleX(), 1.0f) &&
+                  near(gr->ctl.GetScaleY(), 1.0f),
+              "cr16001: template D change keeps R and recomputes ghost s_d");
+        const std::string sid2 = placeComp("ScaleCard", 300, 300);
+        ControlModel* sm3 = findModel(sid2);
+        check(sm3 && near(sm3->props.rect.w, 200.0f) && near(sm3->props.rect.h, 100.0f),
+              "cr16001: new instance defaults R=new D");
+
+        // 4) 导出：不新增字段；实例 R / 模板 D 保持
+        const nlohmann::json lay = serializeLayoutJson();
+        const std::string ls = lay.dump();
+        const nlohmann::json* inode = nullptr;
+        if (lay.contains("controls") && lay["controls"].is_array())
+            for (const auto& c : lay["controls"])
+                if (c.value("id", "") == sid) inode = &c;
+        check(inode && near((*inode)["rect"].value("w", 0.0f), 200.0f) &&
+                  near((*inode)["rect"].value("h", 0.0f), 100.0f) &&
+                  near(m_components["ScaleCard"]["template"]["rect"].value("w", 0.0f), 200.0f) &&
+                  ls.find("_compGhost") == std::string::npos &&
+                  ls.find("derived-scale") == std::string::npos &&
+                  ls.find("instance-scale") == std::string::npos &&
+                  ls.find("design-size") == std::string::npos,
+              "cr16001: export keeps R/D and adds no fields");
+        check(ExportLayout(dir + "/selftest_cr16001_scale_export.json"),
+              "cr16001: export scale fixture");
+
+        // 5) 手柄过滤：角默认锁当前宽高比 + Shift 自由；边单轴；网格吸附锚定/保比；普通容器不锁
+        const bool savedSnap = m_snapEnabled;
+        const float savedGrid = m_gridCell;
+        auto savedShift = m_shiftSource;
+        bool fakeShift = false;
+        m_shiftSource = [&]() { return fakeShift; };
+        selectItem(sid);
+        auto setupDrag = [&](int ht, const SRect& start) {
+            m_rectDragActive = true;
+            m_rectDragId = sid;
+            m_rectDragType = ht;
+            m_rectDragStart = start;
+            resizeInstance(sid, start.x, start.y, start.w, start.h);
+        };
+        const SRect st{ 100, 100, 200, 100 };
+        SetSnapEnabled(false);
+        setupDrag(6, st);   // SE
+        float fx = 100, fy = 100, fw = 400, fh = 130;
+        check(filterRect(fx, fy, fw, fh) == 1 && near(fw, 400.0f) && near(fh, 200.0f) &&
+                  near(fx, 100.0f) && near(fy, 100.0f),
+              "cr16001: SE corner aspect lock");
+        fakeShift = true;
+        fx = 100; fy = 100; fw = 400; fh = 130;
+        const int shiftR = filterRect(fx, fy, fw, fh);
+        check(shiftR == 0 && near(fw, 400.0f) && near(fh, 130.0f),
+              "cr16001: Shift corner free non-uniform");
+        fakeShift = false;
+        setupDrag(2, st);   // NW
+        fx = 60; fy = 80; fw = 240; fh = 105;
+        check(filterRect(fx, fy, fw, fh) == 1 && near(fw, 240.0f) && near(fh, 120.0f) &&
+                  near(fx, 60.0f) && near(fy, 80.0f),
+              "cr16001: NW corner aspect lock anchored");
+        setupDrag(4, st);   // NE
+        fx = 100; fy = 80; fw = 240; fh = 105;
+        check(filterRect(fx, fy, fw, fh) == 1 && near(fw, 240.0f) && near(fh, 120.0f) &&
+                  near(fx, 100.0f) && near(fy, 80.0f),
+              "cr16001: NE corner aspect lock anchored");
+        setupDrag(8, st);   // SW
+        fx = 80; fy = 100; fw = 220; fh = 100;
+        check(filterRect(fx, fy, fw, fh) == 1 && near(fw, 220.0f) && near(fh, 110.0f) &&
+                  near(fx, 80.0f) && near(fy, 100.0f),
+              "cr16001: SW corner aspect lock anchored");
+        setupDrag(5, st);   // E
+        fx = 100; fy = 100; fw = 310; fh = 100;
+        check(filterRect(fx, fy, fw, fh) == 0 && near(fw, 310.0f) && near(fh, 100.0f),
+              "cr16001: E edge single axis");
+        SetSnapEnabled(true);
+        m_gridCell = 40.0f;
+        setupDrag(6, st);   // SE snap
+        fx = 100; fy = 100; fw = 310; fh = 110;
+        check(filterRect(fx, fy, fw, fh) == 1 && near(fw, 320.0f) && near(fh, 160.0f) &&
+                  near(fx, 100.0f) && near(fy, 100.0f),
+              "cr16001: SE aspect lock with grid snap keeps ratio");
+        setupDrag(5, st);   // E snap
+        fx = 100; fy = 100; fw = 310; fh = 100;
+        check(filterRect(fx, fy, fw, fh) == 1 && near(fw, 320.0f) && near(fh, 100.0f),
+              "cr16001: E edge snap single axis");
+        setupDrag(9, st);   // W snap
+        fx = 90; fy = 100; fw = 210; fh = 100;
+        check(filterRect(fx, fy, fw, fh) == 1 && near(fw, 200.0f) && near(fx, 100.0f) &&
+                  near(fh, 100.0f),
+              "cr16001: W edge snap anchored");
+        setupDrag(7, st);   // S snap
+        fx = 100; fy = 100; fw = 200; fh = 130;
+        check(filterRect(fx, fy, fw, fh) == 1 && near(fh, 120.0f) && near(fw, 200.0f) &&
+                  near(fy, 100.0f),
+              "cr16001: S edge snap single axis");
+        setupDrag(3, st);   // N snap
+        fx = 100; fy = 70; fw = 200; fh = 130;
+        check(filterRect(fx, fy, fw, fh) == 1 && near(fh, 120.0f) && near(fy, 80.0f) &&
+                  near(fw, 200.0f),
+              "cr16001: N edge snap anchored");
+        // 探针缺失兜底推断
+        m_rectDragActive = false;
+        m_rectDragType = 0;
+        m_rectDragId.clear();
+        SetSnapEnabled(false);
+        resizeInstance(sid, 100, 100, 200, 100);
+        fx = 100; fy = 100; fw = 400; fh = 130;
+        check(filterRect(fx, fy, fw, fh) == 1 && near(fh, 200.0f) && m_rectDragActive &&
+                  m_rectDragType == 6,
+              "cr16001: fallback handle inference locks aspect");
+        // 普通容器不锁比例
+        placeControl("tPanel", 700, 500, false);
+        const std::string panelId = m_selectedId;
+        check(findModel(panelId) != nullptr, "cr16001: normal container fixture");
+        fx = 700; fy = 500; fw = 300; fh = 130;
+        check(filterRect(fx, fy, fw, fh) == 0 && near(fw, 300.0f) && near(fh, 130.0f),
+              "cr16001: normal container corner not aspect-locked");
+        // 恢复状态
+        SetSnapEnabled(savedSnap);
+        m_gridCell = savedGrid;
+        m_shiftSource = savedShift;
+        m_rectDragActive = false;
+        m_rectDragType = 0;
+        m_rectDragId.clear();
+        selectItem("");
+    }
+
+    // CR20261211005：context-menu-id 导出/旧 metadata 迁移/bench 兼容/多目标/行过滤/清理
+    {
+        NewProject();
+        SetCanvasSize(1280.0f, 800.0f);
+        auto rowAbsentOrHidden = [&](const char* key) {
+            auto it = m_rowPool.find(key);
+            return it == m_rowPool.end() || !it->second.IsValid() ||
+                   !it->second.GetBool(PropertyNames::kVisible);
+        };
+        auto readJson = [&](const std::string& path) {
+            std::ifstream f(utf8Path(path), std::ios::binary);
+            const std::string txt((std::istreambuf_iterator<char>(f)),
+                                  std::istreambuf_iterator<char>());
+            return nlohmann::json::parse(txt, nullptr, false);
+        };
+        auto findNode = [](const nlohmann::json& root, const std::string& id) -> const nlohmann::json* {
+            const nlohmann::json* found = nullptr;
+            std::function<void(const nlohmann::json&)> walk = [&](const nlohmann::json& n) {
+                if (found || !n.is_object()) return;
+                if (n.value("id", std::string()) == id) { found = &n; return; }
+                if (n.contains("children") && n["children"].is_array())
+                    for (const auto& c : n["children"]) walk(c);
+            };
+            if (root.is_object() && root.contains("controls") && root["controls"].is_array())
+                for (const auto& c : root["controls"]) walk(c);
+            if (!found && root.is_object() && root.contains("dialogs") &&
+                root["dialogs"].is_array())
+                for (const auto& c : root["dialogs"]) walk(c);
+            return found;
+        };
+        placeControl("tBtn", 120, 100, false);
+        const std::string targetId = m_selectedId;
+        selectItem(targetId);
+        check(rowAbsentOrHidden("txt:context-menu-id"),
+              "cr11005: generic context-menu-id row skipped on control");
+        placeControl("tCtx", 420, 100, false);
+        const std::string menuId = m_selectedId;
+        selectItem(menuId);
+        check(rowAbsentOrHidden("txt:context-menu-id"),
+              "cr11005: generic context-menu-id row skipped on context-menu");
+        check(m_rowPool.find("ctx:target") != m_rowPool.end(),
+              "cr11005: dedicated target row still present");
+        selectItem(targetId);
+        setContextMenuTargetMapping(menuId, targetId);
+        ControlModel* tm = findModel(targetId);
+        check(tm && tm->props.extended.value(PropertyNames::kJsonContextMenuId, "") == menuId &&
+                  m_contextMenuTargets.count(menuId) && m_contextMenuTargets[menuId] == targetId,
+              "cr11005: target mapping writes context-menu-id field");
+        {
+            const std::string mainC = buildMainCText();
+            const std::string mainCpp = buildMainCppText();
+            check(mainC.find(targetId) != std::string::npos &&
+                      mainC.find(menuId) != std::string::npos &&
+                      mainC.find("fnSetPtr(inst, t, \"context-menu\", m)") != std::string::npos &&
+                      mainCpp.find(targetId) != std::string::npos &&
+                      mainCpp.find(menuId) != std::string::npos &&
+                      mainCpp.find("t.SetPtr(\"context-menu\", m.Handle())") != std::string::npos,
+                  "cr11005: C/C++ export keeps SetPtr fallback for normal target");
+        }
+
+        const std::string exp1 = dir + "/selftest_cr11005_context_menu_export.json";
+        check(ExportLayout(exp1), "cr11005: export layout with context-menu-id");
+        {
+            const nlohmann::json j = readJson(exp1);
+            const nlohmann::json* tn = j.is_object() ? findNode(j, targetId) : nullptr;
+            check(!j.is_discarded() && tn &&
+                      tn->value(PropertyNames::kJsonContextMenuId, "") == menuId &&
+                      j.find("metadata") == j.end(),
+                  "cr11005: export layout target carries context-menu-id");
+        }
+        const std::string csd1 = dir + "/selftest_cr11005_context_menu.csd";
+        check(SaveProject(csd1), "cr11005: save project with context-menu-id");
+        {
+            const nlohmann::json csd = readJson(csd1);
+            const nlohmann::json* tn = csd.is_object() && csd.contains("layout")
+                ? findNode(csd["layout"], targetId) : nullptr;
+            const bool noMetaNormal =
+                !csd.is_object() || !csd.contains("metadata") ||
+                csd["metadata"].value("contextMenuTargets", nlohmann::json::object())
+                        .value(menuId, std::string()).empty();
+            check(!csd.is_discarded() && tn &&
+                      tn->value(PropertyNames::kJsonContextMenuId, "") == menuId &&
+                      noMetaNormal,
+                  "cr11005: saved csd uses context-menu-id and metadata excludes normal target");
+        }
+        // Undo/重做映射（节点字段 + 快照 contextMenuTargets）
+        commitUndo("ctx-target");
+        check(Undo(), "cr11005: undo target mapping");
+        tm = findModel(targetId);
+        check(tm && tm->props.extended.value(PropertyNames::kJsonContextMenuId, "").empty() &&
+                  !m_contextMenuTargets.count(menuId),
+              "cr11005: undo restores target mapping");
+        check(Redo(), "cr11005: redo target mapping");
+        tm = findModel(targetId);
+        check(tm && tm->props.extended.value(PropertyNames::kJsonContextMenuId, "") == menuId &&
+                  m_contextMenuTargets.count(menuId),
+              "cr11005: redo restores target mapping");
+        NewProject();
+        check(OpenProject(csd1), "cr11005: reopen saved project");
+        tm = findModel(targetId);
+        check(tm && tm->props.extended.value(PropertyNames::kJsonContextMenuId, "") == menuId &&
+                  m_contextMenuTargets.count(menuId) && m_contextMenuTargets[menuId] == targetId,
+              "cr11005: reopen restores context-menu-id mapping");
+
+        // 旧 .csd metadata.contextMenuTargets 迁移（无 context-menu-id 节点字段）
+        const std::string legacyPath = dir + "/selftest_cr11005_legacy.csd";
+        {
+            nlohmann::json legacy = {
+                { "app", "CornerstoneDesigner" }, { "version", 1 },
+                { "metadata", {
+                    { "canvas", { { "width", 800 }, { "height", 600 } } },
+                    { "contextMenuTargets", { { "legacyMenu", "legacyTarget" } } }
+                } },
+                { "layout", {
+                    { "viewport", { { "width", 800 }, { "height", 600 },
+                                    { "background", "#00000000" } } },
+                    { "controls", nlohmann::json::array({
+                        { { "type", "panel" }, { "id", "root" },
+                          { "rect", { { "x", 0 }, { "y", 0 }, { "w", 800 }, { "h", 600 } } },
+                          { "children", nlohmann::json::array({
+                              { { "type", "button" }, { "id", "legacyTarget" },
+                                { "rect", { { "x", 40 }, { "y", 40 }, { "w", 120 }, { "h", 36 } } },
+                                { "caption", "T" } },
+                              { { "type", "context-menu" }, { "id", "legacyMenu" },
+                                { "rect", { { "x", 0 }, { "y", 0 }, { "w", 10 }, { "h", 10 } } },
+                                { "items", nlohmann::json::array({ { { "caption", "LegacyItem" } } }) } }
+                          }) }
+                        }
+                    }) }
+                } }
+            };
+            std::ofstream f(utf8Path(legacyPath), std::ios::binary);
+            f << legacy.dump(2);
+        }
+        NewProject();
+        check(OpenProject(legacyPath), "cr11005: open legacy metadata project");
+        tm = findModel("legacyTarget");
+        check(tm && tm->props.extended.value(PropertyNames::kJsonContextMenuId, "") == "legacyMenu" &&
+                  m_contextMenuTargets.count("legacyMenu") &&
+                  m_contextMenuTargets["legacyMenu"] == "legacyTarget",
+              "cr11005: legacy metadata migrates to context-menu-id field");
+        const std::string migratedPath = dir + "/selftest_cr11005_migrated.csd";
+        check(SaveProject(migratedPath), "cr11005: save migrated project");
+        {
+            const nlohmann::json csd = readJson(migratedPath);
+            const nlohmann::json* tn = csd.is_object() && csd.contains("layout")
+                ? findNode(csd["layout"], "legacyTarget") : nullptr;
+            const bool noMetaNormal =
+                !csd.is_object() || !csd.contains("metadata") ||
+                csd["metadata"].value("contextMenuTargets", nlohmann::json::object())
+                        .value("legacyMenu", std::string()).empty();
+            check(!csd.is_discarded() && tn &&
+                      tn->value(PropertyNames::kJsonContextMenuId, "") == "legacyMenu" &&
+                      noMetaNormal,
+                  "cr11005: migrated save writes field and drops normal metadata");
+        }
+
+        // bench 根兼容：metadata 保留 + SetPtr，无节点字段
+        NewProject();
+        SetCanvasSize(1280.0f, 800.0f);
+        placeControl("tBtn", 100, 100, false);
+        const std::string benchTargetId = m_selectedId;
+        placeControl("tCtx", 400, 100, false);
+        const std::string benchMenuId = m_selectedId;
+        setContextMenuTargetMapping(benchMenuId, m_benchId);
+        commitUndo("ctx-target-bench");
+        check(Undo(), "cr11005: undo bench target mapping");
+        check(!m_contextMenuTargets.count(benchMenuId),
+              "cr11005: bench undo clears metadata map");
+        check(Redo(), "cr11005: redo bench target mapping");
+        check(m_contextMenuTargets.count(benchMenuId) &&
+                  m_contextMenuTargets[benchMenuId] == m_benchId,
+              "cr11005: bench redo restores metadata map");
+        {
+            const std::string mainC = buildMainCText();
+            const std::string mainCpp = buildMainCppText();
+            check(mainC.find("fnGetRoot(inst)") != std::string::npos &&
+                      mainC.find(benchMenuId) != std::string::npos &&
+                      mainC.find("fnSetPtr(inst, t, \"context-menu\", m)") != std::string::npos &&
+                      mainCpp.find("ui->Root()") != std::string::npos &&
+                      mainCpp.find(benchMenuId) != std::string::npos &&
+                      mainCpp.find("t.SetPtr(\"context-menu\", m.Handle())") != std::string::npos,
+                  "cr11005: C/C++ export binds bench root via SetPtr");
+        }
+        const std::string benchPath = dir + "/selftest_cr11005_bench.csd";
+        check(SaveProject(benchPath), "cr11005: save bench-target project");
+        {
+            const nlohmann::json csd = readJson(benchPath);
+            const nlohmann::json* bn = csd.is_object() && csd.contains("layout")
+                ? findNode(csd["layout"], benchTargetId) : nullptr;
+            check(!csd.is_discarded() && csd.contains("metadata") &&
+                      csd["metadata"].contains("contextMenuTargets") &&
+                      csd["metadata"]["contextMenuTargets"].value(benchMenuId, std::string()) ==
+                          m_benchId &&
+                      bn && !bn->contains(PropertyNames::kJsonContextMenuId),
+                  "cr11005: bench target kept in metadata, not on control node");
+        }
+        NewProject();
+        check(OpenProject(benchPath), "cr11005: reopen bench-target project");
+        check(m_contextMenuTargets.count(benchMenuId) &&
+                  m_contextMenuTargets[benchMenuId] == m_benchId,
+              "cr11005: bench metadata restored on reopen");
+        removePlacedSubtree(benchMenuId);
+        check(!m_contextMenuTargets.count(benchMenuId),
+              "cr11005: bench menu removal clears metadata mapping");
+
+        // 手写多目标字段导入/导出保留 + Import 清旧映射
+        const std::string multiPath = dir + "/selftest_cr11005_multi.json";
+        {
+            nlohmann::json multi = {
+                { "viewport", { { "width", 800 }, { "height", 600 },
+                                { "background", "#00000000" } } },
+                { "controls", nlohmann::json::array({
+                    { { "type", "panel" }, { "id", "root" },
+                      { "rect", { { "x", 0 }, { "y", 0 }, { "w", 800 }, { "h", 600 } } },
+                      { "children", nlohmann::json::array({
+                          { { "type", "button" }, { "id", "mA" },
+                            { "rect", { { "x", 20 }, { "y", 20 }, { "w", 100 }, { "h", 34 } } },
+                            { "context-menu-id", "sharedMenu" } },
+                          { { "type", "button" }, { "id", "mB" },
+                            { "rect", { { "x", 20 }, { "y", 70 }, { "w", 100 }, { "h", 34 } } },
+                            { "context-menu-id", "sharedMenu" } }
+                      }) } },
+                    { { "type", "context-menu" }, { "id", "sharedMenu" },
+                      { "rect", { { "x", 0 }, { "y", 0 }, { "w", 10 }, { "h", 10 } } },
+                      { "items", nlohmann::json::array({ { { "caption", "Shared" } } }) } }
+                }) }
+            };
+            std::ofstream f(utf8Path(multiPath), std::ios::binary);
+            f << multi.dump(2);
+        }
+        check(ImportLayout(multiPath), "cr11005: import multi-target layout");
+        ControlModel* ma = findModel("mA");
+        ControlModel* mb = findModel("mB");
+        check(ma && mb &&
+                  ma->props.extended.value(PropertyNames::kJsonContextMenuId, "") == "sharedMenu" &&
+                  mb->props.extended.value(PropertyNames::kJsonContextMenuId, "") == "sharedMenu" &&
+                  m_contextMenuTargets.count("sharedMenu") &&
+                  (m_contextMenuTargets["sharedMenu"] == "mA" ||
+                   m_contextMenuTargets["sharedMenu"] == "mB"),
+              "cr11005: import preserves multi-target fields and builds map");
+        const std::string multiExp = dir + "/selftest_cr11005_multi_export.json";
+        check(ExportLayout(multiExp), "cr11005: export multi-target layout");
+        {
+            const nlohmann::json j = readJson(multiExp);
+            const nlohmann::json* na = j.is_object() ? findNode(j, "mA") : nullptr;
+            const nlohmann::json* nb = j.is_object() ? findNode(j, "mB") : nullptr;
+            check(!j.is_discarded() && na && nb &&
+                      na->value(PropertyNames::kJsonContextMenuId, "") == "sharedMenu" &&
+                      nb->value(PropertyNames::kJsonContextMenuId, "") == "sharedMenu",
+                  "cr11005: export preserves all multi-target context-menu-id fields");
+        }
+        // 属性行改目标：清除同菜单全部旧目标字段，只保留新目标
+        setContextMenuTargetMapping("sharedMenu", "mB");
+        ma = findModel("mA");
+        mb = findModel("mB");
+        check(ma && mb && !ma->props.extended.contains(PropertyNames::kJsonContextMenuId) &&
+                  mb->props.extended.value(PropertyNames::kJsonContextMenuId, "") == "sharedMenu" &&
+                  m_contextMenuTargets.count("sharedMenu") &&
+                  m_contextMenuTargets["sharedMenu"] == "mB",
+              "cr11005: UI target change clears old target fields");
+
+        // 改名/删除清理字段与映射
+        NewProject();
+        SetCanvasSize(1280.0f, 800.0f);
+        placeControl("tBtn", 100, 100, false);
+        const std::string rTarget = m_selectedId;
+        placeControl("tCtx", 400, 100, false);
+        const std::string rMenu = m_selectedId;
+        setContextMenuTargetMapping(rMenu, rTarget);
+        const std::string rMenu2 = rMenu + "R";
+        check(renameControlId(rMenu, rMenu2), "cr11005: rename menu id");
+        tm = findModel(rTarget);
+        check(tm && tm->props.extended.value(PropertyNames::kJsonContextMenuId, "") == rMenu2 &&
+                  m_contextMenuTargets.count(rMenu2) && !m_contextMenuTargets.count(rMenu) &&
+                  m_contextMenuTargets[rMenu2] == rTarget,
+              "cr11005: rename menu syncs field/map key");
+        const std::string rTarget2 = rTarget + "R";
+        check(renameControlId(rTarget, rTarget2), "cr11005: rename target id");
+        check(m_contextMenuTargets.count(rMenu2) && m_contextMenuTargets[rMenu2] == rTarget2,
+              "cr11005: rename target syncs map value");
+        removePlacedSubtree(rTarget2);
+        check(!m_contextMenuTargets.count(rMenu2),
+              "cr11005: target removal clears mapping");
+        placeControl("tBtn", 140, 140, false);
+        const std::string rTarget3 = m_selectedId;
+        setContextMenuTargetMapping(rMenu2, rTarget3);
+        removePlacedSubtree(rMenu2);
+        tm = findModel(rTarget3);
+        check(tm && !tm->props.extended.contains(PropertyNames::kJsonContextMenuId) &&
+                  !m_contextMenuTargets.count(rMenu2),
+              "cr11005: menu removal clears target field/mapping");
+        selectItem("");
+    }
+
+    // ── 设计 21 阶段 1：工程模式 / callbackEntries / 源码桩 / 生成胶水 / 转换 / 代码编辑器 ──
+    {
+        namespace fs = std::filesystem;
+        auto readRaw = [&](const std::string& p) -> std::string {
+            std::ifstream f(utf8Path(p), std::ios::binary);
+            if (!f) return {};
+            return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        };
+        auto writeRaw = [&](const std::string& p, const std::string& b) -> bool {
+            std::ofstream f(utf8Path(p), std::ios::binary | std::ios::trunc);
+            if (!f) return false;
+            f.write(b.data(), (std::streamsize)b.size());
+            return (bool)f;
+        };
+        auto pathExists = [&](const std::string& p) {
+            std::error_code ec;
+            return fs::exists(utf8Path(p), ec) && !ec;
+        };
+        auto readJsonFile = [&](const std::string& p) {
+            return nlohmann::json::parse(readRaw(p), nullptr, false);
+        };
+        auto isCrlfAscii = [](const std::string& s) {
+            if (s.empty()) return false;
+            for (size_t i = 0; i < s.size(); ++i) {
+                const unsigned char c = (unsigned char)s[i];
+                if (c >= 0x80) return false;
+                if (c == '\n' && (i == 0 || s[i - 1] != '\r')) return false;
+            }
+            return true;
+        };
+        const std::string base = dir + "/selftest_design21";
+        {
+            std::error_code ec;
+            fs::remove_all(utf8Path(base), ec);
+            fs::create_directories(utf8Path(base + "/skel"), ec);
+            fs::create_directories(utf8Path(base + "/projects"), ec);
+            fs::create_directories(utf8Path(base + "/legacy"), ec);
+            fs::create_directories(utf8Path(base + "/convert"), ec);
+        }
+        const std::string validatorExe = ValidatorExePath();
+        check(!validatorExe.empty() && pathExists(validatorExe), "design21: validator path resolved");
+        check(!m_shareDir.empty(), "design21: shareDir set");
+
+        // T1/T2/T3/T4 接入：骨架 C/C++（SDK/runtime/assets/模板）
+        {
+            std::string pdir, err;
+            ProjectManifest skm;
+            check(createProjectSkeleton(base + "/skel", "skelc", "c", m_shareDir, pdir, err, &skm),
+                  "design21: skeleton C created");
+            check(skm.language == "c" && skm.name == "skelc" && !skm.isCpp() &&
+                  skm.layout == "ui/main.csd" && !skm.sourceRoots.empty(),
+                  "design21: skeleton C manifest fields");
+            const std::string pn = readRaw(pdir + "/sdk/include/PropertyNames.h");
+            check(pn.find("kJsonContextMenuId") != std::string::npos &&
+                  pn.find("context-menu-id") != std::string::npos,
+                  "design21: sdk PropertyNames has kJsonContextMenuId");
+            check(pathExists(pdir + "/sdk/include/UICornerstoneAPI.h") &&
+                  pathExists(pdir + "/sdk/binding/cmake/CopyPropertyNames.cmake") &&
+                  pathExists(pdir + "/sdk/binding/src/UICornerstone.cpp") &&
+                  pathExists(pdir + "/sdk/runtime/UICornerstone.dll") &&
+                  pathExists(pdir + "/sdk/runtime/UIBackend_sdl3.dll") &&
+                  pathExists(pdir + "/sdk/runtime/SDL3.dll") &&
+                  pathExists(pdir + "/sdk/runtime/SDL3_ttf.dll") &&
+                  pathExists(pdir + "/sdk/runtime/SDL3_image.dll") &&
+                  pathExists(pdir + "/assets/fonts/MapleMono-NF-CN-Regular.ttf") &&
+                  pathExists(pdir + "/src/main.c") && pathExists(pdir + "/src/events.c") &&
+                  pathExists(pdir + "/CMakeLists.txt") && pathExists(pdir + "/skelc.cdproj"),
+                  "design21: skeleton SDK/runtime/assets/templates mapped");
+            {
+                const std::string bd = readRaw(pdir + "/build_debug.bat");
+                const std::string br = readRaw(pdir + "/build_release.bat");
+                check(pathExists(pdir + "/build_debug.bat") &&
+                      pathExists(pdir + "/build_release.bat") &&
+                      isCrlfAscii(bd) && isCrlfAscii(br) &&
+                      bd.find("cmake -S . -B build") != std::string::npos &&
+                      bd.find("--config Debug") != std::string::npos &&
+                      br.find("--config Release") != std::string::npos,
+                      "design21: skeleton build scripts (CRLF ASCII debug/release)");
+            }
+            const nlohmann::json init = readJsonFile(pdir + "/ui/main.csd");
+            check(init.is_object() && init.contains("metadata") &&
+                  init["metadata"].contains("callbackEntries") &&
+                  !init["metadata"].contains("handlers") &&
+                  !init["metadata"].contains("handlerIncludes"),
+                  "design21: initial csd new format");
+            check(init.is_object() && init.contains("layout") && init["layout"].is_object() &&
+                  init["layout"].contains("viewport") &&
+                  init["layout"]["viewport"].value("background", std::string()) == "#FFFFFFFF",
+                  "design21: initial csd viewport background white");
+            {
+                const bool hasControls = init.is_object() && init.contains("layout") &&
+                    init["layout"].is_object() && init["layout"].contains("controls") &&
+                    init["layout"]["controls"].is_array();
+                const nlohmann::json controls = hasControls
+                    ? init["layout"]["controls"] : nlohmann::json::array();
+                check(controls.size() == 1 && controls[0].is_object() &&
+                      controls[0].value("type", "") == "label" &&
+                      controls[0].value("id", "") == "label_1" &&
+                      controls[0].value("caption", "") == "Hello Cornerstone" &&
+                      !controls[0].contains("events") &&
+                      init["metadata"].value("callbackEntries", nlohmann::json::object()).empty(),
+                      "design21: initial csd has minimal starter label without events");
+            }
+            std::string dupDir, derr;
+            check(!createProjectSkeleton(base + "/skel", "skelc", "c", m_shareDir, dupDir, derr),
+                  "design21: skeleton rejects non-empty target");
+            std::string cppDir2, cppErr;
+            ProjectManifest skc;
+            check(createProjectSkeleton(base + "/skel", "skelcpp", "cpp", m_shareDir,
+                                        cppDir2, cppErr, &skc) &&
+                  skc.isCpp() && pathExists(cppDir2 + "/src/main.cpp") &&
+                  pathExists(cppDir2 + "/src/events.cpp") &&
+                  pathExists(cppDir2 + "/skelcpp.cdproj"),
+                  "design21: skeleton C++ created");
+            {
+                const nlohmann::json initCpp = readJsonFile(cppDir2 + "/ui/main.csd");
+                const bool cepOk = initCpp.is_object() && initCpp.contains("layout") &&
+                    initCpp["layout"].is_object() && initCpp["layout"].contains("controls") &&
+                    initCpp["layout"]["controls"].is_array() &&
+                    initCpp["layout"]["controls"].size() == 1 &&
+                    initCpp["layout"]["controls"][0].value("id", "") == "label_1";
+                check(cepOk, "design21: initial C++ csd has minimal starter label");
+                check(initCpp["layout"].contains("viewport") &&
+                      initCpp["layout"]["viewport"].value("background", std::string()) == "#FFFFFFFF",
+                      "design21: initial C++ csd viewport background white");
+                check(pathExists(cppDir2 + "/build_debug.bat") &&
+                      pathExists(cppDir2 + "/build_release.bat"),
+                      "design21: initial C++ csd has build scripts");
+            }
+            // 工程名允许内部空格（拒绝首尾空白/控制字符/路径分隔符/保留设备名）
+            {
+                std::string reason;
+                check(isValidProjectName("My Project", &reason) &&
+                      isValidProjectName(u8"中文 工程", &reason) &&
+                      isValidProjectName("a  b", &reason),
+                      "design21: project name allows internal spaces");
+                check(!isValidProjectName(" leading", &reason) &&
+                      !isValidProjectName("trailing ", &reason) &&
+                      !isValidProjectName("bad\tname", &reason) &&
+                      !isValidProjectName("a/b", &reason) &&
+                      !isValidProjectName("CON", &reason) &&
+                      !isValidProjectName("CON .txt", &reason),
+                      "design21: project name rejects edge spaces/controls/path/reserved");
+                std::string spaceDir, spaceErr;
+                ProjectManifest spaceManifest;
+                check(createProjectSkeleton(base + "/skel", "My Project", "cpp", m_shareDir,
+                                            spaceDir, spaceErr, &spaceManifest) &&
+                      spaceManifest.name == "My Project" &&
+                      pathExists(spaceDir + "/My Project.cdproj") &&
+                      pathExists(spaceDir + "/build_debug.bat") &&
+                      pathExists(spaceDir + "/build_release.bat") &&
+                      readRaw(spaceDir + "/CMakeLists.txt").find("project(\"My Project\"") !=
+                          std::string::npos &&
+                      readRaw(spaceDir + "/CMakeLists.txt").find("OUTPUT_NAME \"My Project\"") !=
+                          std::string::npos,
+                      "design21: skeleton with spaces creates cmake/scripts/manifest");
+            }
+        }
+
+        // CanvasPane 工程模式 C：回调入口 / 源码桩追加 / 引用保护 / 空桩删除 / 胶水 / strict / guard
+        const std::string projParent = base + "/projects";
+        std::string err;
+        check(CreateProject(projParent, "stagec", "c", err), "design21: CreateProject C succeeds");
+        check(IsProjectMode() && ProjectInfo().language == "c" && ProjectInfo().name == "stagec" &&
+              ProjectDisplayName() == "stagec" && pathExists(ProjectManifestPath()),
+              "design21: C project state/manifest");
+        check(m_benchBg.r == 255 && m_benchBg.g == 255 && m_benchBg.b == 255 && m_benchBg.a == 255,
+              "design21: new project canvas background white");
+        const std::string cRoot = ProjectRootPath();
+        const std::string cManifest = ProjectManifestPath();
+        check(pathExists(cRoot + "/build_debug.bat") && pathExists(cRoot + "/build_release.bat"),
+              "design21: new project root has build scripts");
+        check(pathExists(cRoot + "/build/generated/event_bindings.h") &&
+              pathExists(cRoot + "/build/generated/event_bindings.c") &&
+              pathExists(cRoot + "/build/generated/layout.json"),
+              "design21: C initial generated artifacts");
+        {
+            std::string log, serr;
+            check(validateLayoutStrict(cRoot + "/build/generated/layout.json", validatorExe, log, serr),
+                  "design21: C initial layout strict PASS");
+        }
+        placeControl("tBtn", 120, 100, false);
+        const std::string btnId = m_selectedId;
+        check(!btnId.empty(), "design21: place button in project");
+        check(addEventBinding(btnId, "onClick", "onStageClick"),
+              "design21: add event binding in project");
+        check(CallbackEntries().is_object() && CallbackEntries().contains("onStageClick") &&
+              CallbackEntries()["onStageClick"].value("file", "") == "src/events.c" &&
+              CallbackEntries()["onStageClick"].value("kind", "") == "event" &&
+              CallbackEntries()["onStageClick"].value("signature", "") ==
+                  "void(UIControlHandle, void*)",
+              "design21: callbackEntries event record");
+        {
+            const nlohmann::json csd = buildCsdDocument();
+            check(csd.is_object() && csd["metadata"].contains("callbackEntries") &&
+                  csd["metadata"]["callbackEntries"].contains("onStageClick") &&
+                  !csd["metadata"].contains("handlers") &&
+                  !csd["metadata"].contains("handlerIncludes"),
+                  "design21: csd metadata callbackEntries no legacy handlers");
+        }
+        std::string evRaw = readRaw(cRoot + "/src/events.c");
+        check(evRaw.rfind("\xEF\xBB\xBF", 0) == 0 &&
+              evRaw.find("void onStageClick(UIControlHandle ctl, void* user)") != std::string::npos &&
+              evRaw.find("// TODO: 实现 onStageClick") != std::string::npos,
+              "design21: events.c appended default event stub");
+        std::string gh = readRaw(cRoot + "/build/generated/event_bindings.h");
+        std::string gc = readRaw(cRoot + "/build/generated/event_bindings.c");
+        check(gh.rfind("\xEF\xBB\xBF", 0) == 0 && gc.rfind("\xEF\xBB\xBF", 0) == 0,
+              "design21: generated glue has BOM");
+        check(gh.find("onStageClick") != std::string::npos &&
+              gh.find("typedef struct UITooltipContext") != std::string::npos &&
+              gc.find("cs_register_event_actions") != std::string::npos &&
+              gc.find("\"onStageClick\"") != std::string::npos,
+              "design21: generated C glue declarations/registration");
+        {
+            std::string edited = evRaw;
+            const std::string todo = "// TODO: 实现 onStageClick";
+            const size_t p = edited.find(todo);
+            if (p != std::string::npos)
+                edited.replace(p, todo.size(), u8"// 用户改写函数体");
+            edited += "\nint helper_stage(void) { return 7; }\n";
+            check(writeRaw(cRoot + "/src/events.c", edited), "design21: external edit events.c");
+            const std::string editedRaw = edited;
+            placeControl("tLabel", 320, 100, false);
+            const std::string labelId = m_selectedId;
+            check(addEventBinding(labelId, "onClick", "onStageLabelClick"),
+                  "design21: add second binding after user edit");
+            const std::string after = readRaw(cRoot + "/src/events.c");
+            check(after.rfind(editedRaw, 0) == 0 &&
+                  after.find("void onStageLabelClick(UIControlHandle ctl, void* user)") !=
+                      std::string::npos,
+                  "design21: append preserves user bytes exactly");
+            check(addTooltipCallback(labelId, "onStageTip"),
+                  "design21: add tooltip binding in project");
+            const nlohmann::json& ce = CallbackEntries();
+            check(ce.contains("onStageTip") && ce["onStageTip"].value("kind", "") == "tooltip" &&
+                  ce["onStageTip"].value("signature", "") ==
+                      "const char*(const UITooltipContext*)",
+                  "design21: callbackEntries tooltip record");
+            const std::string rawTip = readRaw(cRoot + "/src/events.c");
+            check(rawTip.find("const char* onStageTip(const UITooltipContext* ctx)") !=
+                      std::string::npos &&
+                  rawTip.find("return NULL;") != std::string::npos,
+                  "design21: tooltip default stub appended");
+            gh = readRaw(cRoot + "/build/generated/event_bindings.h");
+            gc = readRaw(cRoot + "/build/generated/event_bindings.c");
+            check(gh.find("const char* onStageTip(const UITooltipContext* ctx);") !=
+                      std::string::npos &&
+                  gc.find("setTooltipProvider") != std::string::npos &&
+                  gc.find("cs_tooltip_provider") != std::string::npos,
+                  "design21: generated C tooltip wrapper glue");
+            SourceDocument hdoc;
+            hdoc.text = "void helper_call(void) { onStageLabelClick(0, 0); }\n";
+            hdoc.utf8Bom = true;
+            hdoc.crlf = false;
+            std::string herr;
+            check(writeSourceDocument(cRoot + "/src/helper.c", hdoc, herr),
+                  "design21: write helper.c");
+            check(removeEventBinding(labelId, "onClick"),
+                  "design21: remove label event binding");
+            check(!CallbackEntries().contains("onStageLabelClick") &&
+                  readRaw(cRoot + "/src/events.c").find("void onStageLabelClick(") !=
+                      std::string::npos,
+                  "design21: cross-file reference keeps function, entry removed");
+            check(removeTooltipCallback(labelId), "design21: remove tooltip binding");
+            check(!CallbackEntries().contains("onStageTip") &&
+                  readRaw(cRoot + "/src/events.c").find("onStageTip(") == std::string::npos,
+                  "design21: default tooltip stub deleted on last binding removal");
+            check(removeEventBinding(btnId, "onClick"),
+                  "design21: remove user-edited event binding");
+            check(!CallbackEntries().contains("onStageClick") &&
+                  readRaw(cRoot + "/src/events.c").find("void onStageClick(") !=
+                      std::string::npos &&
+                  readRaw(cRoot + "/src/events.c").find(u8"用户改写函数体") != std::string::npos,
+                  "design21: user-edited function retained after binding removal");
+            check(addEventBinding(btnId, "onClick", "onStageDefault"),
+                  "design21: add default-stub binding");
+            check(readRaw(cRoot + "/src/events.c").find("void onStageDefault(") !=
+                      std::string::npos,
+                  "design21: default stub appended");
+            check(removeEventBinding(btnId, "onClick"),
+                  "design21: remove default-stub binding");
+            check(!CallbackEntries().contains("onStageDefault") &&
+                  readRaw(cRoot + "/src/events.c").find("void onStageDefault(") ==
+                      std::string::npos,
+                  "design21: empty default stub deleted");
+            check(!addEventBinding(btnId, "onClick", "main"),
+                  "design21: reserved handler rejected");
+            check(!addEventBinding(btnId, "onClick", "int"),
+                  "design21: keyword handler rejected");
+            check(!addEventBinding(btnId, "onClick", "cs_detail_set_ptr_checked"),
+                  "cr20261220001: glue helper name reserved");
+            check(!CallbackEntries().contains("main") && !CallbackEntries().contains("int"),
+                  "design21: rejected handlers leave no entries");
+            std::string log, serr;
+            check(validateLayoutStrict(cRoot + "/build/generated/layout.json", validatorExe,
+                                       log, serr),
+                  "design21: C layout strict after binding changes");
+            placeControl("tCtx", 420, 100, false);
+            const std::string menuId = m_selectedId;
+            setContextMenuTargetMapping(menuId, labelId);
+            check(RegenerateProjectArtifacts(err),
+                  "design21: regenerate with ordinary context-menu target");
+            check(readRaw(cRoot + "/build/generated/event_bindings.c").find("\"context-menu\"") ==
+                      std::string::npos,
+                  "design21: ordinary context-menu-id not strong-bound in glue");
+            {
+                const std::string cmLayoutPath = cRoot + "/build/generated/layout.json";
+                const std::string cmLayout = readRaw(cmLayoutPath);
+                check(cmLayout.find("\"context-menu-id\"") != std::string::npos,
+                      "design21: ordinary context-menu-id present in derived layout");
+                std::string cmLog, cmErr;
+                check(validateLayoutStrict(cmLayoutPath, validatorExe, cmLog, cmErr),
+                      "design21: ordinary context-menu-id layout strict PASS");
+                writeRaw(base + "/context_menu_valid_layout.json", cmLayout);
+            }
+            setContextMenuTargetMapping(menuId, m_benchId);
+            check(RegenerateProjectArtifacts(err),
+                  "design21: regenerate with bench context-menu target");
+            check(readRaw(cRoot + "/build/generated/event_bindings.c").find("\"context-menu\"") !=
+                      std::string::npos,
+                  "design21: bench context-menu target emitted for runtime bindings");
+            removePlacedSubtree(menuId);
+            check(RegenerateProjectArtifacts(err), "design21: regenerate after menu removal");
+            check(addEventBinding(btnId, "onClick", "onStageUndo"),
+                  "design21: add binding for undo");
+            check(CallbackEntries().contains("onStageUndo"),
+                  "design21: undo fixture entry exists");
+            check(Undo(), "design21: undo add binding");
+            check(!CallbackEntries().contains("onStageUndo") &&
+                  readRaw(cRoot + "/src/events.c").find("void onStageUndo(") !=
+                      std::string::npos,
+                  "design21: undo restores callbackEntries, keeps source stub");
+            check(Redo(), "design21: redo add binding");
+            check(CallbackEntries().contains("onStageUndo") && findModel(btnId) &&
+                  findModel(btnId)->props.extended.value("events", nlohmann::json::object())
+                          .value("onClick", std::string()) == "onStageUndo",
+                  "design21: redo restores binding/entry");
+            check(removeEventBinding(btnId, "onClick"),
+                  "design21: cleanup undo fixture binding");
+            check(addEventBinding(btnId, "onClick", "onStageUndoDel"),
+                  "design21: add binding for undo-delete test");
+            check(readRaw(cRoot + "/src/events.c").find("void onStageUndoDel(") !=
+                      std::string::npos,
+                  "design21: undo-delete stub appended");
+            check(removeEventBinding(btnId, "onClick"),
+                  "design21: remove default stub binding for undo-delete");
+            check(!CallbackEntries().contains("onStageUndoDel") &&
+                  readRaw(cRoot + "/src/events.c").find("void onStageUndoDel(") ==
+                      std::string::npos,
+                  "design21: default stub deleted before undo");
+            check(Undo(), "design21: undo delete binding");
+            check(CallbackEntries().contains("onStageUndoDel") && findModel(btnId) &&
+                  findModel(btnId)->props.extended.value("events", nlohmann::json::object())
+                          .value("onClick", std::string()) == "onStageUndoDel" &&
+                  readRaw(cRoot + "/src/events.c").find("void onStageUndoDel(") !=
+                      std::string::npos,
+                  "design21: undo delete restores entry and stub");
+            check(Redo(), "design21: redo delete binding");
+            check(!CallbackEntries().contains("onStageUndoDel") &&
+                  readRaw(cRoot + "/src/events.c").find("void onStageUndoDel(") ==
+                      std::string::npos &&
+                  findModel(btnId) &&
+                  !findModel(btnId)->props.extended.value("events", nlohmann::json::object())
+                       .contains("onClick"),
+                  "design21: redo delete removes stub again");
+
+            // B4：多桩同文件一次删除 → 撤销整组恢复 / 重做整组删除
+            {
+                placeControl("tBtn", 700, 100, false);
+                const std::string mb1 = m_selectedId;
+                placeControl("tBtn", 820, 100, false);
+                const std::string mb2 = m_selectedId;
+                check(addEventBinding(mb1, "onClick", "onMultiA") &&
+                      addEventBinding(mb2, "onClick", "onMultiB"),
+                      "design21: multi-stub bindings added");
+                setSelection({ mb1, mb2 });
+                deleteSelected();
+                check(!CallbackEntries().contains("onMultiA") &&
+                      !CallbackEntries().contains("onMultiB") &&
+                      readRaw(cRoot + "/src/events.c").find("void onMultiA(") ==
+                          std::string::npos &&
+                      readRaw(cRoot + "/src/events.c").find("void onMultiB(") ==
+                          std::string::npos,
+                      "design21: multi-stub deleted in one operation");
+                check(Undo(), "design21: undo multi-stub deletion");
+                check(CallbackEntries().contains("onMultiA") &&
+                      CallbackEntries().contains("onMultiB") &&
+                      findModel(mb1) && findModel(mb2) &&
+                      readRaw(cRoot + "/src/events.c").find("void onMultiA(") !=
+                          std::string::npos &&
+                      readRaw(cRoot + "/src/events.c").find("void onMultiB(") !=
+                          std::string::npos,
+                      "design21: undo restores all stubs in same file group");
+                check(Redo(), "design21: redo multi-stub deletion");
+                check(!CallbackEntries().contains("onMultiA") &&
+                      !CallbackEntries().contains("onMultiB") &&
+                      !findModel(mb1) && !findModel(mb2) &&
+                      readRaw(cRoot + "/src/events.c").find("void onMultiA(") ==
+                          std::string::npos &&
+                      readRaw(cRoot + "/src/events.c").find("void onMultiB(") ==
+                          std::string::npos,
+                      "design21: redo deletes all stubs in group");
+            }
+            // B4：删除 Y → 添加 X → 撤销添加 X（保留 X 桩）→ 撤销删除 Y（允许安全追加后缀恢复）
+            {
+                placeControl("tBtn", 700, 220, false);
+                const std::string chainBtn = m_selectedId;
+                check(addEventBinding(chainBtn, "onClick", "onChainY"),
+                      "design21: chain add Y");
+                check(removeEventBinding(chainBtn, "onClick"),
+                      "design21: chain delete Y");
+                check(readRaw(cRoot + "/src/events.c").find("void onChainY(") ==
+                          std::string::npos,
+                      "design21: chain Y stub deleted");
+                check(addEventBinding(chainBtn, "onClick", "onChainX"),
+                      "design21: chain add X after delete Y");
+                check(readRaw(cRoot + "/src/events.c").find("void onChainX(") !=
+                          std::string::npos,
+                      "design21: chain X stub appended");
+                check(Undo(), "design21: chain undo add X");
+                check(!CallbackEntries().contains("onChainX") &&
+                      readRaw(cRoot + "/src/events.c").find("void onChainX(") !=
+                          std::string::npos &&
+                      readRaw(cRoot + "/src/events.c").find("void onChainY(") ==
+                          std::string::npos,
+                      "design21: undo add X keeps X stub, Y still absent");
+                check(Undo(), "design21: chain undo delete Y");
+                check(CallbackEntries().contains("onChainY") && findModel(chainBtn) &&
+                      findModel(chainBtn)->props.extended.value("events", nlohmann::json::object())
+                              .value("onClick", std::string()) == "onChainY" &&
+                      readRaw(cRoot + "/src/events.c").find("void onChainY(") !=
+                          std::string::npos &&
+                      readRaw(cRoot + "/src/events.c").find("void onChainX(") !=
+                          std::string::npos,
+                      "design21: undo delete Y restores stub despite X append suffix");
+                check(Redo(), "design21: chain redo delete Y");
+                check(!CallbackEntries().contains("onChainY") &&
+                      readRaw(cRoot + "/src/events.c").find("void onChainY(") ==
+                          std::string::npos &&
+                      readRaw(cRoot + "/src/events.c").find("void onChainX(") !=
+                          std::string::npos,
+                      "design21: redo delete Y removes Y, keeps X stub");
+                check(Redo(), "design21: chain redo add X");
+                check(CallbackEntries().contains("onChainX") &&
+                      readRaw(cRoot + "/src/events.c").find("void onChainX(") !=
+                          std::string::npos,
+                      "design21: redo add X restores entry");
+                check(removeEventBinding(chainBtn, "onClick"),
+                      "design21: cleanup chain X binding");
+            }
+            // B4：commitUndo coalesce 合并 removedStubs（不覆盖前一组）
+            {
+                placeControl("tMenu", 700, 340, false);
+                const std::string coalMenu = m_selectedId;
+                if (ControlModel* cm = findModel(coalMenu))
+                    applyMenusText(*cm, u8"文件\n>打开");
+                selectItem(coalMenu);
+                check(addOrUpdateMenuEventBinding("menu:0/0", "onCoalH0"),
+                      "design21: coalesce add H0");
+                m_undoKey.clear();   // 使 H0→H1 成为独立快照（含 H0 删除组）
+                check(addOrUpdateMenuEventBinding("menu:0/0", "onCoalH1"),
+                      "design21: coalesce update H1");
+                check(addOrUpdateMenuEventBinding("menu:0/0", "onCoalH2"),
+                      "design21: coalesce update H2 (same coalesce key)");
+                const nlohmann::json coalSnap =
+                    nlohmann::json::parse(m_undoStack[m_undoPos], nullptr, false);
+                bool hasH0 = false, hasH1 = false;
+                if (coalSnap.is_object() && coalSnap.contains("removedStubs") &&
+                    coalSnap["removedStubs"].is_array()) {
+                    for (const auto& g : coalSnap["removedStubs"]) {
+                        if (!g.is_object() || !g.contains("stubs") || !g["stubs"].is_array())
+                            continue;
+                        for (const auto& s : g["stubs"]) {
+                            if (!s.is_object()) continue;
+                            if (s.value("handler", "") == "onCoalH0") hasH0 = true;
+                            if (s.value("handler", "") == "onCoalH1") hasH1 = true;
+                        }
+                    }
+                }
+                check(hasH0 && hasH1,
+                      "design21: coalesce removedStubs accumulates both deleted stubs");
+                check(Undo(), "design21: undo coalesced menu updates");
+                selectItem(coalMenu);
+                check(CallbackEntries().contains("onCoalH0") &&
+                      menuItemHandlerAt("menu:0/0") == "onCoalH0" &&
+                      readRaw(cRoot + "/src/events.c").find("void onCoalH0(") !=
+                          std::string::npos,
+                      "design21: undo coalesced restores H0 binding/stub");
+                if (findModel(coalMenu)) {
+                    selectItem(coalMenu);
+                    deleteSelected();
+                }
+            }
+
+            check(addEventBinding(btnId, "onClick", "onStageBroken"),
+                  "design21: add broken fixture");
+            const nlohmann::json backupEntry = m_callbackEntries["onStageBroken"];
+            m_callbackEntries.erase("onStageBroken");
+            bool conflict = false;
+            std::string berr;
+            check(!RegenerateProjectArtifacts(berr, &conflict) &&
+                  berr.find("onStageBroken") != std::string::npos,
+                  "design21: missing callback entry blocks regeneration");
+            m_callbackEntries["onStageBroken"] = backupEntry;
+            check(RegenerateProjectArtifacts(err), "design21: restore broken fixture");
+            check(removeEventBinding(btnId, "onClick"), "design21: cleanup broken fixture");
+
+            const std::string glueRel = "build/generated/event_bindings.c";
+            const std::string glueAbs = cRoot + "/" + glueRel;
+            const std::string originalGlue = readRaw(glueAbs);
+            const std::string modifiedGlue =
+                originalGlue + "\n/* user modified generated glue */\n";
+            check(writeRaw(glueAbs, modifiedGlue),
+                  "design21: modify generated glue externally");
+            {
+                std::string cerr;
+                bool conf = false;
+                check(!RegenerateProjectArtifacts(cerr, &conf) && conf,
+                      "design21: regenerate reports generated conflict");
+                check(readRaw(glueAbs) == modifiedGlue,
+                      "design21: conflicting generated glue not overwritten");
+                bool ownedUser = false;
+                for (const auto& kv : m_project.generated.files)
+                    if (normalizeRelativePath(kv.first) == glueRel &&
+                        kv.second.ownership == kProjectOwnershipUser)
+                        ownedUser = true;
+                check(ownedUser, "design21: conflicting glue marked user ownership");
+                GeneratedFileGuard guard(m_project);
+                std::string gerr;
+                check(guard.replaceGeneratedFileWithBackup(glueRel, "/* explicit replace */",
+                                                           gerr),
+                      "design21: guard replaceWithBackup");
+                check(pathExists(glueAbs + ".bak") &&
+                      readRaw(glueAbs) == "/* explicit replace */",
+                      "design21: backup + explicit replace written");
+            }
+            check(RegenerateProjectArtifacts(err),
+                  "design21: regenerate after explicit replace");
+            check(readRaw(glueAbs).find("cs_register_event_actions") != std::string::npos,
+                  "design21: regenerated glue restored");
+            {
+                GeneratedFileGuard guard(m_project);
+                std::string gerr;
+                check(guard.takeoverGeneratedFile("build/generated/event_bindings.h", gerr),
+                      "design21: guard takeover sets user ownership");
+                std::string cerr;
+                bool conf = false;
+                check(!RegenerateProjectArtifacts(cerr, &conf) && conf,
+                      "design21: user-owned generated file rejected by regenerate");
+                check(guard.replaceGeneratedFileWithBackup(
+                          "build/generated/event_bindings.h", readRaw(glueAbs), gerr),
+                      "design21: restore header baseline for continue");
+                check(RegenerateProjectArtifacts(err), "design21: regenerate header after restore");
+            }
+
+            placeControl("tBtn", 520, 100, false);
+            const std::string saveBtn = m_selectedId;
+            check(addEventBinding(saveBtn, "onClick", "onStageSaved"),
+                  "design21: add save fixture binding");
+            check(SaveProjectDocument(err), "design21: SaveProjectDocument");
+            const nlohmann::json savedEntries = CallbackEntries();
+            const nlohmann::json csdSaved = readJsonFile(cRoot + "/ui/main.csd");
+            check(csdSaved["metadata"].contains("callbackEntries") &&
+                  csdSaved["metadata"]["callbackEntries"].contains("onStageSaved") &&
+                  !csdSaved["metadata"].contains("handlers") &&
+                  !csdSaved["metadata"].contains("handlerIncludes"),
+                  "design21: saved csd new format");
+            const std::string savedManifest = ProjectManifestPath();
+            NewProject();
+            check(!IsProjectMode() && m_items.empty(),
+                  "design21: NewProject clears project state");
+            check(OpenProjectDocument(savedManifest, err), "design21: OpenProjectDocument");
+            check(IsProjectMode() && ProjectInfo().name == "stagec" &&
+                  CallbackEntries().dump() == savedEntries.dump(),
+                  "design21: reopen preserves callbackEntries");
+            {
+                const bool badOpen = OpenProjectDocument(base + "/nope.cdproj", err);
+                check(!badOpen && IsProjectMode() && ProjectInfo().name == "stagec",
+                      "design21: missing manifest open keeps current project");
+            }
+            {
+                auto wsTabs = m_ui->FindControl("workspaceTabs");
+                auto wsToolbar = m_ui->FindControl("canvasToolbar");
+                check(m_codeEditorProjectOpen && !IsCodeEditorOpen() && !m_codeEditor.IsOpen() &&
+                      m_codeEditor.TreeHandle().IsValid() &&
+                      m_codeEditor.TreeHandle().Handle() == m_ui->FindControl("tvProject").Handle(),
+                      "design21: workspace project tree auto-mounted in left sidebar");
+                float nx = 0, ny = 0, nw = 0, nh = 0;
+                check(m_ui->TreeViewGetNodeRect(m_codeEditor.TreeHandle(), "file:src/events.c",
+                                                nx, ny, nw, nh),
+                      "design21: workspace project tree populated on project open");
+                check(wsTabs.IsValid() && wsTabs.GetType() == "tab-control" &&
+                      wsToolbar.IsValid() &&
+                      std::fabs(wsTabs.GetRect().h - 40.0f) < 0.5f &&
+                      std::fabs(wsToolbar.GetRect().y - 40.0f) < 0.5f &&
+                      std::fabs(wsToolbar.GetRect().w - m_canvasArea.GetRect().w) < 1.0f &&
+                      m_codeEditor.WorkspaceTabsHandle().Handle() == wsTabs.Handle(),
+                      "design21: workspace uses TabControl and shifted canvas toolbar laid out");
+                check(IsWorkspaceCanvasActive() && wsToolbar.GetBool(PropertyNames::kVisible) &&
+                      wsTabs.GetInt(PropertyNames::kTabCurrentIndex) == 0 &&
+                      !m_codeEditor.EditAreaHandle().GetBool(PropertyNames::kVisible) &&
+                      !m_codeEditor.StatusLabelHandle().GetBool(PropertyNames::kVisible),
+                      "design21: canvas is a workspace page and editor page starts hidden");
+                auto sideTabs = m_ui->FindControl("toolboxTabs");
+                UIRect t0{}, t1{}, t2{}, t3{};
+                check(sideTabs.IsValid() &&
+                      m_ui->TabGetItemRect(sideTabs, 0, t0) &&
+                      m_ui->TabGetItemRect(sideTabs, 1, t1) &&
+                      m_ui->TabGetItemRect(sideTabs, 2, t2) &&
+                      m_ui->TabGetItemRect(sideTabs, 3, t3) &&
+                      t0.x >= -0.5f && t3.x + t3.w <= sideTabs.GetRect().w + 0.5f &&
+                      t0.w >= 40.0f && t1.w >= 40.0f && t2.w >= 40.0f && t3.w >= 40.0f,
+                      "design21: sidebar project/tool/canvas-tree/resource tabs fit left panel");
+            }
+            check(OpenCodeEditor("src/events.c", "onStageSaved"),
+                  "design21: open code editor at callback");
+            {
+                auto wsTabs = m_ui->FindControl("workspaceTabs");
+                auto wsToolbar = m_ui->FindControl("canvasToolbar");
+                UIRect cr0{}, cr1{};
+                const bool t0Ok = wsTabs.IsValid() && m_ui->TabGetItemRect(wsTabs, 0, cr0);
+                const bool t1Ok = wsTabs.IsValid() && m_ui->TabGetItemRect(wsTabs, 1, cr1);
+                const float tw = wsTabs.IsValid() ? wsTabs.GetRect().w : 0.0f;
+                const float th = wsTabs.IsValid() ? wsTabs.GetRect().h : 0.0f;
+                check(IsCodeEditorOpen() && !wsToolbar.GetBool(PropertyNames::kVisible) &&
+                      wsTabs.GetInt(PropertyNames::kTabCurrentIndex) == 1 &&
+                      m_codeEditor.EditAreaHandle().GetBool(PropertyNames::kVisible) &&
+                      m_codeEditor.StatusLabelHandle().GetBool(PropertyNames::kVisible),
+                      "design21: workspace editor page activates in shared area and hides canvas toolbar");
+                check(t0Ok && t1Ok && cr0.x >= -0.5f && cr1.x >= -0.5f &&
+                      cr0.x + cr0.w <= tw + 0.5f && cr1.x + cr1.w <= tw + 0.5f &&
+                      cr0.y + cr0.h <= th + 0.5f && cr1.y + cr1.h <= th + 0.5f,
+                      "design21: workspace TabControl canvas/file tabs fit tabs bar");
+                check(m_codeEditor.TabCloseButtonHandle(0).IsValid(),
+                      "design21: workspace file tab has trailing close button");
+            }
+            check(m_codeEditorProjectOpen && m_codeEditor.TabCount() >= 1 &&
+                  m_codeEditor.HasTab("src/events.c") && !m_codeEditor.IsDirty("src/events.c"),
+                  "design21: code editor opened at entry tab");
+            check(m_codeEditor.StatusLabelHandle().GetString(PropertyNames::kFont) == DialogStyle::kFontName &&
+                  m_codeEditor.StatusLabelHandle().GetInt(PropertyNames::kFontSize) == 16 &&
+                  m_codeEditor.TreeHandle().GetString(PropertyNames::kFont) == DialogStyle::kFontName &&
+                  m_codeEditor.TreeHandle().GetInt(PropertyNames::kFontSize) == 16,
+                  "design21: code editor chrome fonts 16");
+            {
+                Control closeBtn = m_codeEditor.TabCloseButtonHandle(0);
+                auto wsTabs = m_ui->FindControl("workspaceTabs");
+                const UIStateColor bg = closeBtn.IsValid()
+                    ? closeBtn.GetStateColor(PropertyNames::kBackground) : UIStateColor{};
+                UIColor wantNormal = wsTabs.IsValid()
+                    ? wsTabs.GetColor(PropertyNames::kTabSelectedBackground) : UIColor{};
+                if (wantNormal.a == 0) wantNormal = UIColor{0x2D, 0x34, 0x40, 0xFF};
+                const bool normalMatchesTab = bg.normal.r == wantNormal.r &&
+                    bg.normal.g == wantNormal.g && bg.normal.b == wantNormal.b &&
+                    bg.normal.a == wantNormal.a;
+                const bool hoverVisible = bg.hover.a != 0 &&
+                    (bg.hover.r != bg.normal.r || bg.hover.g != bg.normal.g ||
+                     bg.hover.b != bg.normal.b || bg.hover.a != bg.normal.a);
+                const bool pressedVisible = bg.pressed.a != 0 &&
+                    (bg.pressed.r != bg.normal.r || bg.pressed.g != bg.normal.g ||
+                     bg.pressed.b != bg.normal.b || bg.pressed.a != bg.normal.a) &&
+                    (bg.pressed.r != bg.hover.r || bg.pressed.g != bg.hover.g ||
+                     bg.pressed.b != bg.hover.b || bg.pressed.a != bg.hover.a);
+                check(closeBtn.IsValid() && !closeBtn.GetBool(PropertyNames::kBorderVisible) &&
+                      normalMatchesTab && hoverVisible && pressedVisible,
+                      "design21: tab trailing close button borderless, tab-colored normal, visible hover/pressed");
+                const UIColor wsNorm0 = wsTabs.IsValid()
+                    ? wsTabs.GetColor(PropertyNames::kTabBackground) : UIColor{};
+                const UIColor wsHov0 = wsTabs.IsValid()
+                    ? wsTabs.GetColor(PropertyNames::kTabHoverBackground) : UIColor{};
+                const UIColor wsSel0 = wsTabs.IsValid()
+                    ? wsTabs.GetColor(PropertyNames::kTabSelectedBackground) : UIColor{};
+                const bool paletteSplitOk = wsTabs.IsValid() &&
+                    wsNorm0.r == 0x25 && wsNorm0.g == 0x2B && wsNorm0.b == 0x35 &&
+                    wsHov0.r == 0x2F && wsHov0.g == 0x36 && wsHov0.b == 0x44 &&
+                    wsSel0.r == 0x3D && wsSel0.g == 0x4C && wsSel0.b == 0x63 &&
+                    !(wsHov0.r == wsNorm0.r && wsHov0.g == wsNorm0.g && wsHov0.b == wsNorm0.b) &&
+                    !(wsSel0.r == wsHov0.r && wsSel0.g == wsHov0.g && wsSel0.b == wsHov0.b);
+                check(paletteSplitOk,
+                      "design21: designer theme tab palette split (normal<hover<selected, distinct)");
+            }
+            {
+                // 真实主界面路径：点击 TabControl 画布/文件页签切换；点击编辑区输入；
+                // 点击文件页签 trailingControl 关闭按钮：脏缓冲弹确认并放弃修改。
+                auto root = m_ui->FindControl("root");
+                auto mid = m_ui->FindControl("middleArea");
+                auto ca = m_ui->FindControl("canvasArea");
+                auto wsTabs = m_ui->FindControl("workspaceTabs");
+                auto centerUnderCanvas = [&](const Control& c, float& x, float& y) -> bool {
+                    if (!root.IsValid() || !mid.IsValid() || !ca.IsValid() || !c.IsValid()) return false;
+                    const UIRect rr = root.GetRect(), mr = mid.GetRect(), cr = ca.GetRect(), tr = c.GetRect();
+                    x = rr.x + mr.x + cr.x + tr.x + tr.w * 0.5f;
+                    y = rr.y + mr.y + cr.y + tr.y + tr.h * 0.5f;
+                    return true;
+                };
+                auto tabPoint = [&](int tabIdx, float localX, float& x, float& y) -> bool {
+                    if (!root.IsValid() || !mid.IsValid() || !ca.IsValid() || !wsTabs.IsValid())
+                        return false;
+                    UIRect tr{};
+                    if (!m_ui->TabGetItemRect(wsTabs, tabIdx, tr)) return false;
+                    const UIRect rr = root.GetRect(), mr = mid.GetRect(), cr = ca.GetRect(), wr = wsTabs.GetRect();
+                    x = rr.x + mr.x + cr.x + wr.x + tr.x + (localX < 0.0f ? tr.w * 0.5f : localX);
+                    y = rr.y + mr.y + cr.y + wr.y + tr.y + tr.h * 0.5f;
+                    return true;
+                };
+                auto clickAt = [&](float x, float y) {
+                    m_ui->PushMouseButton(1, x, y, true);
+                    m_ui->PushMouseButton(1, x, y, false);
+                    m_ui->ProcessEvents();
+                    m_ui->Update(0.016);
+                };
+                float cx = 0, cy = 0;
+                check(tabPoint(0, -1.0f, cx, cy),
+                      "design21: workspace TabControl canvas tab clickable rect");
+                clickAt(cx, cy);
+                check(!IsCodeEditorOpen() && IsWorkspaceCanvasActive() &&
+                      wsTabs.GetInt(PropertyNames::kTabCurrentIndex) == 0 &&
+                      m_ui->FindControl("canvasToolbar").GetBool(PropertyNames::kVisible) &&
+                      m_codeEditor.TabCount() >= 1,
+                      "design21: clicking canvas tab switches to canvas page keeping files");
+                check(tabPoint(1, -1.0f, cx, cy),
+                      "design21: workspace TabControl file tab clickable rect");
+                clickAt(cx, cy);
+                check(IsCodeEditorOpen() && m_codeEditor.ActivePath() == "src/events.c" &&
+                      wsTabs.GetInt(PropertyNames::kTabCurrentIndex) == 1 &&
+                      !m_ui->FindControl("canvasToolbar").GetBool(PropertyNames::kVisible),
+                      "design21: clicking file tab switches back to editor page");
+                std::string perr;
+                check(m_codeEditor.OpenFile("src/ui_input_probe.c", "", perr) &&
+                      m_codeEditor.ActivePath() == "src/ui_input_probe.c" &&
+                      m_codeEditor.TextOf("src/ui_input_probe.c").empty(),
+                      "design21: workspace scratch tab opens empty buffer");
+                float ex = 0, ey = 0;
+                check(centerUnderCanvas(m_codeEditor.EditAreaHandle(), ex, ey),
+                      "design21: workspace editor text area clickable rect");
+                clickAt(ex, ey);
+                m_ui->PushTextInput("Q");
+                m_ui->ProcessEvents();
+                m_ui->Update(0.016);
+                check(m_codeEditor.TextOf("src/ui_input_probe.c") == "Q",
+                      "design21: workspace editor text area receives main-window text input");
+                // 关闭按钮位于文件页签尾部（引擎原生 trailingControl 槽）
+                Control scratchClose = m_codeEditor.TabCloseButtonHandle(1);
+                UIRect scratchTabRect{};
+                UIRect closeRect = scratchClose.IsValid() ? scratchClose.GetRect() : UIRect{};
+                const bool trailingOk = scratchClose.IsValid() &&
+                    m_ui->TabGetItemRect(wsTabs, 2, scratchTabRect) &&
+                    closeRect.x >= scratchTabRect.x + scratchTabRect.w * 0.5f &&
+                    closeRect.x + closeRect.w <= scratchTabRect.x + scratchTabRect.w + 0.5f &&
+                    closeRect.y >= scratchTabRect.y - 0.5f &&
+                    closeRect.y + closeRect.h <= scratchTabRect.y + scratchTabRect.h + 0.5f;
+                auto centerInWorkspaceTabs = [&](const Control& c, float& x, float& y) -> bool {
+                    if (!root.IsValid() || !mid.IsValid() || !ca.IsValid() || !wsTabs.IsValid() ||
+                        !c.IsValid()) return false;
+                    const UIRect rr = root.GetRect(), mr = mid.GetRect(), cr = ca.GetRect();
+                    const UIRect wr = wsTabs.GetRect(), tr = c.GetRect();
+                    x = rr.x + mr.x + cr.x + wr.x + tr.x + tr.w * 0.5f;
+                    y = rr.y + mr.y + cr.y + wr.y + tr.y + tr.h * 0.5f;
+                    return true;
+                };
+                check(scratchClose.IsValid() && scratchClose.GetBool(PropertyNames::kVisible) &&
+                      trailingOk && centerInWorkspaceTabs(scratchClose, cx, cy),
+                      "design21: workspace scratch tab trailing close button clickable rect");
+                clickAt(cx, cy);
+                check(m_codeEditor.IsTabCloseConfirmOpen() &&
+                      m_codeEditor.HasTab("src/ui_input_probe.c"),
+                      "design21: closing dirty file tab prompts save/discard/cancel");
+                Control dlg = m_codeEditor.ConfirmDialogHandle();
+                Control discard = m_codeEditor.ConfirmDiscardButtonHandle();
+                const bool dlgOk = dlg.IsValid() && discard.IsValid();
+                if (dlgOk) {
+                    const UIRect dr = dlg.GetRect();
+                    const UIRect br = discard.GetRect();
+                    clickAt(dr.x + br.x + br.w * 0.5f, dr.y + br.y + br.h * 0.5f);
+                }
+                check(dlgOk && !m_codeEditor.IsTabCloseConfirmOpen() &&
+                      !m_codeEditor.HasTab("src/ui_input_probe.c") &&
+                      !pathExists(ProjectRootPath() + "/src/ui_input_probe.c") &&
+                      IsCodeEditorOpen() && m_codeEditor.ActivePath() == "src/events.c" &&
+                      wsTabs.GetInt(PropertyNames::kTabCurrentIndex) == 1,
+                      "design21: dirty file tab discard closes tab and restores source tab");
+            }
+            check(m_codeEditor.OpenFile("src/main.c", "", err) && m_codeEditor.TabCount() >= 2,
+                  "design21: code editor opens second file tab");
+            {
+                auto wsTabs = m_ui->FindControl("workspaceTabs");
+                auto wsToolbar = m_ui->FindControl("canvasToolbar");
+                UIRect t2{};
+                const UIRect er = m_codeEditor.EditAreaHandle().GetRect();
+                auto sameColor = [](const UIColor& a, const UIColor& b) {
+                    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+                };
+                UIColor tabBg = wsTabs.IsValid()
+                    ? wsTabs.GetColor(PropertyNames::kTabBackground) : UIColor{};
+                UIColor tabSel = wsTabs.IsValid()
+                    ? wsTabs.GetColor(PropertyNames::kTabSelectedBackground) : UIColor{};
+                if (tabBg.a == 0) tabBg = UIColor{0x25, 0x2B, 0x35, 0xFF};
+                if (tabSel.a == 0) tabSel = UIColor{0x2D, 0x34, 0x40, 0xFF};
+                Control close0 = m_codeEditor.TabCloseButtonHandle(0);
+                Control close1 = m_codeEditor.TabCloseButtonHandle(1);
+                const bool closeBgOk = close0.IsValid() && close1.IsValid() &&
+                    sameColor(close0.GetStateColor(PropertyNames::kBackground).normal, tabBg) &&
+                    sameColor(close1.GetStateColor(PropertyNames::kBackground).normal, tabSel) &&
+                    !close0.GetBool(PropertyNames::kBorderVisible) &&
+                    !close1.GetBool(PropertyNames::kBorderVisible);
+                check(wsTabs.IsValid() && wsTabs.GetType() == "tab-control" &&
+                      m_ui->TabGetItemRect(wsTabs, 2, t2) &&
+                      t2.x + t2.w <= wsTabs.GetRect().w + 0.5f &&
+                      close0.IsValid() && close1.IsValid() && closeBgOk &&
+                      er.y >= 42.0f && er.w > 100.0f &&
+                      er.y + er.h <= m_canvasArea.GetRect().h,
+                      "design21: workspace tabs/trailing close buttons and editor page laid out");
+                m_codeEditor.Hide();
+                check(!IsCodeEditorOpen() && !m_codeEditor.IsOpen() &&
+                      wsToolbar.GetBool(PropertyNames::kVisible) &&
+                      wsTabs.GetInt(PropertyNames::kTabCurrentIndex) == 0 &&
+                      !m_codeEditor.EditAreaHandle().GetBool(PropertyNames::kVisible) &&
+                      m_codeEditor.TabCount() >= 2 && m_codeEditor.HasTab("src/main.c"),
+                      "design21: canvas page switch hides editor and keeps file tabs");
+                check(OpenCodeEditor() && IsCodeEditorOpen() &&
+                      !wsToolbar.GetBool(PropertyNames::kVisible) &&
+                      wsTabs.GetInt(PropertyNames::kTabCurrentIndex) == 2 &&
+                      m_codeEditor.EditAreaHandle().GetBool(PropertyNames::kVisible) &&
+                      m_codeEditor.HasTab("src/events.c") && m_codeEditor.HasTab("src/main.c"),
+                      "design21: reopen editor page restores tabs and hides canvas toolbar");
+            }
+            // CR20261223001：原生 trailingControl + 多文件页签溢出/ensure-visible/关闭重挂回归
+            {
+                auto wsTabs = m_ui->FindControl("workspaceTabs");
+                const std::string activeBefore = m_codeEditor.ActivePath();
+                const int baseCount = m_codeEditor.TabCount();
+                std::vector<std::string> scratchRels;
+                bool allOpened = wsTabs.IsValid() && baseCount >= 2;
+                for (int i = 0; i < 12 && allOpened; ++i) {
+                    std::string rel = "src/workspace_overflow_" + (i < 10 ? std::string("0") : std::string()) +
+                                      std::to_string(i) + ".c";
+                    std::string oerr;
+                    if (!m_codeEditor.OpenFile(rel, "", oerr)) allOpened = false;
+                    else scratchRels.push_back(rel);
+                }
+                UIRect firstTab{}, lastTab{};
+                const int lastFile = m_codeEditor.TabCount() - 1;
+                const int lastTabIdx = lastFile + 1;
+                const bool overflowRectOk = allOpened && wsTabs.IsValid() &&
+                    (int)scratchRels.size() == 12 &&
+                    m_ui->TabGetItemRect(wsTabs, 1, firstTab) &&
+                    m_ui->TabGetItemRect(wsTabs, lastTabIdx, lastTab) &&
+                    firstTab.x < 0.0f &&
+                    lastTab.x >= -0.5f &&
+                    lastTab.x + lastTab.w <= wsTabs.GetRect().w + 0.5f;
+                check(overflowRectOk,
+                      "design21: workspace multi-tab overflow keeps current file tab visible");
+                Control lastClose = m_codeEditor.TabCloseButtonHandle(lastFile);
+                UIRect lcRect = lastClose.IsValid() ? lastClose.GetRect() : UIRect{};
+                check(lastClose.IsValid() && lastClose.GetBool(PropertyNames::kVisible) &&
+                      lcRect.x >= lastTab.x + lastTab.w * 0.5f &&
+                      lcRect.x + lcRect.w <= lastTab.x + lastTab.w + 0.5f,
+                      "design21: overflowed workspace last tab trailing close button tracks tab");
+                if (!scratchRels.empty() && m_codeEditor.HasTab(scratchRels.back())) {
+                    std::string cerr;
+                    check(m_codeEditor.CloseTab(scratchRels.back(), true, cerr),
+                          "design21: close overflowed file tab");
+                }
+                UIRect curTab{};
+                const int afterLastFile = m_codeEditor.TabCount() - 1;
+                const int curTabIdx = m_codeEditor.TabCount();
+                Control curClose = afterLastFile >= 0
+                    ? m_codeEditor.TabCloseButtonHandle(afterLastFile) : Control();
+                UIRect ccRect = curClose.IsValid() ? curClose.GetRect() : UIRect{};
+                const bool afterCloseOk = wsTabs.IsValid() && curClose.IsValid() &&
+                    m_ui->TabGetItemRect(wsTabs, curTabIdx, curTab) &&
+                    curTab.x >= -0.5f && curTab.x + curTab.w <= wsTabs.GetRect().w + 0.5f &&
+                    curClose.GetBool(PropertyNames::kVisible) &&
+                    ccRect.x >= curTab.x + curTab.w * 0.5f &&
+                    ccRect.x + ccRect.w <= curTab.x + curTab.w + 0.5f;
+                check(afterCloseOk,
+                      "design21: closing overflowed tab reattaches trailing slots and re-ensures");
+                for (const auto& rel : scratchRels) {
+                    if (m_codeEditor.HasTab(rel)) {
+                        std::string cerr;
+                        m_codeEditor.CloseTab(rel, true, cerr);
+                    }
+                }
+                if (!activeBefore.empty() && m_codeEditor.HasTab(activeBefore)) {
+                    m_codeEditor.SetActive(activeBefore);
+                    m_codeEditor.Show();
+                }
+                check(m_codeEditor.TabCount() == baseCount &&
+                      m_codeEditor.ActivePath() == activeBefore,
+                      "design21: overflow scratch tabs cleaned up");
+            }
+            {
+                const std::string text = m_codeEditor.TextOf("src/main.c");
+                check(m_codeEditor.SetText("src/main.c", text + "\n/* stage1 edit */\n") &&
+                      m_codeEditor.IsDirty("src/main.c") && IsCodeEditorDirty(),
+                      "design21: code editor independent dirty buffer");
+                check(m_codeEditor.SaveFile("src/main.c", err) &&
+                      !m_codeEditor.IsDirty("src/main.c") &&
+                      readRaw(cRoot + "/src/main.c").find("/* stage1 edit */") !=
+                          std::string::npos,
+                      "design21: code editor save/restore");
+            }
+            check(m_codeEditor.SetText("src/events.c",
+                      m_codeEditor.TextOf("src/events.c") + "\n/* events edit */\n") &&
+                  m_codeEditor.SaveFile("src/events.c", err) &&
+                  readRaw(cRoot + "/src/events.c").find("/* events edit */") !=
+                      std::string::npos,
+                  "design21: code editor saves multiple files");
+            ShowHandlerCodeDialog("onStageSaved");
+            check(!m_handlerCodeEditor.IsOpen() && m_codeEditor.HasTab("src/events.c"),
+                  "design21: project handler code opens code editor not legacy dialog");
+            // B1：CodeEditor 返回画布入口（菜单切换共用 RequestCloseWindow；dirty 保存/放弃/取消）
+            check(m_codeEditor.WorkspaceTabsHandle().IsValid(),
+                  "design21: workspace TabControl available for return-canvas path");
+            {
+                const std::string baseText = m_codeEditor.TextOf("src/main.c");
+                check(m_codeEditor.SetText("src/main.c", baseText + "\n/* close win save */\n") &&
+                      m_codeEditor.IsDirty("src/main.c"),
+                      "design21: code editor dirty for window close save");
+                RequestCloseCodeEditor();
+                check(m_codeEditor.IsWindowCloseConfirmOpen() && IsCodeEditorOpen() &&
+                      m_codeEditor.HasUnsavedChanges(),
+                      "design21: dirty close window opens confirm, stays visible");
+                m_codeEditor.CancelWindowClose();
+                check(!m_codeEditor.IsWindowCloseConfirmOpen() && IsCodeEditorOpen() &&
+                      m_codeEditor.IsDirty("src/main.c"),
+                      "design21: cancel close window keeps editor/dirty");
+                RequestCloseCodeEditor();
+                std::string cerr;
+                check(m_codeEditor.ConfirmWindowCloseSave(cerr),
+                      "design21: close window save all succeeds");
+                check(!IsCodeEditorOpen() && !m_codeEditor.IsWindowCloseConfirmOpen() &&
+                      !IsCodeEditorDirty() && m_codeEditor.TabCount() >= 2 &&
+                      readRaw(cRoot + "/src/main.c").find("/* close win save */") !=
+                          std::string::npos,
+                      "design21: save-and-close hides window, keeps tabs, saved disk");
+                check(OpenCodeEditor(), "design21: reopen hidden code editor");
+                check(IsCodeEditorOpen() && m_codeEditor.HasTab("src/main.c") &&
+                      m_codeEditor.HasTab("src/events.c"),
+                      "design21: hidden editor buffers/tabs preserved on reopen");
+                const std::string savedMain = m_codeEditor.TextOf("src/main.c");
+                check(m_codeEditor.SetText("src/main.c",
+                                           savedMain + "\n/* close win discard */\n") &&
+                      m_codeEditor.IsDirty("src/main.c"),
+                      "design21: code editor dirty for window close discard");
+                RequestCloseCodeEditor();
+                check(m_codeEditor.IsWindowCloseConfirmOpen(),
+                      "design21: dirty close window confirm for discard");
+                m_codeEditor.ConfirmWindowCloseDiscard();
+                check(!IsCodeEditorOpen() && !IsCodeEditorDirty() &&
+                      !m_codeEditor.IsDirty("src/main.c") &&
+                      m_codeEditor.TextOf("src/main.c").find("/* close win discard */") ==
+                          std::string::npos &&
+                      readRaw(cRoot + "/src/main.c").find("/* close win discard */") ==
+                          std::string::npos &&
+                      m_codeEditor.TabCount() >= 2,
+                      "design21: discard-and-close reverts dirty buffers, hides, keeps tabs");
+                check(OpenCodeEditor(), "design21: reopen after discard close");
+                check(IsCodeEditorOpen(), "design21: editor visible after reopen");
+                RequestCloseCodeEditor();
+                check(!IsCodeEditorOpen() && m_codeEditor.TabCount() >= 2,
+                      "design21: clean close hides directly keeping tabs");
+                check(OpenCodeEditor(), "design21: reopen after clean close");
+            }
+            check(OpenCodeEditor("build/generated/event_bindings.c", ""),
+                  "design21: open generated glue in editor");
+            check(!m_codeEditor.SetText("build/generated/event_bindings.c", "x"),
+                  "design21: generated glue read-only in app layer");
+            CloseCodeEditorProject();
+            check(!IsCodeEditorDirty(), "design21: code editor close clears dirty");
+        }
+
+        // C++ 工程：多文件模板 + C++ 胶水 + Tooltip Provider
+        check(CreateProject(projParent, "stagecpp", "cpp", err),
+              "design21: CreateProject C++ succeeds");
+        check(IsProjectMode() && ProjectInfo().isCpp() && ProjectInfo().name == "stagecpp",
+              "design21: C++ project state");
+        const std::string cppRoot = ProjectRootPath();
+        check(pathExists(cppRoot + "/src/main.cpp") && pathExists(cppRoot + "/src/events.cpp") &&
+              pathExists(cppRoot + "/build/generated/event_bindings.cpp") &&
+              pathExists(cppRoot + "/build/generated/event_bindings.h") &&
+              pathExists(cppRoot + "/build/generated/layout.json"),
+              "design21: C++ generated artifacts");
+        placeControl("tBtn", 120, 100, false);
+        const std::string cppBtn = m_selectedId;
+        check(addEventBinding(cppBtn, "onClick", "onCppClick") &&
+              addTooltipCallback(cppBtn, "onCppTip"),
+              "design21: C++ bindings in project");
+        {
+            const std::string cppEvents = readRaw(cppRoot + "/src/events.cpp");
+            const std::string cppHeader = readRaw(cppRoot + "/build/generated/event_bindings.h");
+            const std::string cppSource = readRaw(cppRoot + "/build/generated/event_bindings.cpp");
+            check(cppEvents.find("void onCppClick(UIControlHandle ctl, void* user)") !=
+                      std::string::npos &&
+                  cppEvents.find("const char* onCppTip(const UITooltipContext* ctx)") !=
+                      std::string::npos,
+                  "design21: C++ stubs use correct signatures");
+            check(cppHeader.find("struct UITooltipContext") != std::string::npos &&
+                  cppHeader.find("onCppClick") != std::string::npos &&
+                  cppHeader.find("onCppTip") != std::string::npos &&
+                  cppSource.find("RegisterAction") != std::string::npos &&
+                  cppSource.find("SetTooltipProvider") != std::string::npos,
+                  "design21: C++ glue declarations/registration/tooltip");
+        }
+        placeControl("tCtx", 420, 100, false);
+        const std::string cppMenu = m_selectedId;
+        setContextMenuTargetMapping(cppMenu, m_benchId);
+        check(RegenerateProjectArtifacts(err),
+              "cr20261220001: C++ regenerate bench context-menu target");
+        {
+            const std::string cppSource2 = readRaw(cppRoot + "/build/generated/event_bindings.cpp");
+            check(cppSource2.find("cs_detail_set_ptr_checked") != std::string::npos &&
+                  cppSource2.find("if (!cs_detail_set_ptr_checked(root, \"context-menu\", menu.Handle(), 0)) return 0;") !=
+                      std::string::npos &&
+                  cppSource2.find("无法读取引擎返回值") == std::string::npos,
+                  "cr20261220001: C++ glue checks SetPtr bool with old-header fallback");
+        }
+        check(SaveProjectDocument(err), "design21: C++ SaveProjectDocument");
+        {
+            const std::string cppManifest = ProjectManifestPath();
+            const nlohmann::json cppEntries = CallbackEntries();
+            NewProject();
+            check(OpenProjectDocument(cppManifest, err) && IsProjectMode() &&
+                  ProjectInfo().isCpp() && CallbackEntries().dump() == cppEntries.dump(),
+                  "design21: C++ project reopen preserves entries");
+        }
+
+        // 空回调工程：空胶水/模板可干净构建（clean release-only 冒烟用目录保留在 Temp 下）
+        {
+            check(CreateProject(projParent, "stageemptyc", "c", err),
+                  "design21: empty C project created");
+            const std::string er = ProjectRootPath();
+            check(pathExists(er + "/build/generated/event_bindings.h") &&
+                  pathExists(er + "/build/generated/event_bindings.c") &&
+                  pathExists(er + "/build/generated/layout.json"),
+                  "design21: empty C project generated artifacts");
+            const std::string s = readRaw(er + "/build/generated/event_bindings.c");
+            check(s.find("cs_register_event_actions") != std::string::npos &&
+                  s.find("registerAction(inst") == std::string::npos,
+                  "design21: empty C glue has no action registration");
+            check(CreateProject(projParent, "stageemptycpp", "cpp", err),
+                  "design21: empty C++ project created");
+            const std::string ec = ProjectRootPath();
+            check(pathExists(ec + "/build/generated/event_bindings.h") &&
+                  pathExists(ec + "/build/generated/event_bindings.cpp") &&
+                  pathExists(ec + "/build/generated/layout.json"),
+                  "design21: empty C++ project generated artifacts");
+            {
+                const nlohmann::json ecsd = readJsonFile(ec + "/ui/main.csd");
+                const bool ecStarter = ecsd.is_object() && ecsd.contains("layout") &&
+                    ecsd["layout"].is_object() && ecsd["layout"].contains("controls") &&
+                    ecsd["layout"]["controls"].is_array() &&
+                    ecsd["layout"]["controls"].size() == 1 &&
+                    ecsd["layout"]["controls"][0].value("id", "") == "label_1";
+                check(ecStarter, "design21: empty C++ project keeps starter label");
+                std::string elog, eerr;
+                check(validateLayoutStrict(er + "/build/generated/layout.json", validatorExe,
+                                           elog, eerr),
+                      "design21: empty C starter layout strict PASS");
+                check(validateLayoutStrict(ec + "/build/generated/layout.json", validatorExe,
+                                           elog, eerr),
+                      "design21: empty C++ starter layout strict PASS");
+            }
+        }
+
+        // 旧 .csd 转换：保留函数体/include、新 csd、旧文件不动
+        NewProject();
+        SetCanvasSize(1280.0f, 800.0f);
+        placeControl("tBtn", 140, 120, false);
+        const std::string legBtn = m_selectedId;
+        check(addEventBinding(legBtn, "onClick", "onLegacyClick"),
+              "design21: legacy binding");
+        m_handlerBodies["onLegacyClick"] =
+            u8"    // legacy body marker\n    (void)ctl;\n    (void)user;";
+        m_handlerIncludes = "#include <stdio.h>";
+        check(addTooltipCallback(legBtn, "onLegacyTip"), "design21: legacy tooltip binding");
+        m_handlerBodies["onLegacyTip"] = "    (void)ctx;\n    return NULL;";
+        const std::string oldPath = base + "/legacy/old.csd";
+        check(SaveProject(oldPath), "design21: save legacy csd");
+        check(SuggestedConvertProjectName() == "old",
+              "design21: convert suggested name uses legacy file stem");
+        const std::string oldBytes = readRaw(oldPath);
+        check(ConvertLegacyToProject(base + "/convert", "converted", "cpp", err),
+              "design21: ConvertLegacyToProject");
+        check(readRaw(oldPath) == oldBytes && !oldBytes.empty(),
+              "design21: legacy csd untouched by conversion");
+        check(IsProjectMode() && ProjectInfo().isCpp() && ProjectInfo().name == "converted",
+              "design21: converted project active");
+        const std::string convRoot = ProjectRootPath();
+        {
+            const nlohmann::json convCsd = readJsonFile(convRoot + "/ui/main.csd");
+            const auto& cm = convCsd["metadata"];
+            check(convCsd.is_object() && cm.contains("callbackEntries") &&
+                  cm["callbackEntries"].contains("onLegacyClick") &&
+                  cm["callbackEntries"]["onLegacyClick"].value("file", "") ==
+                      "src/events.cpp" &&
+                  cm["callbackEntries"].contains("onLegacyTip") &&
+                  cm["callbackEntries"]["onLegacyTip"].value("kind", "") == "tooltip" &&
+                  !cm.contains("handlers") && !cm.contains("handlerIncludes"),
+                  "design21: converted csd callbackEntries new format");
+            const std::string convEvents = readRaw(convRoot + "/src/events.cpp");
+            check(convEvents.find(u8"legacy body marker") != std::string::npos &&
+                  convEvents.find("#include <stdio.h>") != std::string::npos &&
+                  convEvents.find("void onLegacyClick(UIControlHandle ctl, void* user)") !=
+                      std::string::npos &&
+                  convEvents.find("const char* onLegacyTip(const UITooltipContext* ctx)") !=
+                      std::string::npos,
+                  "design21: converted events.cpp bodies/includes intact");
+            check(pathExists(convRoot + "/build/generated/event_bindings.cpp") &&
+                  pathExists(convRoot + "/build/generated/layout.json"),
+                  "design21: converted project generated artifacts");
+        }
+        {
+            std::string log, serr;
+            check(validateLayoutStrict(convRoot + "/build/generated/layout.json", validatorExe,
+                                       log, serr),
+                  "design21: converted layout strict PASS");
+        }
+        {
+            const std::string convManifest = ProjectManifestPath();
+            const nlohmann::json convEntries = CallbackEntries();
+            NewProject();
+            check(OpenProjectDocument(convManifest, err) &&
+                  CallbackEntries().dump() == convEntries.dump(),
+                  "design21: converted project reopen");
+        }
+        // 工程另存为：整目录复制 + 清单改名/重开
+        {
+            check(SaveProjectAsDocument(base + "/saveas", "converted_copy", err),
+                  "design21: SaveProjectAsDocument succeeds");
+            check(IsProjectMode() && ProjectInfo().name == "converted_copy" &&
+                  pathExists(ProjectRootPath() + "/converted_copy.cdproj") &&
+                  !pathExists(ProjectRootPath() + "/converted.cdproj") &&
+                  CallbackEntries().contains("onLegacyClick") &&
+                  CallbackEntries().contains("onLegacyTip"),
+                  "design21: Save As copies project and updates manifest/entries");
+            {
+                const std::string copyCmake = readRaw(ProjectRootPath() + "/CMakeLists.txt");
+                const std::string srcCmake = readRaw(base + "/convert/converted/CMakeLists.txt");
+                check(copyCmake.find("project(\"converted_copy\"") != std::string::npos &&
+                      copyCmake.find("OUTPUT_NAME \"converted_copy\"") != std::string::npos &&
+                      copyCmake.find("project(\"converted\"") == std::string::npos &&
+                      copyCmake.find("OUTPUT_NAME \"converted\"") == std::string::npos,
+                      "design21: Save As updates copy CMake project/OUTPUT_NAME");
+                check(srcCmake.find("project(\"converted\"") != std::string::npos &&
+                      srcCmake.find("OUTPUT_NAME \"converted\"") != std::string::npos &&
+                      srcCmake.find("converted_copy") == std::string::npos,
+                      "design21: Save As leaves source CMake unchanged");
+                check(pathExists(ProjectRootPath() + "/build_debug.bat") &&
+                      pathExists(ProjectRootPath() + "/build_release.bat") &&
+                      readRaw(ProjectRootPath() + "/build_debug.bat") ==
+                          readRaw(base + "/convert/converted/build_debug.bat"),
+                      "design21: Save As preserves build scripts");
+            }
+        }
+        const std::string convertedCopyManifest = ProjectManifestPath();
+
+        // strict 门禁：metadata 被拒绝；重复控件 id 被 T1 校验拒绝
+        {
+            nlohmann::json derived = runtimeLayoutJson(serializeLayoutJson(true));
+            {
+                nlohmann::json bad = derived;
+                bad["metadata"] = nlohmann::json::object();
+                const std::string badPath = base + "/bad_metadata_layout.json";
+                writeRaw(badPath, bad.dump(2));
+                std::string log, serr;
+                check(!validateLayoutStrict(badPath, validatorExe, log, serr),
+                      "design21: strict rejects layout with metadata");
+            }
+            nlohmann::json dup;
+            dup["viewport"] = { { "width", 1280 }, { "height", 800 }, { "id", "canvas" } };
+            dup["controls"] = nlohmann::json::array({
+                { { "type", "button" }, { "id", "dupId" },
+                  { "rect", { { "x", 0 }, { "y", 0 }, { "w", 100 }, { "h", 40 } } } },
+                { { "type", "button" }, { "id", "dupId" },
+                  { "rect", { { "x", 10 }, { "y", 10 }, { "w", 100 }, { "h", 40 } } } },
+            });
+            std::string derr;
+            check(!validateDerivedLayoutJson(dup, derr),
+                  "design21: duplicate control id rejected");
+            nlohmann::json dupTrail;
+            dupTrail["viewport"] = { { "width", 1280 }, { "height", 800 }, { "id", "canvas" } };
+            dupTrail["controls"] = nlohmann::json::array({
+                { { "type", "tab-control" }, { "id", "tabHost" },
+                  { "rect", { { "x", 0 }, { "y", 0 }, { "w", 300 }, { "h", 160 } } },
+                  { "tabs", nlohmann::json::array({
+                      { { "title", "T" },
+                        { "trailingControl", { { "type", "button" }, { "id", "dupSlot" } } } }
+                  }) } },
+                { { "type", "button" }, { "id", "dupSlot" },
+                  { "rect", { { "x", 0 }, { "y", 200 }, { "w", 100 }, { "h", 40 } } } },
+            });
+            check(!validateDerivedLayoutJson(dupTrail, derr) &&
+                  derr.find("dupSlot") != std::string::npos,
+                  "design21: duplicate id inside tabs[].trailingControl rejected");
+        }
+
+        // B5：失败回滚（当前 converted_copy 工程/画布/callbackEntries/可继续保存不变）
+        {
+            const std::string keepLayout = serializeLayoutJson().dump();
+            const std::string keepEntries = CallbackEntries().dump();
+            const std::string keepProjectPath = ProjectPath();
+            const std::string keepManifest = ProjectManifestPath();
+            const std::string keepName = ProjectInfo().name;
+            auto stateUnchanged = [&]() {
+                return IsProjectMode() && ProjectInfo().name == keepName &&
+                       ProjectPath() == keepProjectPath &&
+                       ProjectManifestPath() == keepManifest &&
+                       serializeLayoutJson().dump() == keepLayout &&
+                       CallbackEntries().dump() == keepEntries;
+            };
+            {
+                const std::string d = base + "/badopen/empty";
+                std::error_code ec;
+                fs::create_directories(utf8Path(d + "/ui"), ec);
+                writeRaw(d + "/empty.cdproj",
+                    "{\n  \"format\": \"cornerstone.project\",\n  \"version\": 1,\n"
+                    "  \"name\": \"empty\",\n  \"language\": \"c\",\n"
+                    "  \"layout\": \"ui/main.csd\",\n  \"sourceRoots\": [\"src\"],\n"
+                    "  \"build\": { \"system\": \"cmake\", \"file\": \"CMakeLists.txt\", \"outputDir\": \"build\" },\n"
+                    "  \"generated\": { \"outputDir\": \"build/generated\", \"files\": {} }\n}\n");
+                writeRaw(d + "/ui/main.csd",
+                    "{\n  \"app\": \"CornerstoneDesigner\",\n  \"version\": 1,\n"
+                    "  \"metadata\": { \"canvas\": { \"width\": 1280, \"height\": 800, \"title\": \"empty\" } },\n"
+                    "  \"layout\": {}\n}\n");
+                std::string berr;
+                check(!OpenProjectDocument(d + "/empty.cdproj", berr) && stateUnchanged(),
+                      "design21: open project with empty layout object rejected, state unchanged");
+            }
+            {
+                const std::string d = base + "/badopen/unknown";
+                std::error_code ec;
+                fs::create_directories(utf8Path(d + "/ui"), ec);
+                writeRaw(d + "/unknown.cdproj",
+                    "{\n  \"format\": \"cornerstone.project\",\n  \"version\": 1,\n"
+                    "  \"name\": \"unknown\",\n  \"language\": \"c\",\n"
+                    "  \"layout\": \"ui/main.csd\",\n  \"sourceRoots\": [\"src\"],\n"
+                    "  \"build\": { \"system\": \"cmake\", \"file\": \"CMakeLists.txt\", \"outputDir\": \"build\" },\n"
+                    "  \"generated\": { \"outputDir\": \"build/generated\", \"files\": {} }\n}\n");
+                writeRaw(d + "/ui/main.csd",
+                    "{\n  \"app\": \"CornerstoneDesigner\",\n  \"version\": 1,\n"
+                    "  \"metadata\": { \"canvas\": { \"width\": 1280, \"height\": 800, \"title\": \"unknown\" } },\n"
+                    "  \"layout\": { \"viewport\": { \"width\": 1280, \"height\": 800 }, \"controls\": [\n"
+                    "    { \"type\": \"not-a-real-control\", \"id\": \"u1\", \"rect\": { \"x\": 0, \"y\": 0, \"w\": 10, \"h\": 10 } }\n"
+                    "  ] }\n}\n");
+                std::string berr;
+                check(!OpenProjectDocument(d + "/unknown.cdproj", berr) && stateUnchanged(),
+                      "design21: open project with unknown control type rejected, state unchanged");
+            }
+            {
+                m_projectOpFault = [](const char* stage) {
+                    return std::string(stage) != "open:after-load";
+                };
+                std::string berr;
+                check(!OpenProjectDocument(keepManifest, berr) && stateUnchanged(),
+                      "design21: post-switch open failure rolls back current project");
+                m_projectOpFault = nullptr;
+            }
+            {
+                check(OpenCodeEditor("src/events.cpp", ""), "design21: failure fixture open editor");
+                if (m_codeEditorProjectOpen && m_codeEditor.HasTab("src/events.cpp")) {
+                    const std::string t = m_codeEditor.TextOf("src/events.cpp");
+                    m_codeEditor.SetText("src/events.cpp", t + "\n/* rollback buffer marker */\n");
+                }
+                check(IsCodeEditorOpen() && m_codeEditor.IsDirty("src/events.cpp"),
+                      "design21: failure fixture editor dirty");
+                const std::string targetParent = base + "/failcreate";
+                std::error_code ec;
+                fs::create_directories(utf8Path(targetParent), ec);
+                m_projectOpFault = [](const char* stage) {
+                    return std::string(stage) != "create:after-open";
+                };
+                std::string cerr;
+                check(!CreateProject(targetParent, "failproj", "c", cerr) &&
+                      !pathExists(targetParent + "/failproj") && stateUnchanged() &&
+                      IsCodeEditorOpen() && m_codeEditor.HasTab("src/events.cpp") &&
+                      m_codeEditor.IsDirty("src/events.cpp") &&
+                      m_codeEditor.TextOf("src/events.cpp").find("/* rollback buffer marker */") !=
+                          std::string::npos,
+                      "design21: CreateProject post-failure rolls back project and editor dirty buffer");
+                m_projectOpFault = nullptr;
+                RequestCloseCodeEditor();
+                if (m_codeEditor.IsWindowCloseConfirmOpen())
+                    m_codeEditor.ConfirmWindowCloseDiscard();
+                check(!IsCodeEditorDirty(), "design21: failure fixture discard dirty");
+            }
+            {
+                std::string serr;
+                check(!SaveProjectAsDocument(ProjectRootPath(), "inside_fail", serr) &&
+                      !pathExists(ProjectRootPath() + "/inside_fail") && stateUnchanged(),
+                      "design21: SaveAs inside project rejected, state unchanged");
+                const std::string failParent = base + "/saveas_fail";
+                std::error_code ec;
+                fs::create_directories(utf8Path(failParent), ec);
+                m_projectOpFault = [](const char* stage) {
+                    return std::string(stage) != "saveas:after-open";
+                };
+                check(!SaveProjectAsDocument(failParent, "failcopy", serr) &&
+                      !pathExists(failParent + "/failcopy") && stateUnchanged(),
+                      "design21: SaveAs post-failure cleans target and keeps old project");
+                m_projectOpFault = nullptr;
+            }
+            check(SaveProjectDocument(err) && stateUnchanged(),
+                  "design21: current project can still save after failed operations");
+        }
+
+        // B5：ConvertLegacyToProject 后置失败回滚 legacy 状态并清理目标
+        {
+            NewProject();
+            SetCanvasSize(1280.0f, 800.0f);
+            placeControl("tBtn", 150, 120, false);
+            const std::string legId = m_selectedId;
+            check(addEventBinding(legId, "onClick", "onFailLegacy"),
+                  "design21: legacy fail fixture binding");
+            m_handlerBodies["onFailLegacy"] = "    (void)ctl;\n    (void)user;";
+            m_handlerIncludes = "#include <stdio.h>";
+            const std::string legDir = base + "/failconvert";
+            std::error_code ec;
+            fs::create_directories(utf8Path(legDir), ec);
+            const std::string legPath = legDir + "/legacy.csd";
+            check(SaveProject(legPath), "design21: legacy fail fixture saved");
+            const std::string legBytes = readRaw(legPath);
+            const std::string legLayout = serializeLayoutJson().dump();
+            m_projectOpFault = [](const char* stage) {
+                return std::string(stage) != "convert:after-open";
+            };
+            std::string cerr;
+            check(!ConvertLegacyToProject(base + "/failconvert_out", "failconv", "cpp", cerr) &&
+                  !IsProjectMode() && ProjectPath() == legPath &&
+                  m_handlerBodies.count("onFailLegacy") == 1 &&
+                  m_handlerIncludes.find("stdio.h") != std::string::npos &&
+                  serializeLayoutJson().dump() == legLayout &&
+                  readRaw(legPath) == legBytes &&
+                  !pathExists(base + "/failconvert_out/failconv"),
+                  "design21: Convert post-failure rolls back legacy state and cleans target");
+            m_projectOpFault = nullptr;
+            check(SaveProject(legPath), "design21: legacy document can save after failed convert");
+        }
+
+        // ── 设计 21 阶段 2：watcher / 外部修改 / 隐藏陈旧 / broken / SaveAs CMake / managed ──
+        {
+            const std::string watchParent = base + "/watch";
+            {
+                std::error_code ec;
+                fs::create_directories(utf8Path(watchParent), ec);
+            }
+            std::string werr;
+            check(CreateProject(watchParent, "stagewatch", "c", werr),
+                  "design21: watcher project created");
+            const std::string wRoot = ProjectRootPath();
+            const std::string wEvents = wRoot + "/src/events.c";
+            const std::string wMain = wRoot + "/src/main.c";
+            const std::string wExtra = wRoot + "/src/extra.c";
+            const std::string wCancel = wRoot + "/src/cancel.c";
+            const std::string wDirect = wRoot + "/src/direct.c";
+            const std::string wDirect2 = wRoot + "/src/direct2.c";
+            const std::string bom = "\xEF\xBB\xBF";
+            auto writeFixture = [&](const std::string& p, const std::string& body) {
+                return writeRaw(p, bom + body);
+            };
+            check(writeFixture(wExtra, "int extra_fixture(void) { return 1; }\n") &&
+                  writeFixture(wCancel, "int cancel_fixture(void) { return 2; }\n") &&
+                  writeFixture(wDirect, "int direct_fixture(void) { return 3; }\n") &&
+                  writeFixture(wDirect2, "int direct2_fixture(void) { return 4; }\n"),
+                  "design21: watcher fixture source files written");
+            m_fileWatcher.Prime();
+
+            const nlohmann::json wCsd = readJsonFile(wRoot + "/ui/main.csd");
+            const bool wStarter = wCsd.is_object() && wCsd.contains("layout") &&
+                wCsd["layout"].is_object() && wCsd["layout"].contains("controls") &&
+                wCsd["layout"]["controls"].is_array() &&
+                wCsd["layout"]["controls"].size() == 1 &&
+                wCsd["layout"]["controls"][0].value("id", "") == "label_1";
+            check(wStarter, "design21: watcher project starter label preserved");
+
+            auto hasRel = [](const std::vector<std::string>& v, const std::string& s) {
+                return std::find(v.begin(), v.end(), s) != v.end();
+            };
+            {
+                const std::vector<std::string> wf = m_fileWatcher.WatchedFiles();
+                check(m_fileWatcher.IsConfigured() && hasRel(wf, "src/main.c") &&
+                      hasRel(wf, "src/events.c") && hasRel(wf, "src/extra.c"),
+                      "design21: watcher configured and watches source roots");
+                check(!hasRel(wf, "build/generated/layout.json") &&
+                      !hasRel(wf, "build/generated/event_bindings.c"),
+                      "design21: watcher skips build/generated by default");
+            }
+            auto driveWatcher = [&]() -> bool {
+                m_fileWatcher.ScanNow();
+                const std::vector<FileChange> ch = m_fileWatcher.FlushPending();
+                if (!ch.empty()) handleProjectExternalChanges(ch);
+                return !ch.empty();
+            };
+            auto tickWatcherTimer = [&]() {
+                TickCodeEditor(0.6);
+                TickCodeEditor(0.6);
+            };
+            // 2) opened clean external modification → debounce timer → prompt → reload
+            std::string merr;
+            check(m_codeEditor.HasTab("src/main.c") || OpenCodeEditor("src/main.c", ""),
+                  "design21: watcher open clean main.c");
+            check(IsCodeEditorOpen() && m_codeEditor.HasTab("src/main.c") &&
+                  !m_codeEditor.IsDirty("src/main.c"),
+                  "design21: watcher main.c clean tab ready");
+            const std::string mainOrig = readRaw(wMain);
+            check(writeRaw(wMain, mainOrig + "/* watch_ext_clean */\n"),
+                  "design21: watcher external modify clean main.c");
+            TickCodeEditor(0.6);
+            check(!m_codeEditor.IsExternalChangePromptOpen() &&
+                  !m_codeEditor.HasPendingExternalChanges(),
+                  "design21: watcher debounce first tick no delivery");
+            TickCodeEditor(0.6);
+            check(m_codeEditor.IsExternalChangePromptOpen() &&
+                  m_codeEditor.HasPendingExternalChanges() &&
+                  hasRel(m_codeEditor.PendingExternalFiles(), "src/main.c") &&
+                  m_codeEditor.IsExternallyChanged("src/main.c"),
+                  "design21: watcher timer external change shows prompt");
+            m_codeEditor.ResolveExternalReloadAll();
+            check(m_codeEditor.TextOf("src/main.c").find("/* watch_ext_clean */") !=
+                      std::string::npos &&
+                  !m_codeEditor.IsDirty("src/main.c") &&
+                  !m_codeEditor.IsExternallyChanged("src/main.c") &&
+                  !m_codeEditor.IsExternalChangePromptOpen(),
+                  "design21: watcher reload all updates clean buffer");
+            // 3) dirty local + external → keep all → save conflict overwrite branch
+            check(m_codeEditor.SetText("src/main.c",
+                      m_codeEditor.TextOf("src/main.c") + "/* local_dirty_main */\n") &&
+                  m_codeEditor.IsDirty("src/main.c"),
+                  "design21: watcher main.c local dirty");
+            {
+                const std::string cur = readRaw(wMain);
+                check(writeRaw(wMain, cur + "/* external_after_dirty */\n"),
+                      "design21: watcher external modify dirty main.c");
+            }
+            check(driveWatcher() && m_codeEditor.IsExternalChangePromptOpen() &&
+                  hasRel(m_codeEditor.PendingExternalFiles(), "src/main.c"),
+                  "design21: watcher dirty external shows prompt");
+            m_codeEditor.ResolveExternalKeepAll();
+            check(!m_codeEditor.IsExternalChangePromptOpen() &&
+                  !m_codeEditor.HasPendingExternalChanges() &&
+                  m_codeEditor.IsDirty("src/main.c") &&
+                  m_codeEditor.IsExternallyChanged("src/main.c") &&
+                  m_codeEditor.TextOf("src/main.c").find("/* local_dirty_main */") !=
+                      std::string::npos &&
+                  readRaw(wMain).find("/* external_after_dirty */") != std::string::npos &&
+                  readRaw(wMain).find("/* local_dirty_main */") == std::string::npos,
+                  "design21: watcher keep all keeps local and disk external");
+            check(!m_codeEditor.SaveFile("src/main.c", merr) &&
+                  m_codeEditor.IsSaveConflictPromptOpen() &&
+                  merr.find(u8"保存冲突") != std::string::npos &&
+                  readRaw(wMain).find("/* external_after_dirty */") != std::string::npos &&
+                  readRaw(wMain).find("/* local_dirty_main */") == std::string::npos,
+                  "design21: watcher save after keep conflicts without overwrite");
+            check(m_codeEditor.ConfirmOverwriteSave(merr) &&
+                  !m_codeEditor.IsSaveConflictPromptOpen() &&
+                  !m_codeEditor.IsDirty("src/main.c") &&
+                  !m_codeEditor.IsExternallyChanged("src/main.c") &&
+                  readRaw(wMain).find("/* local_dirty_main */") != std::string::npos &&
+                  readRaw(wMain).find("/* external_after_dirty */") == std::string::npos,
+                  "design21: watcher overwrite conflict saves local");
+            // extra.c: reload conflict branch
+            check(m_codeEditor.OpenFile("src/extra.c", "", merr) &&
+                  m_codeEditor.SetText("src/extra.c",
+                      m_codeEditor.TextOf("src/extra.c") + "/* local_dirty_extra */\n"),
+                  "design21: watcher extra.c dirty");
+            {
+                const std::string cur = readRaw(wExtra);
+                check(writeRaw(wExtra, cur + "/* external_extra */\n"),
+                      "design21: watcher external modify extra.c");
+            }
+            check(driveWatcher() && m_codeEditor.IsExternalChangePromptOpen(),
+                  "design21: watcher extra.c prompt");
+            check(!m_codeEditor.SaveFile("src/extra.c", merr) &&
+                  m_codeEditor.IsSaveConflictPromptOpen() &&
+                  readRaw(wExtra).find("/* external_extra */") != std::string::npos,
+                  "design21: watcher extra.c save conflict visible");
+            check(m_codeEditor.ConfirmReloadConflict(merr) &&
+                  !m_codeEditor.IsSaveConflictPromptOpen() &&
+                  !m_codeEditor.IsDirty("src/extra.c") &&
+                  !m_codeEditor.IsExternallyChanged("src/extra.c") &&
+                  m_codeEditor.TextOf("src/extra.c").find("/* external_extra */") !=
+                      std::string::npos &&
+                  readRaw(wExtra).find("/* external_extra */") != std::string::npos,
+                  "design21: watcher reload conflict loads disk");
+            // cancel.c: cancel branch keeps buffer/disk
+            check(m_codeEditor.OpenFile("src/cancel.c", "", merr) &&
+                  m_codeEditor.SetText("src/cancel.c",
+                      m_codeEditor.TextOf("src/cancel.c") + "/* local_dirty_cancel */\n"),
+                  "design21: watcher cancel.c dirty");
+            {
+                const std::string cur = readRaw(wCancel);
+                check(writeRaw(wCancel, cur + "/* external_cancel */\n"),
+                      "design21: watcher external modify cancel.c");
+            }
+            check(driveWatcher() && m_codeEditor.IsExternalChangePromptOpen(),
+                  "design21: watcher cancel.c prompt");
+            m_codeEditor.ResolveExternalKeepAll();
+            check(m_codeEditor.IsExternallyChanged("src/cancel.c") &&
+                  !m_codeEditor.SaveFile("src/cancel.c", merr) &&
+                  m_codeEditor.IsSaveConflictPromptOpen(),
+                  "design21: watcher cancel.c conflict visible");
+            m_codeEditor.CancelSaveConflict();
+            check(!m_codeEditor.IsSaveConflictPromptOpen() &&
+                  m_codeEditor.IsDirty("src/cancel.c") &&
+                  m_codeEditor.IsExternallyChanged("src/cancel.c") &&
+                  m_codeEditor.TextOf("src/cancel.c").find("/* local_dirty_cancel */") !=
+                      std::string::npos &&
+                  readRaw(wCancel).find("/* external_cancel */") != std::string::npos &&
+                  readRaw(wCancel).find("/* local_dirty_cancel */") == std::string::npos,
+                  "design21: watcher cancel conflict keeps buffer and disk");
+            check(!m_codeEditor.SaveFile("src/cancel.c", merr) &&
+                  m_codeEditor.ConfirmReloadConflict(merr) &&
+                  !m_codeEditor.IsDirty("src/cancel.c") &&
+                  m_codeEditor.TextOf("src/cancel.c").find("/* external_cancel */") !=
+                      std::string::npos,
+                  "design21: watcher cancel.c cleanup reload");
+            // 4) direct external modify before save conflict (no watcher notification)
+            check(m_codeEditor.OpenFile("src/direct.c", "", merr),
+                  "design21: watcher direct.c open");
+            {
+                const std::string cur = readRaw(wDirect);
+                check(writeRaw(wDirect, cur + "/* external_direct */\n") &&
+                      m_codeEditor.SetText("src/direct.c",
+                          m_codeEditor.TextOf("src/direct.c") + "/* local_direct */\n"),
+                      "design21: watcher direct.c external then local edit");
+            }
+            check(!m_codeEditor.SaveFile("src/direct.c", merr) &&
+                  m_codeEditor.IsSaveConflictPromptOpen() &&
+                  readRaw(wDirect).find("/* external_direct */") != std::string::npos &&
+                  readRaw(wDirect).find("/* local_direct */") == std::string::npos,
+                  "design21: watcher direct save conflict no watcher");
+            check(m_codeEditor.ConfirmOverwriteSave(merr) &&
+                  readRaw(wDirect).find("/* local_direct */") != std::string::npos &&
+                  readRaw(wDirect).find("/* external_direct */") == std::string::npos &&
+                  !m_codeEditor.IsDirty("src/direct.c"),
+                  "design21: watcher direct overwrite succeeds");
+            check(m_codeEditor.OpenFile("src/direct2.c", "", merr),
+                  "design21: watcher direct2.c open");
+            {
+                const std::string cur = readRaw(wDirect2);
+                check(writeRaw(wDirect2, cur + "/* external_direct2 */\n") &&
+                      m_codeEditor.SetText("src/direct2.c",
+                          m_codeEditor.TextOf("src/direct2.c") + "/* local_direct2 */\n"),
+                      "design21: watcher direct2.c external then local edit");
+            }
+            check(!m_codeEditor.SaveFile("src/direct2.c", merr) &&
+                  m_codeEditor.IsSaveConflictPromptOpen(),
+                  "design21: watcher direct2 conflict");
+            check(m_codeEditor.ConfirmReloadConflict(merr) &&
+                  m_codeEditor.TextOf("src/direct2.c").find("/* external_direct2 */") !=
+                      std::string::npos &&
+                  m_codeEditor.TextOf("src/direct2.c").find("/* local_direct2 */") ==
+                      std::string::npos &&
+                  !m_codeEditor.IsDirty("src/direct2.c"),
+                  "design21: watcher direct2 reload conflict updates baseline");
+            // 5) hidden editor stale + host self-write sync + hidden save hash guard
+            RequestCloseCodeEditor();
+            check(!IsCodeEditorOpen() && !m_codeEditor.IsSaveConflictPromptOpen(),
+                  "design21: watcher hidden editor clean close");
+            {
+                const std::string cur = readRaw(wMain);
+                check(writeRaw(wMain, cur + "/* hidden_ext_marker */\n"),
+                      "design21: watcher hidden external modify main.c");
+            }
+            tickWatcherTimer();
+            check(!IsCodeEditorOpen() && !m_codeEditor.IsExternalChangePromptOpen() &&
+                  m_codeEditor.HasPendingExternalChanges() &&
+                  hasRel(m_codeEditor.PendingExternalFiles(), "src/main.c") &&
+                  m_codeEditor.IsExternallyChanged("src/main.c"),
+                  "design21: watcher hidden external pending no prompt");
+            check(OpenCodeEditor() && m_codeEditor.IsExternalChangePromptOpen(),
+                  "design21: watcher hidden external prompt on show");
+            m_codeEditor.ResolveExternalReloadAll();
+            check(m_codeEditor.TextOf("src/main.c").find("/* hidden_ext_marker */") !=
+                      std::string::npos &&
+                  !m_codeEditor.IsDirty("src/main.c") &&
+                  !m_codeEditor.IsExternallyChanged("src/main.c"),
+                  "design21: watcher hidden external reload after show");
+            check(m_codeEditor.OpenFile("src/events.c", "", merr) &&
+                  !m_codeEditor.IsDirty("src/events.c"),
+                  "design21: watcher open events.c clean");
+            RequestCloseCodeEditor();
+            check(!IsCodeEditorOpen(), "design21: watcher editor clean hidden again");
+            placeControl("tBtn", 200, 120, false);
+            const std::string watchBtn = m_selectedId;
+            check(!watchBtn.empty() && addEventBinding(watchBtn, "onClick", "onWatchHiddenStub"),
+                  "design21: watcher hidden host append stub binding");
+            {
+                const std::string rawEv = readRaw(wEvents);
+                check(rawEv.find("void onWatchHiddenStub(") != std::string::npos &&
+                      !IsCodeEditorOpen() &&
+                      !m_codeEditor.IsExternalChangePromptOpen() &&
+                      !m_codeEditor.HasPendingExternalChanges() &&
+                      !m_codeEditor.IsExternallyChanged("src/events.c") &&
+                      m_codeEditor.TextOf("src/events.c").find("void onWatchHiddenStub(") !=
+                          std::string::npos,
+                      "design21: watcher hidden host append auto-syncs clean buffer");
+                TickCodeEditor(0.6);
+                TickCodeEditor(0.6);
+                check(!m_codeEditor.IsExternalChangePromptOpen() &&
+                      !m_codeEditor.HasPendingExternalChanges() &&
+                      m_codeEditor.PendingExternalFiles().empty() &&
+                      m_fileWatcher.BaselineHash("src/events.c") ==
+                          FileWatcher::HashHex(rawEv),
+                      "design21: watcher hidden host append no self-loop");
+            }
+            check(OpenCodeEditor() && !m_codeEditor.IsExternalChangePromptOpen() &&
+                  !m_codeEditor.HasPendingExternalChanges(),
+                  "design21: watcher hidden host append no prompt on show");
+            check(m_codeEditor.TextOf("src/events.c").find("void onWatchHiddenStub(") !=
+                      std::string::npos &&
+                  !m_codeEditor.IsDirty("src/events.c") &&
+                  !m_codeEditor.IsExternallyChanged("src/events.c") &&
+                  !m_codeEditor.IsExternalChangePromptOpen(),
+                  "design21: watcher hidden host append buffer synced");
+            {
+                const std::string mainBefore = m_codeEditor.TextOf("src/main.c");
+                check(m_codeEditor.SetText("src/main.c",
+                          mainBefore + "/* hidden_save_local */\n") &&
+                      m_codeEditor.IsDirty("src/main.c"),
+                      "design21: watcher hidden save local dirty");
+                m_codeEditor.Hide();
+                const std::string cur = readRaw(wMain);
+                check(writeRaw(wMain, cur + "/* hidden_save_external */\n"),
+                      "design21: watcher hidden save external modify");
+                check(!IsCodeEditorOpen() &&
+                      !m_codeEditor.SaveFile("src/main.c", merr) &&
+                      !m_codeEditor.IsSaveConflictPromptOpen() &&
+                      readRaw(wMain).find("/* hidden_save_external */") != std::string::npos &&
+                      readRaw(wMain).find("/* hidden_save_local */") == std::string::npos,
+                      "design21: watcher hidden save conflict hash guard");
+                check(OpenCodeEditor() && m_codeEditor.IsSaveConflictPromptOpen(),
+                      "design21: watcher hidden save conflict prompt on show");
+                check(m_codeEditor.ConfirmReloadConflict(merr) &&
+                      !m_codeEditor.IsDirty("src/main.c") &&
+                      m_codeEditor.TextOf("src/main.c").find("/* hidden_save_external */") !=
+                          std::string::npos,
+                      "design21: watcher hidden save reload conflict cleanup");
+            }
+            // 6) visible host writes suppress watcher and explicitly sync buffer
+            placeControl("tBtn", 360, 120, false);
+            const std::string watchBtn2 = m_selectedId;
+            check(!watchBtn2.empty() && IsCodeEditorOpen() &&
+                  m_codeEditor.HasTab("src/events.c"),
+                  "design21: watcher self-write fixture ready");
+            check(addEventBinding(watchBtn2, "onClick", "onWatchAppend"),
+                  "design21: watcher append binding while editor visible");
+            {
+                const std::string rawEv = readRaw(wEvents);
+                check(rawEv.find("void onWatchAppend(") != std::string::npos &&
+                      !m_codeEditor.IsExternalChangePromptOpen() &&
+                      !m_codeEditor.HasPendingExternalChanges() &&
+                      !m_codeEditor.IsExternallyChanged("src/events.c") &&
+                      m_codeEditor.TextOf("src/events.c").find("void onWatchAppend(") !=
+                          std::string::npos,
+                      "design21: watcher host append auto-syncs clean buffer");
+                check(m_fileWatcher.BaselineHash("src/events.c") ==
+                          FileWatcher::HashHex(rawEv) &&
+                      !m_codeEditor.IsDirty("src/events.c"),
+                      "design21: watcher host append baseline synced");
+            }
+            TickCodeEditor(0.6);
+            TickCodeEditor(0.6);
+            TickCodeEditor(0.6);
+            check(!m_codeEditor.IsExternalChangePromptOpen() &&
+                  !m_codeEditor.HasPendingExternalChanges() &&
+                  !m_codeEditor.IsExternallyChanged("src/events.c") &&
+                  !m_codeEditor.IsDirty("src/events.c") &&
+                  m_codeEditor.PendingExternalFiles().empty(),
+                  "design21: watcher host append no false external prompts");
+            check(removeEventBinding(watchBtn2, "onClick") &&
+                  readRaw(wEvents).find("void onWatchAppend(") == std::string::npos,
+                  "design21: watcher remove binding deletes stub");
+            check(!m_codeEditor.IsExternalChangePromptOpen() &&
+                  m_codeEditor.TextOf("src/events.c").find("void onWatchAppend(") ==
+                      std::string::npos,
+                  "design21: watcher remove stub auto-synced");
+            check(!m_codeEditor.IsExternallyChanged("src/events.c") &&
+                  !m_codeEditor.IsDirty("src/events.c") &&
+                  !m_codeEditor.HasPendingExternalChanges(),
+                  "design21: watcher remove stub no conflict state");
+            check(Undo() && readRaw(wEvents).find("void onWatchAppend(") != std::string::npos &&
+                  CallbackEntries().contains("onWatchAppend"),
+                  "design21: watcher undo delete restores stub");
+            check(!m_codeEditor.IsExternalChangePromptOpen() &&
+                  !m_codeEditor.HasPendingExternalChanges(),
+                  "design21: watcher undo restore no prompt");
+            check(m_codeEditor.TextOf("src/events.c").find("void onWatchAppend(") !=
+                      std::string::npos &&
+                  !m_codeEditor.IsExternallyChanged("src/events.c"),
+                  "design21: watcher undo restore buffer synced");
+            TickCodeEditor(0.6);
+            TickCodeEditor(0.6);
+            check(!m_codeEditor.IsExternalChangePromptOpen() &&
+                  !m_codeEditor.HasPendingExternalChanges(),
+                  "design21: watcher undo restore no false prompts");
+            check(removeEventBinding(watchBtn2, "onClick") &&
+                  readRaw(wEvents).find("void onWatchAppend(") == std::string::npos,
+                  "design21: watcher cleanup onWatchAppend binding");
+            check(!m_codeEditor.IsExternalChangePromptOpen() &&
+                  m_codeEditor.TextOf("src/events.c").find("void onWatchAppend(") ==
+                      std::string::npos &&
+                  !m_codeEditor.IsExternallyChanged("src/events.c"),
+                  "design21: watcher cleanup auto-synced");
+            {
+                const std::string cur = m_codeEditor.TextOf("src/events.c");
+                check(m_codeEditor.SetText("src/events.c",
+                          cur + "\n/* watch_saved_local */\n") &&
+                      m_codeEditor.IsDirty("src/events.c"),
+                      "design21: watcher code editor dirty for save notify");
+                check(m_codeEditor.SaveFile("src/events.c", merr) &&
+                      !m_codeEditor.IsDirty("src/events.c") &&
+                      readRaw(wEvents).find("/* watch_saved_local */") != std::string::npos &&
+                      m_fileWatcher.BaselineHash("src/events.c") ==
+                          FileWatcher::HashHex(readRaw(wEvents)),
+                      "design21: watcher code editor save notifies baseline");
+                TickCodeEditor(0.6);
+                TickCodeEditor(0.6);
+                check(!m_codeEditor.IsExternalChangePromptOpen() &&
+                      !m_codeEditor.HasPendingExternalChanges() &&
+                      !m_codeEditor.IsDirty("src/events.c"),
+                      "design21: watcher code editor save no self-trigger");
+            }
+            // 7) unopened file callback broken / recover / regenerate gate
+            check(m_codeEditor.CloseTab("src/events.c", false, merr) &&
+                  !m_codeEditor.HasTab("src/events.c") &&
+                  BrokenProjectCallbacks().empty(),
+                  "design21: watcher close events.c tab for broken test");
+            {
+                const std::string beforeBreak = readRaw(wEvents);
+                std::string broken = beforeBreak;
+                const std::string needle = "void onWatchHiddenStub(";
+                const size_t pos = broken.find(needle);
+                if (pos != std::string::npos) {
+                    const size_t brace = broken.find('{', pos);
+                    if (brace != std::string::npos) {
+                        int depth = 0;
+                        size_t end = brace;
+                        for (; end < broken.size(); ++end) {
+                            if (broken[end] == '{') ++depth;
+                            else if (broken[end] == '}') {
+                                --depth;
+                                if (depth == 0) { ++end; break; }
+                            }
+                        }
+                        size_t start = pos;
+                        if (start > 0 && broken[start - 1] == '\n') --start;
+                        broken.erase(start, end - start);
+                    }
+                }
+                check(pos != std::string::npos &&
+                      broken.find(needle) == std::string::npos &&
+                      writeRaw(wEvents, broken),
+                      "design21: watcher break unopened callback externally");
+                check(driveWatcher() &&
+                      BrokenProjectCallbacks().size() == 1 &&
+                      BrokenProjectCallbacks()[0] == "onWatchHiddenStub" &&
+                      !m_codeEditor.IsExternalChangePromptOpen(),
+                      "design21: watcher unopened broken callback marked without modal");
+                std::string brerr;
+                bool bconf = false;
+                check(!RegenerateProjectArtifacts(brerr, &bconf) &&
+                      brerr.find("onWatchHiddenStub") != std::string::npos,
+                      "design21: watcher broken callback blocks regenerate");
+                check(writeRaw(wEvents, beforeBreak) && driveWatcher() &&
+                      BrokenProjectCallbacks().empty() &&
+                      !m_codeEditor.IsExternalChangePromptOpen(),
+                      "design21: watcher broken callback recovered on restore");
+                check(RegenerateProjectArtifacts(err),
+                      "design21: watcher regenerate after callback recovery");
+            }
+            // 8) multi-file simultaneous external changes (reload + keep)
+            m_fileWatcher.Prime();
+            {
+                const std::string curMain = readRaw(wMain);
+                const std::string curExtra = readRaw(wExtra);
+                check(writeRaw(wMain, curMain + "/* multi_ext_main_1 */\n") &&
+                      writeRaw(wExtra, curExtra + "/* multi_ext_extra_1 */\n"),
+                      "design21: watcher multi external modify");
+                check(driveWatcher() && m_codeEditor.IsExternalChangePromptOpen() &&
+                      m_codeEditor.PendingExternalFiles().size() == 2 &&
+                      hasRel(m_codeEditor.PendingExternalFiles(), "src/main.c") &&
+                      hasRel(m_codeEditor.PendingExternalFiles(), "src/extra.c"),
+                      "design21: watcher multi changes merged into single prompt");
+                m_codeEditor.ResolveExternalReloadAll();
+                check(m_codeEditor.TextOf("src/main.c").find("/* multi_ext_main_1 */") !=
+                          std::string::npos &&
+                      m_codeEditor.TextOf("src/extra.c").find("/* multi_ext_extra_1 */") !=
+                          std::string::npos &&
+                      !m_codeEditor.IsExternallyChanged("src/main.c") &&
+                      !m_codeEditor.IsExternallyChanged("src/extra.c") &&
+                      !m_codeEditor.IsExternalChangePromptOpen(),
+                      "design21: watcher multi reload all handles both");
+                const std::string curMain2 = readRaw(wMain);
+                const std::string curExtra2 = readRaw(wExtra);
+                check(writeRaw(wMain, curMain2 + "/* multi_ext_main_2 */\n") &&
+                      writeRaw(wExtra, curExtra2 + "/* multi_ext_extra_2 */\n") &&
+                      driveWatcher() && m_codeEditor.IsExternalChangePromptOpen() &&
+                      m_codeEditor.PendingExternalFiles().size() == 2,
+                      "design21: watcher multi second prompt");
+                m_codeEditor.ResolveExternalKeepAll();
+                check(!m_codeEditor.IsExternalChangePromptOpen() &&
+                      m_codeEditor.PendingExternalFiles().empty() &&
+                      m_codeEditor.IsExternallyChanged("src/main.c") &&
+                      m_codeEditor.IsExternallyChanged("src/extra.c") &&
+                      m_codeEditor.TextOf("src/main.c").find("/* multi_ext_main_2 */") ==
+                          std::string::npos &&
+                      m_codeEditor.TextOf("src/extra.c").find("/* multi_ext_extra_2 */") ==
+                          std::string::npos,
+                      "design21: watcher multi keep all handles both");
+                check(!m_codeEditor.SaveFile("src/main.c", merr) &&
+                      m_codeEditor.ConfirmReloadConflict(merr) &&
+                      !m_codeEditor.IsDirty("src/main.c") &&
+                      m_codeEditor.TextOf("src/main.c").find("/* multi_ext_main_2 */") !=
+                          std::string::npos,
+                      "design21: watcher multi cleanup main reload conflict");
+                check(!m_codeEditor.SaveFile("src/extra.c", merr) &&
+                      m_codeEditor.ConfirmReloadConflict(merr) &&
+                      !m_codeEditor.IsDirty("src/extra.c") &&
+                      m_codeEditor.TextOf("src/extra.c").find("/* multi_ext_extra_2 */") !=
+                          std::string::npos,
+                      "design21: watcher multi cleanup extra reload conflict");
+            }
+            // 9) deletion and new source creation conservative handling
+            {
+                const std::string cancelBefore = m_codeEditor.HasTab("src/cancel.c")
+                    ? m_codeEditor.TextOf("src/cancel.c") : std::string();
+                check(m_codeEditor.HasTab("src/cancel.c"),
+                      "design21: watcher cancel tab open for delete test");
+                std::error_code ecDel;
+                fs::remove(utf8Path(wCancel), ecDel);
+                check(!ecDel && driveWatcher() &&
+                      m_codeEditor.IsExternalChangePromptOpen() &&
+                      hasRel(m_codeEditor.PendingExternalFiles(), "src/cancel.c") &&
+                      m_codeEditor.IsExternallyChanged("src/cancel.c"),
+                      "design21: watcher external delete notifies prompt");
+                m_codeEditor.ResolveExternalReloadAll();
+                check(m_codeEditor.HasTab("src/cancel.c") &&
+                      m_codeEditor.TextOf("src/cancel.c") == cancelBefore &&
+                      !m_codeEditor.IsDirty("src/cancel.c") &&
+                      m_codeEditor.IsExternallyChanged("src/cancel.c") &&
+                      !m_codeEditor.IsExternalChangePromptOpen(),
+                      "design21: watcher delete reload keeps tab/buffer missing marker");
+                check(!pathExists(wCancel) &&
+                      !m_codeEditor.SaveFile("src/cancel.c", merr) &&
+                      m_codeEditor.IsSaveConflictPromptOpen() &&
+                      !pathExists(wCancel),
+                      "design21: watcher delete save conflicts without creating file");
+                m_codeEditor.CancelSaveConflict();
+                check(!m_codeEditor.IsSaveConflictPromptOpen() &&
+                      m_codeEditor.HasTab("src/cancel.c") && !pathExists(wCancel),
+                      "design21: watcher delete cancel keeps missing state");
+                check(m_codeEditor.CloseTab("src/cancel.c", true, merr) &&
+                      !m_codeEditor.HasTab("src/cancel.c"),
+                      "design21: watcher delete close tab force");
+            }
+            {
+                const std::string newPath = wRoot + "/src/newfile.c";
+                check(writeFixture(newPath, "int newfile_fixture(void) { return 9; }\n") &&
+                      driveWatcher() && pathExists(newPath),
+                      "design21: watcher created source detected");
+                m_ui->ProcessEvents();
+                m_ui->Update(0.016);
+                float nx = 0, ny = 0, nw = 0, nh = 0;
+                const bool treeHasNew = m_ui->TreeViewGetNodeRect(
+                    m_codeEditor.TreeHandle(), "file:src/newfile.c", nx, ny, nw, nh);
+                check(treeHasNew, "design21: watcher created source refreshes file tree");
+            }
+            // Chinese path external modification
+            {
+                const std::string cnRel = u8"src/中文测试.c";
+                const std::string cnPath = wRoot + "/" + cnRel;
+                check(writeFixture(cnPath, "int cn_fixture(void) { return 5; }\n") &&
+                      driveWatcher() && pathExists(cnPath),
+                      "design21: watcher chinese source created");
+                check(m_codeEditor.OpenFile(cnRel, "", merr) &&
+                      m_codeEditor.HasTab(cnRel) && !m_codeEditor.IsDirty(cnRel),
+                      "design21: watcher chinese source open");
+                const std::string cnRaw = readRaw(cnPath);
+                check(writeRaw(cnPath, cnRaw + u8"/* 中文外部修改 */\n") &&
+                      driveWatcher() && m_codeEditor.IsExternalChangePromptOpen() &&
+                      hasRel(m_codeEditor.PendingExternalFiles(), cnRel) &&
+                      m_codeEditor.IsExternallyChanged(cnRel),
+                      "design21: watcher chinese path external prompt");
+                m_codeEditor.ResolveExternalReloadAll();
+                check(m_codeEditor.TextOf(cnRel).find(u8"中文外部修改") != std::string::npos &&
+                      !m_codeEditor.IsDirty(cnRel) &&
+                      !m_codeEditor.IsExternallyChanged(cnRel),
+                      "design21: watcher chinese path reload");
+            }
+            // 11) managed generated external modification -> ownership=user + read-only update
+            {
+                const std::string genDir = wRoot + "/generated";
+                const std::string genRel = "generated/custom_glue.c";
+                const std::string genAbs = genDir + "/custom_glue.c";
+                std::error_code ec;
+                fs::create_directories(utf8Path(genDir), ec);
+                const std::string genOrig = "/* managed glue baseline */\n";
+                check(!ec && writeRaw(genAbs, genOrig),
+                      "design21: watcher managed generated fixture written");
+                m_project.generated.files[genRel] = GeneratedFileRecord{
+                    computeContentHash(genOrig), kProjectOwnershipGenerated };
+                check(m_project.save(werr), "design21: watcher managed record saved");
+                configureProjectWatcher();
+                const std::vector<std::string> wf = m_fileWatcher.WatchedFiles();
+                syncCodeEditorReadOnlyPaths();
+                check(hasRel(wf, genRel) &&
+                      !hasRel(wf, "build/generated/layout.json") &&
+                      m_codeEditor.IsReadOnly(genRel),
+                      "design21: watcher managed generated watched and read-only");
+                check(writeRaw(genAbs, genOrig + "/* user edited glue */\n") &&
+                      driveWatcher(),
+                      "design21: watcher managed generated external modify");
+                bool ownedUser = false;
+                for (const auto& kv : m_project.generated.files) {
+                    if (normalizeRelativePath(kv.first) == genRel &&
+                        kv.second.ownership == kProjectOwnershipUser)
+                        ownedUser = true;
+                }
+                const nlohmann::json mf = readJsonFile(wRoot + "/stagewatch.cdproj");
+                check(ownedUser &&
+                      readRaw(genAbs).find("/* user edited glue */") != std::string::npos &&
+                      !m_codeEditor.IsReadOnly(genRel) &&
+                      mf.is_object() && mf.contains("generated") &&
+                      mf["generated"].contains("files") &&
+                      mf["generated"]["files"].contains(genRel) &&
+                      mf["generated"]["files"][genRel].value("ownership", "") == "user",
+                      "design21: watcher managed generated marked user-owned and persisted");
+            }
+            // watcher reset on NewProject / legacy open
+            CloseCodeEditorProject();
+            check(m_fileWatcher.IsConfigured(), "design21: watcher stays configured after closing editor");
+            NewProject();
+            check(!m_fileWatcher.IsConfigured() && BrokenProjectCallbacks().empty(),
+                  "design21: watcher reset on NewProject");
+            // SaveAs custom CMake no-match stays unchanged (source stagewatch still re-opened below)
+            {
+                std::string reopenErr;
+                check(OpenProjectDocument(wRoot + "/stagewatch.cdproj", reopenErr) &&
+                      IsProjectMode() && ProjectInfo().name == "stagewatch",
+                      "design21: watcher reopen stagewatch for custom SaveAs");
+                const std::string customCmake =
+                    "# custom stagewatch CMake\nproject(myapp)\n";
+                check(writeRaw(wRoot + "/CMakeLists.txt", customCmake),
+                      "design21: watcher custom CMake fixture");
+                check(SaveProjectAsDocument(base + "/saveas_custom", "custom_copy", reopenErr) &&
+                      IsProjectMode() && ProjectInfo().name == "custom_copy" &&
+                      readRaw(ProjectRootPath() + "/CMakeLists.txt") == customCmake &&
+                      readRaw(wRoot + "/CMakeLists.txt") == customCmake,
+                      "design21: watcher SaveAs custom CMake no-match unchanged");
+            }
+        }
+
+        // 对话框统一字体/按钮三态（CanvasPane 懒建对话框：内建按钮 + 输入 + 标签 + 面板）
+        {
+            ShowBenchSettingsDialog();
+            Control confirmBtn = m_ui->FromHandle(m_benchDlg.GetPtr(PropertyNames::kConfirmButton));
+            Control cancelBtn = m_ui->FromHandle(m_benchDlg.GetPtr(PropertyNames::kCancelButton));
+            check(confirmBtn.IsValid() && cancelBtn.IsValid() &&
+                  dialogButtonHasThemeStates(confirmBtn) && dialogButtonHasThemeStates(cancelBtn),
+                  "dialog style: bench builtin buttons hover/pressed");
+            check(confirmBtn.GetString(PropertyNames::kFont) == DialogStyle::kFontName &&
+                  confirmBtn.GetInt(PropertyNames::kFontSize) == 16 &&
+                  cancelBtn.GetString(PropertyNames::kFont) == DialogStyle::kFontName &&
+                  cancelBtn.GetInt(PropertyNames::kFontSize) == 16 &&
+                  m_benchDlgId.GetString(PropertyNames::kFont) == DialogStyle::kFontName &&
+                  m_benchDlgId.GetInt(PropertyNames::kFontSize) == 16,
+                  "dialog style: bench dialog font family/size");
+            const UIColor dbg = m_benchDlg.GetColor(PropertyNames::kBackground);
+            check(dbg.r == 0x25 && dbg.g == 0x2B && dbg.b == 0x35,
+                  "dialog style: dialog panel background");
+            if (m_benchDlg.IsValid()) m_benchDlg.SetBool(PropertyNames::kVisible, 0);
+        }
+        {
+            ShowMessageDialog(u8"对话框样式自测");
+            Control msgBtn = m_ui->FromHandle(m_msgDlg.GetPtr(PropertyNames::kConfirmButton));
+            check(m_msgLabel.IsValid() && msgBtn.IsValid() &&
+                  m_msgLabel.GetString(PropertyNames::kFont) == DialogStyle::kFontName &&
+                  m_msgLabel.GetInt(PropertyNames::kFontSize) == 16 &&
+                  dialogButtonHasThemeStates(msgBtn),
+                  "dialog style: message dialog label/button");
+            if (m_msgDlg.IsValid()) m_msgDlg.SetBool(PropertyNames::kVisible, 0);
+        }
+
+        // B2 退出生命周期夹具：保留 dirty 缓冲 + 关闭窗口确认框，App 退出时先销毁 CanvasPane/CodeEditor 再 Shutdown 引擎
+        check(OpenProjectDocument(convertedCopyManifest, err) && IsProjectMode() &&
+              ProjectInfo().name == "converted_copy",
+              "design21: reopen converted_copy for exit fixture");
+        check(OpenCodeEditor("src/events.cpp", "onLegacyClick"),
+              "design21: exit fixture open code editor");
+        if (m_codeEditorProjectOpen && m_codeEditor.HasTab("src/events.cpp")) {
+            const std::string curText = m_codeEditor.TextOf("src/events.cpp");
+            m_codeEditor.SetText("src/events.cpp", curText + "\n/* exit fixture dirty */\n");
+            RequestCloseCodeEditor();
+            check(m_codeEditor.IsWindowCloseConfirmOpen() && IsCodeEditorOpen() &&
+                  IsCodeEditorDirty(),
+                  "design21: exit fixture dirty close confirm visible");
+            std::printf("[SELFTEST-IO] design21 exit-lifetime fixture: editor dirty + close confirm visible (kept for App shutdown)\n");
+        } else {
+            check(false, "design21: exit fixture editor missing");
+        }
+    }
+
     std::printf("[SELFTEST-IO] pass=%d fail=%d\n", pass, fail);
     return fail == 0;
 }
@@ -20570,6 +26855,149 @@ void CanvasPane::SelfTestPlaceSample() {
             break;
         }
     }
+    // CR20261215001/15002：11 类新叶 part 预览（注册表/字段/幽灵/运行期回放联调）
+    m_components["NewPartCard"] = {
+        { "props", nlohmann::json::object() },
+        { "parts", {
+            { "cb", { { "id", "cb" }, { "schema", "check-box" },
+                      { "include", { "check-state", "tri-state", "check-color" } } } },
+            { "eb", { { "id", "eb" }, { "schema", "edit-box" },
+                      { "include", { "text", "read-only", "password-char", "alignment" } } } },
+            { "img", { { "id", "img" }, { "schema", "image" },
+                       { "include", { "alpha", "scale-type", "match-parent-rect" } } } },
+            { "ani", { { "id", "ani" }, { "schema", "animation" },
+                       { "include", { "playing" } } } },
+            { "shp", { { "id", "shp" }, { "schema", "shape" },
+                       { "include", { "shape", "fill", "line-width", "clip" } } } },
+            { "sld", { { "id", "sld" }, { "schema", "slider" },
+                       { "include", { "interval", "thickness", "size", "thumb-shape",
+                                      "track", "reverse" } } } },
+            { "nud", { { "id", "nud" }, { "schema", "numeric-up-down" },
+                       { "include", { "value", "step", "decimals", "read-only" } } } },
+            { "cmb", { { "id", "cmb" }, { "schema", "combo-box" },
+                       { "include", { "editable", "placeholder", "alignment" } } } },
+            { "ta", { { "id", "ta" }, { "schema", "text-area" },
+                      { "include", { "word-wrap", "line-height", "alignment" } } } },
+            { "pb", { { "id", "pb" }, { "schema", "progress-bar" },
+                      { "include", { "text", "custom-text", "text-mode", "progress",
+                                     "alignment" } } } },
+            { "cp", { { "id", "cp" }, { "schema", "color-picker" },
+                      { "include", { "closed-text-color", "popup-bg", "closed-font-size" } } } }
+        } },
+        { "template", {
+            { "type", "panel" }, { "id", "newPartsRoot" },
+            { "rect", { { "x", 0 }, { "y", 0 }, { "w", 560 }, { "h", 180 } } },
+            { "children", {
+                { { "type", "check-box" }, { "id", "cb" },
+                  { "rect", { { "x", 10 }, { "y", 8 }, { "w", 140 }, { "h", 28 } } },
+                  { "caption", "C" } },
+                { { "type", "edit-box" }, { "id", "eb" },
+                  { "rect", { { "x", 160 }, { "y", 8 }, { "w", 140 }, { "h", 28 } } } },
+                { { "type", "image" }, { "id", "img" },
+                  { "rect", { { "x", 310 }, { "y", 8 }, { "w", 100 }, { "h", 36 } } },
+                  { "image", "assets/images/bitmap1.bmp" } },
+                { { "type", "animation" }, { "id", "ani" },
+                  { "rect", { { "x", 420 }, { "y", 8 }, { "w", 120 }, { "h", 36 } } },
+                  { "path", "assets/animations/rotateBtn/rotateBtn.jsonc" } },
+                { { "type", "shape" }, { "id", "shp" },
+                  { "rect", { { "x", 10 }, { "y", 50 }, { "w", 100 }, { "h", 36 } } } },
+                { { "type", "slider" }, { "id", "sld" },
+                  { "rect", { { "x", 120 }, { "y", 50 }, { "w", 180 }, { "h", 28 } } } },
+                { { "type", "numeric-up-down" }, { "id", "nud" },
+                  { "rect", { { "x", 310 }, { "y", 50 }, { "w", 120 }, { "h", 28 } } } },
+                { { "type", "combo-box" }, { "id", "cmb" },
+                  { "rect", { { "x", 440 }, { "y", 50 }, { "w", 110 }, { "h", 28 } } } },
+                { { "type", "text-area" }, { "id", "ta" },
+                  { "rect", { { "x", 10 }, { "y", 90 }, { "w", 200 }, { "h", 60 } } } },
+                { { "type", "progress-bar" }, { "id", "pb" },
+                  { "rect", { { "x", 220 }, { "y", 90 }, { "w", 200 }, { "h", 28 } } } },
+                { { "type", "color-picker" }, { "id", "cp" },
+                  { "rect", { { "x", 430 }, { "y", 90 }, { "w", 120 }, { "h", 28 } } } }
+            } }
+        } }
+    };
+    placeControl("NewPartCard", 60, 560, false);
+    for (auto& it : m_items) {
+        if (it.model && it.model->props.type == "NewPartCard" &&
+            !it.model->props.extended.contains("_compGhost")) {
+            it.model->props.extended["parts"] = {
+                { "cb", { { "check-state", "indeterminate" }, { "tri-state", true },
+                          { "check-color", "#112233FF" } } },
+                { "eb", { { "text", "hi" }, { "read-only", true },
+                          { "password-char", "1" }, { "alignment", "mid-right" } } },
+                { "img", { { "alpha", 128 }, { "scale-type", "fit-center" },
+                           { "match-parent-rect", true } } },
+                { "ani", { { "playing", true } } },
+                { "shp", { { "shape", "circle" }, { "fill", "#AABBCCFF" },
+                           { "line-width", 3 }, { "clip", false } } },
+                { "sld", { { "interval", 7 }, { "thickness", 4 }, { "size", 16 },
+                           { "thumb-shape", "circle" }, { "track", "#010203FF" },
+                           { "reverse", true } } },
+                { "nud", { { "value", 1.5 }, { "step", 0.5 }, { "decimals", 2 },
+                           { "read-only", true } } },
+                { "cmb", { { "editable", true }, { "placeholder", "p" },
+                           { "alignment", "mid-right" } } },
+                { "ta", { { "word-wrap", false }, { "line-height", 20 },
+                          { "alignment", "center" } } },
+                { "pb", { { "text", "T" }, { "custom-text", "C" },
+                          { "text-mode", "custom" }, { "progress", "#AABBCCFF" },
+                          { "alignment", "center" } } },
+                { "cp", { { "closed-text-color", "#FFEEDDCC" },
+                          { "popup-bg", "#112233FF" }, { "closed-font-size", 14 } } }
+            };
+            break;
+        }
+    }
+    // CR20261216001：组件实例整体缩放预览（等比 2x / 模板根 t=2 / 嵌套相乘）
+    auto makeScaleComp = [&](const std::string& name, float dw, float dh, float rootScale,
+                             float childW, float childH, const char* color) {
+        nlohmann::json tmpl = {
+            { "type", "panel" }, { "id", "root" },
+            { "rect", { { "x", 0 }, { "y", 0 }, { "w", dw }, { "h", dh } } },
+            { "transparent", true }, { "border-visible", false },
+            { "children", nlohmann::json::array({ {
+                { "type", "panel" }, { "id", "body" },
+                { "rect", { { "x", 0 }, { "y", 0 }, { "w", childW }, { "h", childH } } },
+                { "transparent", false }, { "border-visible", false },
+                { "colors", { { "background", { { "normal", color } } } } }
+            } }) }
+        };
+        if (rootScale != 1.0f)
+            tmpl["scale"] = { { "x", rootScale }, { "y", rootScale } };
+        m_components[name] = { { "props", nlohmann::json::object() }, { "template", tmpl } };
+    };
+    makeScaleComp("ScaleCard", 100, 50, 1.0f, 100, 50, "#CC3333FF");
+    makeScaleComp("TplScaleCard", 100, 50, 2.0f, 100, 50, "#33CC66FF");
+    makeScaleComp("ScaleInner", 80, 40, 1.0f, 80, 40, "#3366CCFF");
+    m_components["ScaleOuter"] = {
+        { "props", nlohmann::json::object() },
+        { "template", {
+            { "type", "panel" }, { "id", "root" },
+            { "rect", { { "x", 0 }, { "y", 0 }, { "w", 160 }, { "h", 80 } } },
+            { "transparent", true }, { "border-visible", false },
+            { "children", nlohmann::json::array({ {
+                { "type", "ScaleInner" }, { "id", "inner" },
+                { "rect", { { "x", 20 }, { "y", 20 }, { "w", 120 }, { "h", 60 } } }
+            } }) }
+        } }
+    };
+    placeControl("ScaleCard", 960, 650, false);
+    for (auto& it : m_items)
+        if (it.model && it.model->props.type == "ScaleCard" && !isGhostModel(*it.model)) {
+            it.model->props.rect.w = 200;
+            it.model->props.rect.h = 100;
+            if (it.ctl.IsValid()) it.ctl.SetRect(960, 650, 200, 100);
+            break;
+        }
+    placeControl("TplScaleCard", 660, 660, false);
+    placeControl("ScaleOuter", 960, 60, false);
+    for (auto& it : m_items)
+        if (it.model && it.model->props.type == "ScaleOuter" && !isGhostModel(*it.model)) {
+            it.model->props.rect.w = 320;
+            it.model->props.rect.h = 160;
+            if (it.ctl.IsValid()) it.ctl.SetRect(960, 60, 320, 160);
+            break;
+        }
     for (auto& it : m_items) {
         auto& ex = it.model->props.extended;
         if (it.model->props.type == "dialog") {
@@ -20636,6 +27064,16 @@ void CanvasPane::SelfTestPlaceSample() {
         if (it.model->props.type == "animation")
             writeStringPropTo(it.model->props.id, "path", "provider:test/bombBlock.jsonc");
     }
+    // CR20261211005：预览标准加载 context-menu-id（普通目标，不依赖 metadata/SetPtr）
+    placeControl("tBtn", 1040, 720, false);
+    const std::string pvCtxTarget = m_selectedId;
+    placeControl("tCtx", 1160, 690, false);
+    const std::string pvCtxMenu = m_selectedId;
+    if (ControlModel* pcm = findModel(pvCtxMenu)) {
+        pcm->props.extended["items"] = nlohmann::json::array({ { { "caption", "PreviewCtx" } } });
+        syncContextMenuItems(*pcm, nlohmann::json::array());
+    }
+    setContextMenuTargetMapping(pvCtxMenu, pvCtxTarget);
     // 画布背景灰（#C0C0C0FF——用户问题 1 实测值）
     m_benchBg = UIColor{0xC0, 0xC0, 0xC0, 255};
     applyBenchBackground();
@@ -20647,12 +27085,25 @@ std::string CanvasPane::SelfTestIdOfType(const std::string& type) const {
     return std::string();
 }
 
+std::string CanvasPane::SelfTestLastIdOfType(const std::string& type) const {
+    for (auto it = m_items.rbegin(); it != m_items.rend(); ++it)
+        if (it->model && it->model->props.type == type) return it->model->props.id;
+    return std::string();
+}
+
 // 新建（清空画布 + 解绑项目路径 + 缺省画布尺寸 + 清资源）
 void CanvasPane::NewProject() {
     if (IsEditingComponent()) {
         setStatusHint(u8"组件编辑中：请先返回画布");
         return;
     }
+    CloseCodeEditorProject();
+    m_fileWatcher.Reset();
+    m_brokenCallbacks.clear();
+    m_hasProject = false;
+    m_project = ProjectManifest();
+    m_callbackEntries = nlohmann::json::object();
+    m_openingProject = false;
     clearCanvas();
     m_components = nlohmann::json::object();   // 组件系统：新工程无组件定义 ✗
     m_partMigration = 3;
@@ -20917,8 +27368,10 @@ void CanvasPane::ensureIdConfirmDialog() {
     if (m_idDlg.IsValid() || !m_ui) return;
     m_idDlg = m_ui->CreateDialog(u8"同步修改代码", u8"仅改名", 0, 0, 620, 200);
     if (!m_idDlg.IsValid()) return;
+    DialogStyle::styleDialogChrome(m_ui, m_idDlg);
     m_idDlg.SetBool("close-on-click-outside", 0);   // 防触发点击/其它浮层误关（误判仅改名 ✗）
-    m_idDlgLabel = m_ui->CreateLabel(u8"", 15.0f, 20, 28, 580, 90);
+    m_idDlgLabel = m_ui->CreateLabel(u8"", 16.0f, 20, 28, 580, 110);
+    DialogStyle::styleLabel(m_idDlgLabel);
     if (m_idDlgLabel.IsValid()) {
         m_idDlgLabel.SetBool(PropertyNames::kVisible, 1);
         m_idDlg.AddChild(m_idDlgLabel);
@@ -20946,7 +27399,7 @@ void CanvasPane::showIdRenameConfirm(int refs, const std::string& oldId,
                       oldId + u8"\n是否一并替换为 " + newId +
                       u8"？\n（替换与改名可一次撤销）";
     if (m_idDlgLabel.IsValid())
-        m_idDlgLabel.SetString(PropertyNames::kCaption, wrapDialogText(msg, 44));
+        m_idDlgLabel.SetString(PropertyNames::kCaption, wrapDialogText(msg, 32));
     Control root = m_ui->Root();
     const UIRect rr = root.IsValid() ? root.GetRect() : UIRect{ 0, 0, 1280, 800 };
     m_idDlg.SetRect(std::floor((rr.w - 620.0f) * 0.5f),
@@ -21057,8 +27510,24 @@ bool CanvasPane::renameControlId(const std::string& oldId, std::string newId) {
                 if (t.is_object() && t.value("page-id", "") == oldId) t["page-id"] = newId;
     }
     if (m_placeTargetId == oldId) m_placeTargetId = newId;
-    for (auto& [menuId, targetId] : m_contextMenuTargets)
-        if (targetId == oldId) targetId = newId;
+    {
+        // CR20261211005：菜单/目标改名同步映射与节点 context-menu-id 字段
+        std::map<std::string, std::string> renamed;
+        for (const auto& [menuId, targetId] : m_contextMenuTargets) {
+            const std::string nm = (menuId == oldId) ? newId : menuId;
+            const std::string nt = (targetId == oldId) ? newId : targetId;
+            renamed[nm] = nt;
+        }
+        m_contextMenuTargets.swap(renamed);
+        for (auto& it : m_items) {
+            if (!it.model) continue;
+            auto& ex = it.model->props.extended;
+            auto fit = ex.find(PropertyNames::kJsonContextMenuId);
+            if (fit != ex.end() && fit->is_string() &&
+                fit->get<std::string>() == oldId)
+                *fit = newId;
+        }
+    }
     if (m_selectedId == oldId) m_selectedId = newId;
     for (auto& s : m_selIds) if (s == oldId) s = newId;
     // 2) 引擎 id 注册（清旧 + 注册新；子视口实例表——与放置注册同一通道）
@@ -21333,6 +27802,19 @@ bool CanvasPane::addEventBinding(const std::string& ctrlId, const std::string& j
     const std::string typeSet = std::string(",") + spec->types + ",";
     if (typeSet.find("," + pc->model->props.type + ",") == std::string::npos)
         return false;   // 事件不适用于该控件类型
+    std::string oldHandler;
+    {
+        const auto& evj = pc->model->props.extended.value("events", nlohmann::json::object());
+        if (evj.is_object() && evj.contains(jsonEvent) && evj[jsonEvent].is_string())
+            oldHandler = evj[jsonEvent].get<std::string>();
+    }
+    if (m_hasProject && !IsEditingComponent()) {
+        std::string perr;
+        if (!prepareProjectBindingHandler(handler, "event", perr)) {
+            setStatusHint(u8"事件绑定失败：" + perr);
+            return false;
+        }
+    }
     pc->model->props.extended["events"][jsonEvent] = handler;
     // 引擎实演：桥接回调（设计期打点；导出后由宿主 RegisterAction 接管）
     if (pc->ctl.IsValid()) {
@@ -21342,7 +27824,10 @@ bool CanvasPane::addEventBinding(const std::string& ctrlId, const std::string& j
             std::printf("[Events] %s: %s\n", cid.c_str(), handler.c_str());
         });
     }
+    if (m_hasProject && !IsEditingComponent() && !oldHandler.empty() && oldHandler != handler)
+        removeProjectCallbackIfUnused(oldHandler);
     commitUndo();   // F2.5：事件绑定为独立撤销步
+    regenerateAfterBindingChange("add event");
     return true;
 }
 
@@ -21351,29 +27836,52 @@ bool CanvasPane::removeEventBinding(const std::string& ctrlId, const std::string
     if (!pc) return false;
     auto& ev = pc->model->props.extended["events"];
     if (!ev.is_object() || !ev.contains(jsonEvent)) return false;
+    const std::string oldHandler = ev[jsonEvent].is_string()
+        ? ev[jsonEvent].get<std::string>() : std::string();
     ev.erase(jsonEvent);
     if (ev.empty()) pc->model->props.extended.erase("events");
     if (pc->ctl.IsValid()) {
         if (const EventSpec* sp = findEventSpecByJson(jsonEvent))
             pc->ctl.SetCallback(sp->bind, nullptr);   // P0-86 落地：空回调=解绑（binding 直传 nullptr→引擎 erase）
     }
+    if (m_hasProject && !IsEditingComponent() && !oldHandler.empty())
+        removeProjectCallbackIfUnused(oldHandler);
     commitUndo();   // F2.5：事件解绑为独立撤销步
+    regenerateAfterBindingChange("remove event");
     return true;
 }
 
 bool CanvasPane::addTooltipCallback(const std::string& ctrlId, const std::string& handler) {
     if (ctrlId.empty() || !placedById(ctrlId)) return false;
+    std::string oldHandler;
+    if (const auto it = m_tooltipCallbacks.find(ctrlId); it != m_tooltipCallbacks.end())
+        oldHandler = it->second;
+    if (oldHandler == handler) return true;
     if (!isValidIdentifier(handler) || !isHandlerNameUnique(handler)) return false;
+    if (m_hasProject && !IsEditingComponent()) {
+        std::string perr;
+        if (!prepareProjectBindingHandler(handler, "tooltip", perr)) {
+            setStatusHint(u8"Tooltip 回调绑定失败：" + perr);
+            return false;
+        }
+    }
     m_tooltipCallbacks[ctrlId] = handler;
+    if (m_hasProject && !IsEditingComponent() && !oldHandler.empty())
+        removeProjectCallbackIfUnused(oldHandler);
     commitUndo();
+    regenerateAfterBindingChange("add tooltip");
     return true;
 }
 
 bool CanvasPane::removeTooltipCallback(const std::string& ctrlId) {
     auto it = m_tooltipCallbacks.find(ctrlId);
     if (it == m_tooltipCallbacks.end()) return false;
+    const std::string oldHandler = it->second;
     m_tooltipCallbacks.erase(it);
+    if (m_hasProject && !IsEditingComponent() && !oldHandler.empty())
+        removeProjectCallbackIfUnused(oldHandler);
     commitUndo();
+    regenerateAfterBindingChange("remove tooltip");
     return true;
 }
 
@@ -21487,8 +27995,24 @@ bool CanvasPane::addInstanceEventBinding(const std::string& instanceId,
     if (!pc || !isComponentType(pc->model->props.type)) return false;
     if (eventKey.empty() || !isValidIdentifier(eventKey)) return false;
     if (!isValidIdentifier(handler) || !isHandlerNameUnique(handler)) return false;
+    std::string oldHandler;
+    {
+        const auto& evj = pc->model->props.extended.value("events", nlohmann::json::object());
+        if (evj.is_object() && evj.contains(eventKey) && evj[eventKey].is_string())
+            oldHandler = evj[eventKey].get<std::string>();
+    }
+    if (m_hasProject && !IsEditingComponent()) {
+        std::string perr;
+        if (!prepareProjectBindingHandler(handler, "event", perr)) {
+            setStatusHint(u8"实例事件绑定失败：" + perr);
+            return false;
+        }
+    }
     pc->model->props.extended["events"][eventKey] = handler;
+    if (m_hasProject && !IsEditingComponent() && !oldHandler.empty() && oldHandler != handler)
+        removeProjectCallbackIfUnused(oldHandler);
     commitUndo();   // F2.5：事件绑定为独立撤销步
+    regenerateAfterBindingChange("add instance event");
     return true;
 }
 
@@ -21587,17 +28111,20 @@ void CanvasPane::syncMenuEventSelection() {
     const nlohmann::json* item = menuItemAtPath(menus, m_selectedMenuPath);
     const bool hasItem = item && item->is_object() && item->value("type", "") != "separator";
     if (m_evType.IsValid()) m_evType.SetBool(PropertyNames::kEnabled, false);
+    const std::string curHandler = hasItem ? menuItemHandlerAt(m_selectedMenuPath) : std::string();
     if (m_evHandler.IsValid()) {
         m_evHandler.SetBool(PropertyNames::kEnabled, hasItem);
         m_evHandler.SetString(PropertyNames::kTextContent,
-                              hasItem ? menuItemHandlerAt(m_selectedMenuPath) : "");
+                              hasItem ? (curHandler.empty()
+                                             ? suggestMenuHandlerName(m_selectedId, m_selectedMenuPath)
+                                             : curHandler)
+                                      : std::string());
     }
     if (m_evSuggest.IsValid()) m_evSuggest.SetBool(PropertyNames::kEnabled, hasItem);
     if (m_evAdd.IsValid()) {
         m_evAdd.SetBool(PropertyNames::kEnabled, hasItem);
         m_evAdd.SetString(PropertyNames::kCaption, u8"绑定/更新");
     }
-    const std::string curHandler = hasItem ? menuItemHandlerAt(m_selectedMenuPath) : std::string();
     if (m_evCode.IsValid()) {
         m_evCode.SetBool(PropertyNames::kEnabled, hasItem && !curHandler.empty());
         m_evCode.SetBool(PropertyNames::kVisible, true);
@@ -21750,17 +28277,21 @@ void CanvasPane::syncFlatItemEventSelection() {
     const bool hasItem = parseFlatItemPath(m_selectedMenuPath, prefix, idx) &&
         items.is_array() && idx < (int)items.size() && items[(size_t)idx].is_object() &&
         items[(size_t)idx].value("type", "") != "separator";
+    const std::string h = hasItem ? flatItemHandlerAt(m_selectedMenuPath) : std::string();
     if (m_evHandler.IsValid()) {
         m_evHandler.SetBool(PropertyNames::kEnabled, hasItem);
+        // 未绑定项预填建议命名（删除绑定后立即回填可用名，可直接再次绑定）
         m_evHandler.SetString(PropertyNames::kTextContent,
-                              hasItem ? flatItemHandlerAt(m_selectedMenuPath) : "");
+                              hasItem ? (h.empty()
+                                             ? suggestFlatItemHandlerName(m_selectedId, m_selectedMenuPath)
+                                             : h)
+                                      : std::string());
     }
     if (m_evSuggest.IsValid()) m_evSuggest.SetBool(PropertyNames::kEnabled, hasItem);
     if (m_evAdd.IsValid()) {
         m_evAdd.SetBool(PropertyNames::kEnabled, hasItem);
         m_evAdd.SetString(PropertyNames::kCaption, u8"绑定/更新");
     }
-    const std::string h = hasItem ? flatItemHandlerAt(m_selectedMenuPath) : std::string();
     if (m_evCode.IsValid()) {
         m_evCode.SetBool(PropertyNames::kEnabled, hasItem && !h.empty());
         m_evCode.SetBool(PropertyNames::kVisible, true);
@@ -21836,11 +28367,21 @@ bool CanvasPane::addOrUpdateFlatItemEventBinding(const std::string& path,
     const std::string old = item.contains("events") && item["events"].is_object()
         ? item["events"].value("onClick", std::string()) : std::string();
     if (old == handler) return true;
+    if (m_hasProject && !IsEditingComponent()) {
+        std::string perr;
+        if (!prepareProjectBindingHandler(handler, "event", perr)) {
+            setStatusHint(u8"item 事件绑定失败：" + perr);
+            return false;
+        }
+    }
     const nlohmann::json oldItems = items;
     item["events"]["onClick"] = handler;
     if (pc->model->props.type == "status-bar") syncStatusBarItems(*pc->model, oldItems);
     else syncContextMenuItems(*pc->model, oldItems);
+    if (m_hasProject && !IsEditingComponent() && !old.empty())
+        removeProjectCallbackIfUnused(old);
     commitUndo("item-event:" + path);
+    regenerateAfterBindingChange("update item event");
     setStatusHint(u8"已绑定 item 事件：" + path + u8" → " + handler);
     return true;
 }
@@ -21856,12 +28397,17 @@ bool CanvasPane::removeFlatItemEventBinding(const std::string& path) {
     auto& item = items[(size_t)idx];
     if (!item.contains("events") || !item["events"].is_object() ||
         !item["events"].contains("onClick")) return false;
+    const std::string old = item["events"]["onClick"].is_string()
+        ? item["events"]["onClick"].get<std::string>() : std::string();
     const nlohmann::json oldItems = items;
     item["events"].erase("onClick");
     if (item["events"].empty()) item.erase("events");
     if (pc->model->props.type == "status-bar") syncStatusBarItems(*pc->model, oldItems);
     else syncContextMenuItems(*pc->model, oldItems);
+    if (m_hasProject && !IsEditingComponent() && !old.empty())
+        removeProjectCallbackIfUnused(old);
     commitUndo("item-event-del:" + path);
+    regenerateAfterBindingChange("remove item event");
     setStatusHint(u8"已删除 item 事件：" + path);
     return true;
 }
@@ -21878,10 +28424,20 @@ bool CanvasPane::addOrUpdateMenuEventBinding(const std::string& path,
     const std::string oldHandler = item->contains("events") && (*item)["events"].is_object()
         ? (*item)["events"].value("onClick", std::string()) : std::string();
     if (oldHandler == handler) return true;
+    if (m_hasProject && !IsEditingComponent()) {
+        std::string perr;
+        if (!prepareProjectBindingHandler(handler, "event", perr)) {
+            setStatusHint(u8"菜单事件绑定失败：" + perr);
+            return false;
+        }
+    }
     const nlohmann::json oldMenus = menus;
     (*item)["events"]["onClick"] = handler;
     syncMenus(*pc->model, oldMenus);
+    if (m_hasProject && !IsEditingComponent() && !oldHandler.empty())
+        removeProjectCallbackIfUnused(oldHandler);
     commitUndo("menu-event:" + path);
+    regenerateAfterBindingChange("update menu event");
     setStatusHint(u8"已绑定菜单事件：" + path + u8" → " + handler);
     return true;
 }
@@ -21894,11 +28450,16 @@ bool CanvasPane::removeMenuEventBinding(const std::string& path) {
     if (!item || !item->is_object() || item->value("type", "") == "separator") return false;
     if (!item->contains("events") || !(*item)["events"].is_object() ||
         !(*item)["events"].contains("onClick")) return false;
+    const std::string oldHandler = (*item)["events"]["onClick"].is_string()
+        ? (*item)["events"]["onClick"].get<std::string>() : std::string();
     const nlohmann::json oldMenus = menus;
     (*item)["events"].erase("onClick");
     if ((*item)["events"].empty()) item->erase("events");
     syncMenus(*pc->model, oldMenus);
+    if (m_hasProject && !IsEditingComponent() && !oldHandler.empty())
+        removeProjectCallbackIfUnused(oldHandler);
     commitUndo("menu-event-del:" + path);
+    regenerateAfterBindingChange("remove menu event");
     setStatusHint(u8"已删除菜单事件：" + path);
     return true;
 }
@@ -21993,16 +28554,26 @@ void CanvasPane::SetEventPanel(Control typeCombo, Control handlerEdit, Control s
                 const std::string h = m_evHandler.IsValid()
                     ? sanitizePropValue("caption", m_evHandler.GetString(PropertyNames::kTextContent))
                     : std::string();
+                if (h.empty()) {
+                    if (m_evErr.IsValid()) m_evErr.SetString(PropertyNames::kCaption, u8"请填写 handler 名");
+                    setStatusHint(u8"菜单事件绑定失败：handler 名为空");
+                    return;
+                }
                 if (!isValidIdentifier(h)) {
                     if (m_evErr.IsValid()) m_evErr.SetString(PropertyNames::kCaption,
                                                              u8"handler 非 C 标识符（A-Za-z_ 开头）");
                     setStatusHint(u8"菜单事件绑定失败：handler 名不合法");
                     return;
                 }
-                if (!addOrUpdateMenuEventBinding(m_selectedMenuPath, h)) {
+                if (!isHandlerNameUnique(h, m_selectedMenuPath)) {
                     if (m_evErr.IsValid()) m_evErr.SetString(PropertyNames::kCaption,
                                                              u8"handler 已存在（须唯一）");
                     setStatusHint(u8"菜单事件绑定失败：handler 重名");
+                    return;
+                }
+                if (!addOrUpdateMenuEventBinding(m_selectedMenuPath, h)) {
+                    if (m_evErr.IsValid()) m_evErr.SetString(PropertyNames::kCaption,
+                                                             u8"菜单事件绑定失败（详见状态栏）");
                     return;
                 }
                 refreshEventPanel();
@@ -22013,11 +28584,27 @@ void CanvasPane::SetEventPanel(Control typeCombo, Control handlerEdit, Control s
                 const std::string h = m_evHandler.IsValid()
                     ? sanitizePropValue("caption", m_evHandler.GetString(PropertyNames::kTextContent))
                     : std::string();
-                if (!isValidIdentifier(h) || !addOrUpdateFlatItemEventBinding(m_selectedMenuPath, h)) {
-                    if (m_evErr.IsValid()) m_evErr.SetString(PropertyNames::kCaption,
-                                                             u8"handler 非法或已存在（须唯一）");
-                    setStatusHint(u8"item 事件绑定失败");
+                if (h.empty()) {
+                    if (m_evErr.IsValid()) m_evErr.SetString(PropertyNames::kCaption, u8"请填写 handler 名");
+                    setStatusHint(u8"item 事件绑定失败：handler 名为空");
                     return;
+                }
+                if (!isValidIdentifier(h)) {
+                    if (m_evErr.IsValid()) m_evErr.SetString(PropertyNames::kCaption,
+                                                             u8"handler 非 C 标识符（A-Za-z_ 开头）");
+                    setStatusHint(u8"item 事件绑定失败：handler 名不合法");
+                    return;
+                }
+                if (!isHandlerNameUnique(h, m_selectedMenuPath)) {
+                    if (m_evErr.IsValid()) m_evErr.SetString(PropertyNames::kCaption,
+                                                             u8"handler 已存在（须唯一）");
+                    setStatusHint(u8"item 事件绑定失败：handler 重名");
+                    return;
+                }
+                if (!addOrUpdateFlatItemEventBinding(m_selectedMenuPath, h)) {
+                    if (m_evErr.IsValid()) m_evErr.SetString(PropertyNames::kCaption,
+                                                             u8"item 事件绑定失败（详见状态栏）");
+                    return;   // addOrUpdate 已写具体失败原因，不覆盖状态栏
                 }
                 refreshEventPanel();
                 return;
@@ -22030,11 +28617,27 @@ void CanvasPane::SetEventPanel(Control typeCombo, Control handlerEdit, Control s
                 : std::string();
             if (json.empty()) { setStatusHint(u8"无可用事件类型（该控件已全部绑定）"); return; }
             if (json == "onTooltip") {
+                if (handler.empty()) {
+                    if (m_evErr.IsValid()) m_evErr.SetString(PropertyNames::kCaption, u8"请填写 handler 名");
+                    setStatusHint(u8"Tooltip 回调绑定失败：handler 名为空");
+                    return;
+                }
+                if (!isValidIdentifier(handler)) {
+                    if (m_evErr.IsValid()) m_evErr.SetString(PropertyNames::kCaption,
+                                                             u8"handler 非 C 标识符（A-Za-z_ 开头）");
+                    setStatusHint(u8"Tooltip 回调绑定失败：handler 名不合法");
+                    return;
+                }
+                if (!isHandlerNameUnique(handler)) {
+                    if (m_evErr.IsValid()) m_evErr.SetString(PropertyNames::kCaption,
+                                                             u8"handler 已存在（须唯一）");
+                    setStatusHint(u8"Tooltip 回调绑定失败：handler 重名");
+                    return;
+                }
                 if (!addTooltipCallback(m_selectedId, handler)) {
                     if (m_evErr.IsValid())
                         m_evErr.SetString(PropertyNames::kCaption,
-                                          u8"handler 非法、已存在或控件无效");
-                    setStatusHint(u8"Tooltip 回调绑定失败");
+                                          u8"Tooltip 回调绑定失败（详见状态栏）");
                     return;
                 }
                 setStatusHint(u8"已绑定 Tooltip 回调：" + handler + u8"（导出运行生效）");
@@ -22307,6 +28910,7 @@ void CanvasPane::deleteSelected() {
             if (it.parentId == pid) collect(it.model->props.id);
     };
     for (const auto& id : m_selIds) collect(id);
+    pruneContextMenuTargetsForIds(toRemove);   // CR20261211005：同步清字段/metadata/设计画布绑定
     // 画布直显槽：宿主销毁前先解绑（借用语义）
     for (const auto& id : toRemove) clearSlotGhosts(id);
     // 反向（后代先删）：控件销毁（视口内）+ 模型条目移除 + 树节点移除
@@ -22324,21 +28928,17 @@ void CanvasPane::deleteSelected() {
         m_ghostSig.erase(*rit);
         syncTreeRemove(*rit);
     }
-    for (auto it = m_contextMenuTargets.begin(); it != m_contextMenuTargets.end();) {
-        if (std::find(toRemove.begin(), toRemove.end(), it->first) != toRemove.end() ||
-            std::find(toRemove.begin(), toRemove.end(), it->second) != toRemove.end())
-            it = m_contextMenuTargets.erase(it);
-        else ++it;
-    }
     if (m_dragId == m_selectedId || !m_dragParentId.empty()) {   // 拖动状态清理
         m_dragId.clear();
         m_dragParentId.clear();
         m_dragCtl = Control();
     }
     selectItem("");   // 取消选中 → 属性面板清零 + 选中框隐藏
+    cleanupUnreferencedProjectCallbacks();
     refreshPlaceTargetHint();   // P1-b：目标容器被删 → 提示回画布根
     refreshStatusRight();       // 状态栏控件数同步
     commitUndo();               // F2.5：删除为独立撤销步
+    regenerateAfterBindingChange("delete selected");
 }
 
 void CanvasPane::SetToolboxTree(Control tree) {
@@ -22424,7 +29024,7 @@ void TextEditorDialog::ApplyFontSize(int px) {
     m_fontSize = std::max(10, std::min(28, px));
     if (m_body.IsValid()) m_body.SetInt(PropertyNames::kFontSize, m_fontSize);
     if (m_top.IsValid())
-        m_top.SetInt(PropertyNames::kFontSize, std::max(10, m_fontSize - 3));
+        m_top.SetInt(PropertyNames::kFontSize, m_fontSize);
     if (m_label.IsValid())
         m_label.SetString(PropertyNames::kCaption, u8"字号 " + std::to_string(m_fontSize));
     if (m_slider.IsValid() &&
@@ -22437,13 +29037,14 @@ void ThemeVariablesDialog::EnsureCreated() {
     if (m_dlg.IsValid() || !m_ui) return;
     m_dlg = m_ui->CreateDialog(u8"应用", u8"取消", 0, 0, 640, 480);
     if (!m_dlg.IsValid()) return;
+    DialogStyle::styleDialogChrome(m_ui, m_dlg, DialogStyle::kLargeFontSize);
     m_dlg.SetBool(PropertyNames::kConfirmVisible, 0);
     m_list = m_ui->CreateListView(12, 12, 300, 390);
     if (m_list.IsValid()) {
         m_list.SetEnum(PropertyNames::kMode, PropertyNames::kModeMulti);
         m_list.SetFloat(PropertyNames::kRowHeight, 30.0f);
         m_list.SetFloat(PropertyNames::kHeaderHeight, 30.0f);
-        m_list.SetInt(PropertyNames::kFontSize, 18);
+        DialogStyle::styleInput(m_list, DialogStyle::kLargeFontSize);
         m_ui->ListViewAddColumn(m_list, u8"变量 / 值", 280);
         m_dlg.AddChild(m_list);
         auto pick = [this]() {
@@ -22467,13 +29068,19 @@ void ThemeVariablesDialog::EnsureCreated() {
         });
     }
     auto label = [&](const std::string& text, float x, float y, float w) {
-        Control c = m_ui->CreateLabel(text, 18.0f, x, y, w, 24);
-        if (c.IsValid()) m_dlg.AddChild(c);
+        Control c = m_ui->CreateLabel(text, 18.0f, x, y, w, 26);
+        if (c.IsValid()) {
+            DialogStyle::styleLabel(c, DialogStyle::kLargeFontSize);
+            m_dlg.AddChild(c);
+        }
         return c;
     };
     auto edit = [&](float x, float y, float w) {
         Control c = m_ui->CreateEditBox(x, y, w, 30);
-        if (c.IsValid()) { c.SetInt(PropertyNames::kFontSize, 18); m_dlg.AddChild(c); }
+        if (c.IsValid()) {
+            DialogStyle::styleInput(c, DialogStyle::kLargeFontSize);
+            m_dlg.AddChild(c);
+        }
         return c;
     };
     label(u8"变量名", 330, 12, 290);
@@ -22522,10 +29129,11 @@ void ThemeVariablesDialog::EnsureCreated() {
         m_cancel.SetCallback(PropertyNames::kEventClick, [this](const Event&) { Close(); });
     }
     for (Control* c : { &m_add, &m_del, &m_apply, &m_cancel })
-        if (c->IsValid()) c->SetInt(PropertyNames::kFontSize, 18);
-    m_status = m_ui->CreateLabel(u8"", 18.0f, 0, 0, 280, 24);
+        if (c->IsValid()) DialogStyle::styleButton(*c, DialogStyle::kLargeFontSize);
+    m_status = m_ui->CreateLabel(u8"", 18.0f, 0, 0, 280, 26);
     if (m_status.IsValid()) {
         m_dlg.AddChild(m_status);
+        DialogStyle::styleLabel(m_status, DialogStyle::kLargeFontSize);
         m_status.SetColor(PropertyNames::kText, UIColor{ 0xFF, 0x90, 0x90, 0xFF });
     }
     label(u8"变量值用于 var(--name)，可以是颜色/数字/长度/字符串", 330, 200, 290);
@@ -22754,15 +29362,18 @@ bool themeBoxShadowText(const std::string& input, std::string& err) {
 }  // namespace
 
 Control ThemeManagerDialog::MakeLabel(const std::string& text, float x, float y, float w) {
-    Control c = m_ui->CreateLabel(text, 18.0f, x, y, w, 24);
-    if (c.IsValid()) m_dlg.AddChild(c);
+    Control c = m_ui->CreateLabel(text, 18.0f, x, y, w, 26);
+    if (c.IsValid()) {
+        DialogStyle::styleLabel(c, DialogStyle::kLargeFontSize);
+        m_dlg.AddChild(c);
+    }
     return c;
 }
 
 Control ThemeManagerDialog::MakeEdit(float x, float y, float w, const std::string& value) {
     Control c = m_ui->CreateEditBox(x, y, w, 30);
     if (c.IsValid()) {
-        c.SetInt(PropertyNames::kFontSize, 18);
+        DialogStyle::styleInput(c, DialogStyle::kLargeFontSize);
         c.SetString(PropertyNames::kTextContent, value);
         m_dlg.AddChild(c);
     }
@@ -22775,7 +29386,7 @@ Control ThemeManagerDialog::MakeCombo(
     Control c = m_ui->CreateComboBox(x, y, w, 30);
     if (c.IsValid()) {
         c.SetBool(PropertyNames::kEditable, true);
-        c.SetInt(PropertyNames::kFontSize, 18);
+        DialogStyle::styleInput(c, DialogStyle::kLargeFontSize);
         for (const auto& it : items) m_ui->ComboBoxAddItem(c, it.first, it.second);
         m_dlg.AddChild(c);
     }
@@ -22786,6 +29397,7 @@ void ThemeManagerDialog::EnsureCreated() {
     if (m_dlg.IsValid() || !m_ui) return;
     m_dlg = m_ui->CreateDialog(u8"应用", u8"取消", 0, 0, 900, 800);
     if (!m_dlg.IsValid()) return;
+    DialogStyle::styleDialogChrome(m_ui, m_dlg, DialogStyle::kLargeFontSize);
     m_dlg.SetBool(PropertyNames::kConfirmVisible, 0);
     // 主题管理器由 CreateDialog 打开（Popup 带 outside-click watcher）。关闭“点外关闭/ESC”，
     // 否则取色器弹窗内的点击会被当作对话框外点击，把主题管理器关掉，颜色无法设置。
@@ -22797,7 +29409,7 @@ void ThemeManagerDialog::EnsureCreated() {
         m_ruleList.SetFloat(PropertyNames::kRowHeight, 30.0f);
         m_ruleList.SetFloat(PropertyNames::kHeaderHeight, 30.0f);
         m_ruleList.SetBool(PropertyNames::kCellEditing, false);
-        m_ruleList.SetInt(PropertyNames::kFontSize, 18);
+        DialogStyle::styleInput(m_ruleList, DialogStyle::kLargeFontSize);
         m_ui->ListViewAddColumn(m_ruleList, u8"选择器", 420);
         m_ui->ListViewAddColumn(m_ruleList, u8"声明", 120);
         m_dlg.AddChild(m_ruleList);
@@ -22819,12 +29431,15 @@ void ThemeManagerDialog::EnsureCreated() {
         });
     }
     auto addInput = [&](Control& c) {
-        if (c.IsValid()) { c.SetInt(PropertyNames::kFontSize, 18); m_dlg.AddChild(c); }
+        if (c.IsValid()) {
+            DialogStyle::styleInput(c, DialogStyle::kLargeFontSize);
+            m_dlg.AddChild(c);
+        }
     };
     auto colorInput = [&](float x, float y, float w, const char* def, int flag) -> Control {
         Control c = m_ui->CreateColorPicker(x, y, w, 30, def);
         if (c.IsValid()) {
-            c.SetInt(PropertyNames::kFontSize, 18);
+            DialogStyle::styleInput(c, DialogStyle::kLargeFontSize);
             // ColorPicker 的颜色没有属性读回通道（getColorProperty 不支持 kColor），
             // 从 color-changed 载荷缓存当前值，供“更新规则”写回。
             c.SetCallback(PropertyNames::kEventColorChanged, [this, flag](const Event& e) {
@@ -22856,7 +29471,7 @@ void ThemeManagerDialog::EnsureCreated() {
     m_scopeAddContainer = m_ui->CreateButton(u8"+容器", 720, 12, 80, 30);
     if (m_variantAdd.IsValid()) {
         m_dlg.AddChild(m_variantAdd);
-        m_variantAdd.SetInt(PropertyNames::kFontSize, 18);
+        DialogStyle::styleButton(m_variantAdd, DialogStyle::kLargeFontSize);
         m_variantAdd.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
             std::string name = m_variantName.IsValid()
                 ? m_variantName.GetString(PropertyNames::kTextContent) : std::string();
@@ -22882,7 +29497,7 @@ void ThemeManagerDialog::EnsureCreated() {
     }
     if (m_variantDel.IsValid()) {
         m_dlg.AddChild(m_variantDel);
-        m_variantDel.SetInt(PropertyNames::kFontSize, 18);
+        DialogStyle::styleButton(m_variantDel, DialogStyle::kLargeFontSize);
         m_variantDel.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
             if (m_variant.empty()) {
                 if (m_status.IsValid()) m_status.SetString(PropertyNames::kCaption, u8"不能删除基主题");
@@ -22950,7 +29565,7 @@ void ThemeManagerDialog::EnsureCreated() {
     m_textShadow = colorInput(510, 156, 180, "#00000000", 3);
     m_shadowOn = m_ui->CreateCheckBox(u8"启用", 700, 156, 130, 30);
     if (m_shadowOn.IsValid()) {
-        m_shadowOn.SetInt(PropertyNames::kFontSize, 18);
+        DialogStyle::styleInput(m_shadowOn, DialogStyle::kLargeFontSize);
         m_dlg.AddChild(m_shadowOn);
     }
     MakeLabel(u8"字体", 12, 192, 80);
@@ -23047,7 +29662,7 @@ void ThemeManagerDialog::EnsureCreated() {
     }
     if (m_updateRule.IsValid()) {
         m_dlg.AddChild(m_updateRule);
-        m_updateRule.SetInt(PropertyNames::kFontSize, 18);
+        DialogStyle::styleButton(m_updateRule, DialogStyle::kLargeFontSize);
         m_updateRule.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
             if (!StoreRule()) return;   // 校验失败：保留表单并显示错误
             RefreshRules();             // 刷新声明数（LoadRule 回填已存值）
@@ -23163,13 +29778,14 @@ void ThemeManagerDialog::EnsureCreated() {
         m_dlg.AddChild(m_cancel);
         m_cancel.SetCallback(PropertyNames::kEventClick, [this](const Event&) { Close(); });
     }
-    m_status = m_ui->CreateLabel(u8"", 18.0f, 0, 0, 460, 24);
+    m_status = m_ui->CreateLabel(u8"", 18.0f, 0, 0, 460, 26);
     if (m_status.IsValid()) {
         m_dlg.AddChild(m_status);
+        DialogStyle::styleLabel(m_status, DialogStyle::kLargeFontSize);
         m_status.SetColor(PropertyNames::kText, UIColor{ 0xFF, 0x90, 0x90, 0xFF });
     }
     for (Control* c : { &m_add, &m_del, &m_assign, &m_varsBtn, &m_scopeAddMedia, &m_scopeAddContainer, &m_apply, &m_cancel })
-        if (c->IsValid()) c->SetInt(PropertyNames::kFontSize, 18);
+        if (c->IsValid()) DialogStyle::styleButton(*c, DialogStyle::kLargeFontSize);
 }
 
 void ThemeManagerDialog::Layout() {
@@ -23622,11 +30238,13 @@ void TextEditorDialog::EnsureCreated() {
     if (m_dlg.IsValid() || !m_ui) return;
     m_dlg = m_ui->CreateDialog(u8"应用", u8"取消", 0, 0, 760, 560);
     if (!m_dlg.IsValid()) return;
+    DialogStyle::styleDialogChrome(m_ui, m_dlg);
     // 回车保护 + 隐藏内置确认按钮：改用自定义“应用”（校验失败不关闭 ✗）
     m_dlg.SetBool(PropertyNames::kConfirmVisible, 0);
     m_confirmBtn = m_ui->FromHandle(m_dlg.GetPtr(PropertyNames::kConfirmButton));
     if (m_confirmBtn.IsValid()) m_confirmBtn.SetBool(PropertyNames::kVisible, 0);
     m_applyBtn = m_ui->CreateButton(u8"应用", 0, 0, 80, 28);
+    DialogStyle::styleButton(m_applyBtn);
     if (m_applyBtn.IsValid()) {
         m_dlg.AddChild(m_applyBtn);
         m_applyBtn.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
@@ -23641,9 +30259,10 @@ void TextEditorDialog::EnsureCreated() {
             m_dlg.AddChild(m_top);
         }
     }
-    m_sig = m_ui->CreateLabel("", 14.0f, 12, m_showTop ? 84 : 12, 736, 28);
+    m_sig = m_ui->CreateLabel("", 16.0f, 12, m_showTop ? 84 : 12, 736, 28);
     if (m_sig.IsValid()) {
         m_sig.SetString(PropertyNames::kFont, "maplemono-nf-cn-regular");
+        m_sig.SetInt(PropertyNames::kFontSize, 16);
         m_sig.SetColor(PropertyNames::kText, UIColor{0x9A, 0xA7, 0xB8, 0xFF});
         m_sig.SetBool(PropertyNames::kVisible, 0);
         m_dlg.AddChild(m_sig);
@@ -23664,6 +30283,7 @@ void TextEditorDialog::EnsureCreated() {
     });
     m_dlg.AddChild(m_body);
     m_zoom = m_ui->CreateButton(u8"放大", 12, 512, 96, 28);
+    DialogStyle::styleButton(m_zoom);
     if (m_zoom.IsValid()) {
         m_dlg.AddChild(m_zoom);
         m_zoom.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
@@ -23677,9 +30297,11 @@ void TextEditorDialog::EnsureCreated() {
             ApplyFontSize((int)std::lround(e.GetValueChanged()));
         });
     }
-    m_label = m_ui->CreateLabel(u8"字号", 13.0f, 298, 512, 90, 22);
+    m_label = m_ui->CreateLabel(u8"字号", 16.0f, 298, 512, 90, 26);
+    DialogStyle::styleLabel(m_label);
     if (m_label.IsValid()) m_dlg.AddChild(m_label);
-    m_statusLabel = m_ui->CreateLabel(u8"", 12.0f, 400, 512, 170, 22);
+    m_statusLabel = m_ui->CreateLabel(u8"", 16.0f, 400, 512, 170, 26);
+    DialogStyle::styleLabel(m_statusLabel);
     if (m_statusLabel.IsValid()) {
         m_statusLabel.SetColor(PropertyNames::kText, UIColor{ 0xFF, 0x90, 0x90, 0xFF });
         m_statusLabel.SetBool(PropertyNames::kVisible, 0);
@@ -23732,8 +30354,8 @@ void TextEditorDialog::Layout() {
         m_zoom.SetString(PropertyNames::kCaption, m_expanded ? u8"还原" : u8"放大");
     }
     if (m_slider.IsValid()) m_slider.SetRect(120, H - 38, 170, 22);
-    if (m_label.IsValid()) m_label.SetRect(298, H - 38, 90, 22);
-    if (m_statusLabel.IsValid()) m_statusLabel.SetRect(400, H - 38, 170, 22);
+    if (m_label.IsValid()) m_label.SetRect(298, H - 40, 90, 26);
+    if (m_statusLabel.IsValid()) m_statusLabel.SetRect(400, H - 40, 170, 26);
     if (m_applyBtn.IsValid()) {
         UIRect cr = m_confirmBtn.IsValid() ? m_confirmBtn.GetRect() : UIRect{ 0, 0, 0, 0 };
         if (cr.w <= 1.0f) cr = { W - 12 - 80, H - 40, 80, 28 };
@@ -25180,6 +31802,7 @@ void CanvasPane::ShowSlotManagerDialog() {
         // Popup（无内建按钮）：只保留自定义“关闭”，避免 Dialog 确认/取消按钮重复
         m_slotDlg = m_ui->CreatePopup(0, 0, 760, 300);
         if (!m_slotDlg.IsValid()) return;
+        DialogStyle::styleDialogChrome(m_ui, m_slotDlg, DialogStyle::kLargeFontSize);
         // 属性面板编辑时需要点击右侧面板：禁止点外关闭/ESC 关闭，只走“关闭”按钮
         m_slotDlg.SetBool(PropertyNames::kCloseOnClickOutside, 0);
         m_slotDlg.SetBool(PropertyNames::kCloseOnEsc, 0);
@@ -25205,7 +31828,7 @@ void CanvasPane::ShowSlotManagerDialog() {
             m_slotClearBtn, m_slotCloseBtn,
             m_slotAddBtn, m_slotCellHint, m_slotCellRow, m_slotCellCol};
         for (Control& sc : slotFontCtrls)
-            if (sc.IsValid()) sc.SetInt(PropertyNames::kFontSize, 18);
+            if (sc.IsValid()) DialogStyle::styleInput(sc, DialogStyle::kLargeFontSize);
         if (label.IsValid()) m_slotDlg.AddChild(label);
         if (kindLabel.IsValid()) m_slotDlg.AddChild(kindLabel);
         if (m_slotKindCombo.IsValid()) m_slotDlg.AddChild(m_slotKindCombo);
@@ -25237,31 +31860,9 @@ void CanvasPane::ShowSlotManagerDialog() {
                 [this](const Event&) { refreshSlotTypeCombo(); refreshSlotCellAddUi(); });
         }
         // 槽对话框按钮显式样式（边框/悬停/按下），避免扁平主题下看不出按钮
-        auto styleSlotButton = [](Control b) {
-            if (!b.IsValid()) return;
-            b.SetStateColor(PropertyNames::kBackground,
-                            UIStateColor{ UIColor{0x3A, 0x3A, 0x3A, 255},
-                                          UIColor{0x4A, 0x90, 0xD9, 255},
-                                          UIColor{0x2F, 0x6F, 0xB0, 255},
-                                          UIColor{0x32, 0x32, 0x32, 255} });
-            b.SetStateColor(PropertyNames::kBorder,
-                            UIStateColor{ UIColor{0x6A, 0x6A, 0x6A, 255},
-                                          UIColor{0x8A, 0xC0, 0xF0, 255},
-                                          UIColor{0x8A, 0xC0, 0xF0, 255},
-                                          UIColor{0x4A, 0x4A, 0x4A, 255} });
-            b.SetStateColor(PropertyNames::kText,
-                            UIStateColor{ UIColor{0xE8, 0xE8, 0xE8, 255},
-                                          UIColor{0xFF, 0xFF, 0xFF, 255},
-                                          UIColor{0xFF, 0xFF, 0xFF, 255},
-                                          UIColor{0x90, 0x90, 0x90, 255} });
-            b.SetBool(PropertyNames::kBorderVisible, 1);
-            b.SetBool(PropertyNames::kTransparent, 0);
-        };
-        styleSlotButton(m_slotEditBtn);
-        styleSlotButton(m_slotPropBtn);
-        styleSlotButton(m_slotAddBtn);
-        styleSlotButton(m_slotClearBtn);
-        styleSlotButton(m_slotCloseBtn);
+        for (Control* b : { &m_slotEditBtn, &m_slotPropBtn, &m_slotAddBtn,
+                            &m_slotClearBtn, &m_slotCloseBtn })
+            if (b->IsValid()) DialogStyle::styleButton(*b, DialogStyle::kLargeFontSize);
         if (m_slotTargetCombo.IsValid()) m_slotDlg.AddChild(m_slotTargetCombo);
         if (m_slotHint.IsValid()) m_slotDlg.AddChild(m_slotHint);
         if (m_slotEditBtn.IsValid()) m_slotDlg.AddChild(m_slotEditBtn);
@@ -25546,6 +32147,19 @@ bool CanvasPane::applyRawJsonText(const std::string& text, const std::string& ta
 // F4.6：事件生成代码编辑——函数体 + 头文件包含（随工程保存/导出/撤销 ✓）
 void CanvasPane::ShowTooltipCodeDialog(const std::string& handler) {
     if (!m_ui || m_previewMode || handler.empty()) return;
+    if (m_hasProject) {
+        std::string err;
+        if (!projectCallbackEntryValid(handler, "tooltip", err)) {
+            setStatusHint(u8"回调入口 broken：" + err);
+            std::printf("[CanvasPane] tooltip code broken: %s\n", err.c_str());
+            return;
+        }
+        const std::string file = normalizeRelativePath(
+            m_callbackEntries[handler].value("file", std::string()));
+        if (!OpenCodeEditor(file, handler)) return;
+        setStatusHint(u8"代码编辑器：已定位 Tooltip 回调 " + handler);
+        return;
+    }
     const std::string includes =
         m_handlerIncludes.empty() ? std::string("#include <stdio.h>") : m_handlerIncludes;
     std::string body;
@@ -25559,7 +32173,7 @@ void CanvasPane::ShowTooltipCodeDialog(const std::string& handler) {
             "    (void)ctx;\n"
             "    return NULL;\n";
     }
-    m_codeEditor.Open(m_ui, /*showTop=*/true, includes, body,
+    m_handlerCodeEditor.Open(m_ui, /*showTop=*/true, includes, body,
                       [this, handler](const std::string& top, const std::string& b) {
                           applyHandlerCodeText(handler, top, b);
                           return true;
@@ -25570,13 +32184,26 @@ void CanvasPane::ShowTooltipCodeDialog(const std::string& handler) {
 
 void CanvasPane::ShowHandlerCodeDialog(const std::string& handler) {
     if (!m_ui || m_previewMode || handler.empty()) return;
+    if (m_hasProject) {
+        std::string err;
+        if (!projectCallbackEntryValid(handler, "event", err)) {
+            setStatusHint(u8"回调入口 broken：" + err);
+            std::printf("[CanvasPane] handler code broken: %s\n", err.c_str());
+            return;
+        }
+        const std::string file = normalizeRelativePath(
+            m_callbackEntries[handler].value("file", std::string()));
+        if (!OpenCodeEditor(file, handler)) return;
+        setStatusHint(u8"代码编辑器：已定位回调 " + handler);
+        return;
+    }
     const std::string includes =
         m_handlerIncludes.empty() ? std::string("#include <stdio.h>") : m_handlerIncludes;
     std::string body;
     auto it = m_handlerBodies.find(handler);
     if (it != m_handlerBodies.end() && !it->second.empty()) body = it->second;
     else body = "    // TODO: 实现 " + handler + "\n    (void)ctl;\n    (void)user;\n";
-    m_codeEditor.Open(m_ui, /*showTop=*/true, includes, body,
+    m_handlerCodeEditor.Open(m_ui, /*showTop=*/true, includes, body,
                       [this, handler](const std::string& top, const std::string& b) {
                           applyHandlerCodeText(handler, top, b);
                           return true;
@@ -25585,9 +32212,21 @@ void CanvasPane::ShowHandlerCodeDialog(const std::string& handler) {
     setStatusHint(u8"编辑事件代码（函数体）：" + handler);
 }
 
+void CanvasPane::DragCodeEditor(float x, float y, bool down) {
+    if (m_codeEditorProjectOpen && m_codeEditor.IsOpen()) {
+        m_codeEditor.Drag(x, y, down);
+        return;
+    }
+    m_handlerCodeEditor.Drag(x, y, down);
+}
+
 void CanvasPane::applyHandlerCodeText(const std::string& handler, const std::string& includes,
                                       const std::string& bodyIn) {
     if (handler.empty()) return;
+    if (m_hasProject) {
+        setStatusHint(u8"工程模式不再写入旧 handlerBodies，请使用代码编辑器保存源码");
+        return;
+    }
     std::string inc = includes;
     while (!inc.empty() && (inc.back() == '\n' || inc.back() == ' ' || inc.back() == '\r'))
         inc.pop_back();
@@ -25723,6 +32362,61 @@ static void applyComponentPartOverrides(nlohmann::json& tmpl,
     }
 }
 
+// CR20261216001：模板根自有 scale（JSON 对象 x/y，缺省 1；非有限/<=0 回落 1）
+static void ghostTemplateRootScale(const nlohmann::json& tmpl, float& sx, float& sy) {
+    sx = 1.0f;
+    sy = 1.0f;
+    if (!tmpl.is_object() || !tmpl.contains("scale") || !tmpl["scale"].is_object()) return;
+    const auto& sc = tmpl["scale"];
+    const float x = sc.value("x", 1.0f);
+    const float y = sc.value("y", 1.0f);
+    if (std::isfinite(x) && x > 0.0f) sx = x;
+    if (std::isfinite(y) && y > 0.0f) sy = y;
+}
+
+// Plan A 口径：仅 panel 模板根 + 有限正数 rect.w/h 启用整体缩放（与引擎 instantiateComponent 一致）
+static bool ghostTemplateDesignSize(const nlohmann::json& tmpl, float& dw, float& dh) {
+    if (!tmpl.is_object()) return false;
+    if (tmpl.value("type", std::string()) != "panel") return false;
+    if (!tmpl.contains("rect") || !tmpl["rect"].is_object()) return false;
+    const auto& r = tmpl["rect"];
+    if (!r.contains("w") || !r.contains("h") || !r["w"].is_number() || !r["h"].is_number())
+        return false;
+    dw = r["w"].get<float>();
+    dh = r["h"].get<float>();
+    return std::isfinite(dw) && std::isfinite(dh) && dw > 0.0f && dh > 0.0f;
+}
+
+// 幽灵根逻辑尺寸/缩放：合法 panel 模板 D + t×s_d；旧数据回退为 R + t（与引擎旧路径一致）
+static void ghostRootGeometry(const nlohmann::json& tmpl, float rw, float rh,
+                              float& lw, float& lh, float& sx, float& sy) {
+    float tx = 1.0f, ty = 1.0f, dw = 0.0f, dh = 0.0f;
+    ghostTemplateRootScale(tmpl, tx, ty);
+    if (ghostTemplateDesignSize(tmpl, dw, dh)) {
+        lw = dw;
+        lh = dh;
+        const float fw = (std::isfinite(rw) && rw > 0.0f) ? rw : dw;
+        const float fh = (std::isfinite(rh) && rh > 0.0f) ? rh : dh;
+        sx = tx * (fw / dw);
+        sy = ty * (fh / dh);
+    } else {
+        lw = (std::isfinite(rw) && rw > 0.0f) ? rw : 0.0f;
+        lh = (std::isfinite(rh) && rh > 0.0f) ? rh : 0.0f;
+        sx = tx;
+        sy = ty;
+    }
+    if (!(std::isfinite(sx) && sx > 0.0f)) sx = 1.0f;
+    if (!(std::isfinite(sy) && sy > 0.0f)) sy = 1.0f;
+}
+
+// 幽灵重建签名：仅模板/类型/props/parts 变化才重建；实例尺寸变化走原地 scale 更新
+static size_t componentGhostSig(size_t compHash, const std::string& name,
+                                const nlohmann::json& pv, const nlohmann::json& partsVal) {
+    return compHash ^ (std::hash<std::string>{}(name) << 1) ^
+           (std::hash<std::string>{}(pv.dump()) << 2) ^
+           (std::hash<std::string>{}(partsVal.dump()) << 3);
+}
+
 std::string CanvasPane::buildGhostNode(const nlohmann::json& raw, const std::string& parentId,
                                        const std::string& owner, const nlohmann::json& props,
                                        int depth, bool rootOverride, float rootW, float rootH,
@@ -25732,8 +32426,16 @@ std::string CanvasPane::buildGhostNode(const nlohmann::json& raw, const std::str
     substituteGhostJson(j, props);
     j.erase("events");
     const std::string type = j.value("type", std::string("panel"));
+    float ghostRootScaleX = 1.0f, ghostRootScaleY = 1.0f;
+    float nodeScaleX = 1.0f, nodeScaleY = 1.0f;
+    ghostTemplateRootScale(j, nodeScaleX, nodeScaleY);
     auto rectOf = [&](float& x, float& y, float& w, float& h) {
-        if (rootOverride) { x = 0.0f; y = 0.0f; w = rootW; h = rootH; return; }
+        if (rootOverride) {
+            ghostRootGeometry(j, rootW, rootH, w, h, ghostRootScaleX, ghostRootScaleY);
+            x = 0.0f;
+            y = 0.0f;
+            return;
+        }
         const auto r = j.value("rect", nlohmann::json::object());
         x = r.value("x", 0.0f); y = r.value("y", 0.0f);
         w = r.value("w", 0.0f); h = r.value("h", 0.0f);
@@ -25809,6 +32511,13 @@ std::string CanvasPane::buildGhostNode(const nlohmann::json& raw, const std::str
     m_items.push_back({ std::move(model), ctl, parentId });
     m_viewport->SetControlId(ctl, nid);
     const size_t selfIdx = m_items.size() - 1;
+    auto applyGhostScale = [&]() {
+        if (!m_items[selfIdx].ctl.IsValid()) return;
+        if (rootOverride)
+            m_items[selfIdx].ctl.SetScale(ghostRootScaleX, ghostRootScaleY);
+        else if (j.contains("scale") && j["scale"].is_object())
+            m_items[selfIdx].ctl.SetScale(nodeScaleX, nodeScaleY);
+    };
     if (type == "tab-control") {
         nlohmann::json tabs = m_items[selfIdx].model->props.extended.value(
             "tabs", nlohmann::json::array());
@@ -25827,9 +32536,11 @@ std::string CanvasPane::buildGhostNode(const nlohmann::json& raw, const std::str
             }
         if (!out.empty()) m_items[selfIdx].model->props.extended["tabs"] = out;
         applyModelToEngine(m_items[selfIdx]);
+        applyGhostScale();
         return nid;
     }
     applyModelToEngine(m_items[selfIdx]);
+    applyGhostScale();
     if (j.contains("children") && j["children"].is_array())
         for (const auto& ch : j["children"])
             buildGhostNode(ch, nid, owner, props, depth + 1, false, 0.0f, 0.0f, stack);
@@ -25922,11 +32633,8 @@ void CanvasPane::expandComponentGhosts(const std::string& instanceId) {
             m_ghostFallback[instanceId] = lb;
         }
     }
-    m_ghostSig[instanceId] = std::hash<std::string>{}(m_components.dump()) ^
-        (std::hash<std::string>{}(name) << 1) ^
-        (std::hash<std::string>{}(pv.dump()) << 2) ^
-        (std::hash<std::string>{}(partsVal.dump()) << 3) ^
-        (std::hash<std::string>{}(std::to_string((int)iw) + "x" + std::to_string((int)ih)) << 4);
+    m_ghostSig[instanceId] = componentGhostSig(
+        std::hash<std::string>{}(m_components.dump()), name, pv, partsVal);
 }
 
 void CanvasPane::expandAllComponentGhosts() {
@@ -25937,6 +32645,37 @@ void CanvasPane::expandAllComponentGhosts() {
             ids.push_back(it.model->props.id);
     m_ghostSig.clear();
     for (const auto& id : ids) expandComponentGhosts(id);
+}
+
+// CR20261216001：实例 R / 模板 D / 模板根 t 变化时原地更新幽灵根逻辑 rect 与 scale，
+// 不重建子树（嵌套组件后代经引擎 refreshScaleWith 自动相乘；模板/props/parts 变化仍走重建）。
+bool CanvasPane::updateComponentGhostRoot(const std::string& instanceId) {
+    if (!m_viewport) return false;
+    PlacedControl* inst = placedById(instanceId);
+    if (!inst || !inst->model || !isComponentType(inst->model->props.type) ||
+        inst->model->props.extended.contains("_compGhost"))
+        return false;
+    PlacedControl* root = nullptr;
+    for (auto& g : m_items)
+        if (g.parentId == instanceId && g.model &&
+            g.model->props.extended.contains("_compGhost")) {
+            root = &g;
+            break;
+        }
+    if (!root) return false;
+    const std::string& name = inst->model->props.type;
+    nlohmann::json tmpl = m_components.contains(name)
+        ? m_components[name].value("template", nlohmann::json::object())
+        : nlohmann::json::object();
+    float lw = 0.0f, lh = 0.0f, sx = 1.0f, sy = 1.0f;
+    ghostRootGeometry(tmpl, inst->model->props.rect.w, inst->model->props.rect.h,
+                      lw, lh, sx, sy);
+    root->model->props.rect = SRect{ 0.0f, 0.0f, lw, lh };
+    if (root->ctl.IsValid()) {
+        root->ctl.SetRect(0.0f, 0.0f, lw, lh);
+        root->ctl.SetScale(sx, sy);
+    }
+    return true;
 }
 
 void CanvasPane::tickComponentGhosts() {
@@ -25952,11 +32691,7 @@ void CanvasPane::tickComponentGhosts() {
         alive.insert(id);
         const auto pv = it.model->props.extended.value("props", nlohmann::json::object());
         const auto partsVal = it.model->props.extended.value("parts", nlohmann::json::object());
-        const size_t sig = compHash ^ (std::hash<std::string>{}(it.model->props.type) << 1) ^
-            (std::hash<std::string>{}(pv.dump()) << 2) ^
-            (std::hash<std::string>{}(partsVal.dump()) << 3) ^
-            (std::hash<std::string>{}(std::to_string((int)it.model->props.rect.w) + "x" +
-                                      std::to_string((int)it.model->props.rect.h)) << 4);
+        const size_t sig = componentGhostSig(compHash, it.model->props.type, pv, partsVal);
         bool have = false;
         for (auto& g : m_items)
             if (g.parentId == id && g.model && g.model->props.extended.contains("_compGhost")) {
@@ -25968,16 +32703,7 @@ void CanvasPane::tickComponentGhosts() {
             want.emplace_back(id, sig);
             continue;
         }
-        for (auto& g : m_items)
-            if (g.parentId == id && g.model && g.model->props.extended.contains("_compGhost")) {
-                auto& r = g.model->props.rect;
-                const float w = it.model->props.rect.w, h = it.model->props.rect.h;
-                if (r.x != 0 || r.y != 0 || r.w != w || r.h != h) {
-                    r = { 0, 0, w, h };
-                    if (g.ctl.IsValid()) g.ctl.SetRect(0, 0, w, h);
-                }
-                break;
-            }
+        updateComponentGhostRoot(id);
     }
     for (auto sit = m_ghostSig.begin(); sit != m_ghostSig.end();) {
         if (!alive.count(sit->first)) {
@@ -26025,12 +32751,15 @@ bool CanvasPane::createComponentFromSelection(const std::string& name,
         for (auto& c : layout["controls"])
             if ((found = findNode(c))) break;
     if (!found) return false;
-    // 非容器根 → 包一层透明 Panel（组件模板根统一为容器，内部可继续放置控件 ✗）
+    // CR20261216001：非 panel 模板根统一包一层透明 Panel（含 TabControl/WinFrame 等容器根），
+    // 保证首版 Plan A（仅 panel 模板根启用整体缩放）对设计器创建的所有组件生效
     const std::string ttype = tmpl.value("type", std::string());
-    if (!isContainerType(ttype)) {
+    if (ttype != "panel") {
         const nlohmann::json tr = tmpl.value("rect", nlohmann::json::object());
-        const float tw = tr.value("w", 120.0f);
-        const float th = tr.value("h", 32.0f);
+        float tw = tr.value("w", 120.0f);
+        float th = tr.value("h", 32.0f);
+        if (!(std::isfinite(tw) && tw > 0.0f)) tw = 120.0f;
+        if (!(std::isfinite(th) && th > 0.0f)) th = 32.0f;
         nlohmann::json child = tmpl;
         child["rect"] = { { "x", 0.0f }, { "y", 0.0f }, { "w", tw }, { "h", th } };
         tmpl = {
@@ -26087,7 +32816,9 @@ void CanvasPane::ConfirmDeleteComponent(const std::string& name) {
     if (!m_confirmDlg.IsValid()) {
         m_confirmDlg = m_ui->CreateDialog(u8"删除", u8"取消", 0, 0, 480, 170);
         if (!m_confirmDlg.IsValid()) return;
-        m_confirmLabel = m_ui->CreateLabel(u8"", 15.0f, 20, 30, 440, 100);
+        DialogStyle::styleDialogChrome(m_ui, m_confirmDlg);
+        m_confirmLabel = m_ui->CreateLabel(u8"", 16.0f, 20, 30, 440, 100);
+        DialogStyle::styleLabel(m_confirmLabel);
         if (m_confirmLabel.IsValid()) m_confirmDlg.AddChild(m_confirmLabel);
         m_confirmDlg.SetCallback(PropertyNames::kEventClose, [this](const Event& e) {
             if (e.GetCloseResult() != 1) return;
@@ -26097,7 +32828,7 @@ void CanvasPane::ConfirmDeleteComponent(const std::string& name) {
     m_compDeleteName = name;
     if (m_confirmLabel.IsValid())
         m_confirmLabel.SetString(PropertyNames::kCaption,
-                                 u8"删除组件 " + name + u8" 及其全部实例？\n此操作可撤销。");
+                                 wrapDialogText(u8"删除组件 " + name + u8" 及其全部实例？\n此操作可撤销。", 26));
     m_confirmDlg.SetBool(PropertyNames::kVisible, 1);
 }
 
@@ -26232,7 +32963,7 @@ static std::string wrapDialogText(const std::string& text, size_t width) {
 
 void CanvasPane::ShowMessageDialog(const std::string& msg) {
     if (!m_ui) return;
-    const std::string wrapped = wrapDialogText(msg, 38);
+    const std::string wrapped = wrapDialogText(msg, 30);
     int lines = 1;
     for (char c : wrapped)
         if (c == '\n') ++lines;
@@ -26241,7 +32972,9 @@ void CanvasPane::ShowMessageDialog(const std::string& msg) {
     if (!m_msgDlg.IsValid()) {
         m_msgDlg = m_ui->CreateDialog(u8"知道了", u8"关闭", 0, 0, W, H);
         if (!m_msgDlg.IsValid()) return;
-        m_msgLabel = m_ui->CreateLabel(u8"", 15.0f, 20, 28, W - 40, H - 60);
+        DialogStyle::styleDialogChrome(m_ui, m_msgDlg);
+        m_msgLabel = m_ui->CreateLabel(u8"", 16.0f, 20, 28, W - 40, H - 76);
+        DialogStyle::styleLabel(m_msgLabel);
         if (m_msgLabel.IsValid()) m_msgDlg.AddChild(m_msgLabel);
         if (void* ch = m_msgDlg.GetPtr(PropertyNames::kCancelButton)) {
             Control cb = m_ui->FromHandle(ch);
@@ -26252,7 +32985,7 @@ void CanvasPane::ShowMessageDialog(const std::string& msg) {
     // 通知/提示弹窗统一居中（Popup::setRect 会切回 Absolute，须在 SetRect 后再设）
     m_msgDlg.SetEnum(PropertyNames::kCenteredMode, PropertyNames::kCentered);
     if (m_msgLabel.IsValid()) {
-        m_msgLabel.SetRect(20, 28, W - 40, H - 60);
+        m_msgLabel.SetRect(20, 28, W - 40, H - 76);
         m_msgLabel.SetString(PropertyNames::kCaption, wrapped);
     }
     m_msgDlg.SetBool(PropertyNames::kVisible, 0);
@@ -26310,8 +33043,10 @@ void CanvasPane::ensureCompBar() {
 
 void CanvasPane::setCompBarVisible(bool on, const std::string& name) {
     ensureCompBar();
+    m_compBarOn = on;
     m_compBarH = on ? 36.0f : 0.0f;
-    if (m_compBar.IsValid()) m_compBar.SetBool(PropertyNames::kVisible, on ? 1 : 0);
+    if (m_compBar.IsValid())
+        m_compBar.SetBool(PropertyNames::kVisible, (on && m_workspaceCanvasActive) ? 1 : 0);
     if (m_compBarLabel.IsValid())
         m_compBarLabel.SetString(PropertyNames::kCaption,
                                  on ? (u8"组件编辑：" + name) : std::string());
@@ -26403,13 +33138,16 @@ void CanvasPane::ShowColorExprDialog(const std::string& id, const std::string& p
     if (!m_exprDlg.IsValid()) {
         m_exprDlg = m_ui->CreateDialog(u8"确定", u8"取消", 0, 0, 440, 152);
         if (!m_exprDlg.IsValid()) return;
+        DialogStyle::styleDialogChrome(m_ui, m_exprDlg);
         m_exprLabel = m_ui->CreateLabel(u8"颜色表达式（如 {{bgColor}}；留空恢复取色）",
-                                        15.0f, 20, 26, 400, 24);
+                                        16.0f, 20, 24, 400, 28);
+        DialogStyle::styleLabel(m_exprLabel);
         if (m_exprLabel.IsValid()) {
             m_exprLabel.SetBool(PropertyNames::kVisible, 1);
             m_exprDlg.AddChild(m_exprLabel);
         }
-        m_exprEdit = m_ui->CreateEditBox(20, 62, 400, 28);
+        m_exprEdit = m_ui->CreateEditBox(20, 60, 400, 30);
+        DialogStyle::styleInput(m_exprEdit);
         if (m_exprEdit.IsValid()) m_exprDlg.AddChild(m_exprEdit);
         m_exprDlg.SetCallback(PropertyNames::kEventClose, [this](const Event& e) {
             if (e.GetCloseResult() != 1) return;
@@ -26532,7 +33270,7 @@ void CanvasPane::refreshComponentPartSummary() {
         }
     }
     m_compPartsSummary.SetString(PropertyNames::kCaption,
-                                 text.empty() ? u8"（未声明部件）" : (u8"已声明：" + text));
+                                 wrapDialogText(text.empty() ? u8"（未声明部件）" : (u8"已声明：" + text), 30));
 }
 
 void CanvasPane::loadComponentPartEditor(int index) {
@@ -26716,19 +33454,23 @@ void CanvasPane::ShowComponentPartsDialog() {
         return;
     }
     if (!m_compPartsDlg.IsValid()) {
-        m_compPartsDlg = m_ui->CreateDialog(u8"完成", u8"取消", 0, 0, 560, 430);
+        m_compPartsDlg = m_ui->CreateDialog(u8"完成", u8"取消", 0, 0, 560, 640);
         if (!m_compPartsDlg.IsValid()) return;
+        DialogStyle::styleDialogChrome(m_ui, m_compPartsDlg);
         auto addLabel = [&](const char* text, float x, float y, float w) {
-            auto lb = m_ui->CreateLabel(text, 14.0f, x, y, w, 22);
+            auto lb = m_ui->CreateLabel(text, 16.0f, x, y, w, 26);
+            DialogStyle::styleLabel(lb);
             if (lb.IsValid()) m_compPartsDlg.AddChild(lb);
         };
-        addLabel(u8"目标子控件", 20, 20, 130);
-        m_compPartsChild = m_ui->CreateComboBox(150, 18, 370, 28);
+        addLabel(u8"目标子控件", 20, 19, 130);
+        m_compPartsChild = m_ui->CreateComboBox(150, 17, 370, 30);
+        DialogStyle::styleInput(m_compPartsChild);
         if (m_compPartsChild.IsValid()) m_compPartsDlg.AddChild(m_compPartsChild);
-        addLabel(u8"部件名称", 20, 60, 130);
+        addLabel(u8"部件名称", 20, 58, 130);
         m_compPartsName = m_ui->CreateEditBox(150, 55, 370, kDlgEditH);
+        DialogStyle::styleInput(m_compPartsName);
         if (m_compPartsName.IsValid()) m_compPartsDlg.AddChild(m_compPartsName);
-        addLabel(u8"允许字段", 20, 100, 130);
+        addLabel(u8"允许字段", 20, 98, 130);
         if (m_compPartsCheckFields.empty()) {
             for (const auto& t : m_partTypeInfos)
                 for (const auto& f : t.fields)
@@ -26741,23 +33483,27 @@ void CanvasPane::ShowComponentPartsDialog() {
         for (int i = 0; i < (int)m_compPartsCheckFields.size(); ++i) {
             Control cb = m_ui->CreateCheckBox(m_compPartsCheckFields[(size_t)i].c_str(),
                                               150 + (i % 2) * 190,
-                                              100 + (i / 2) * 30, 175, 26);
+                                              100 + (i / 2) * 30, 175, 28);
             if (cb.IsValid()) {
+                DialogStyle::styleInput(cb);
                 cb.SetBool(PropertyNames::kTriState, false);
                 m_compPartsDlg.AddChild(cb);
                 m_compPartsChecks.push_back(cb);
             }
         }
-        m_compPartsSummary = m_ui->CreateLabel(u8"", 13.0f, 20, 256, 520, 66);
+        m_compPartsSummary = m_ui->CreateLabel(u8"", 16.0f, 20, 496, 520, 76);
+        DialogStyle::styleLabel(m_compPartsSummary);
         if (m_compPartsSummary.IsValid()) m_compPartsDlg.AddChild(m_compPartsSummary);
-        Control save = m_ui->CreateButton(u8"保存部件", 150, 335, 120, 30);
+        Control save = m_ui->CreateButton(u8"保存部件", 150, 580, 120, 30);
+        DialogStyle::styleButton(save);
         if (save.IsValid()) {
             save.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
                 saveComponentPartFromEditor();
             });
             m_compPartsDlg.AddChild(save);
         }
-        Control del = m_ui->CreateButton(u8"删除部件", 290, 335, 120, 30);
+        Control del = m_ui->CreateButton(u8"删除部件", 290, 580, 120, 30);
+        DialogStyle::styleButton(del);
         if (del.IsValid()) {
             del.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
                 deleteComponentPartFromEditor();
@@ -26977,8 +33723,11 @@ void CanvasPane::ShowCreateComponentDialog() {
     if (!m_compDlg.IsValid()) {
         m_compDlg = m_ui->CreateDialog(u8"创建", u8"取消", 0, 0, 460, 170);
         if (!m_compDlg.IsValid()) return;
-        auto lb = m_ui->CreateLabel(u8"组件名", 16.0f, 20, 30, 90, 26);
+        DialogStyle::styleDialogChrome(m_ui, m_compDlg);
+        auto lb = m_ui->CreateLabel(u8"组件名", 16.0f, 20, 29, 90, 28);
+        DialogStyle::styleLabel(lb);
         m_compDlgName = m_ui->CreateEditBox(120, 27, 320, kDlgEditH);
+        DialogStyle::styleInput(m_compDlgName);
         if (!m_compDlgName.IsValid()) return;
         m_compDlg.AddChild(lb);
         m_compDlg.AddChild(m_compDlgName);

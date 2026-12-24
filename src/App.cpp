@@ -7,6 +7,7 @@
 
 #include "Designer/CanvasPane.h"
 #include "Designer/ControlModel.h"
+#include "Designer/DialogStyle.h"
 #include "Designer/LogFile.h"
 
 #include "UICornerstone.h"
@@ -75,12 +76,129 @@ std::string wideToUtf8(const wchar_t* w) {
 // 对话框记忆目录配置文件（exe 同目录；F5.4 最近文件规划复用同一配置）
 constexpr const char* kSettingsFileName = "designer_settings.json";
 
+// 设计 21 阶段 2：退出确认对话框布局（具名常量，避免魔鬼数字）
+constexpr float kExitConfirmDlgW = 620.0f;
+constexpr float kExitConfirmDlgH = 320.0f;
+constexpr float kExitConfirmLabelX = 20.0f;
+constexpr float kExitConfirmLabelY = 18.0f;
+constexpr float kExitConfirmLabelW = 580.0f;
+constexpr float kExitConfirmLabelH = 226.0f;
+constexpr float kExitConfirmBtnY = 262.0f;
+constexpr float kExitConfirmBtnW = 160.0f;
+constexpr float kExitConfirmBtnH = 32.0f;
+constexpr float kExitConfirmBtnGap = 12.0f;
+constexpr float kExitConfirmSaveBtnX = 58.0f;
+constexpr float kExitConfirmDiscardBtnX =
+    kExitConfirmSaveBtnX + kExitConfirmBtnW + kExitConfirmBtnGap;
+constexpr float kExitConfirmCancelBtnX =
+    kExitConfirmDiscardBtnX + kExitConfirmBtnW + kExitConfirmBtnGap;
+constexpr float kExitConfirmLabelFontSize = 16.0f;
+constexpr int kAutoProbeDialogWaitFrames = 60;
+constexpr int kAutoProbeAbortCleanupFrames = 2;
+constexpr int kAutoProbeDeadlineSeconds = 15;
+constexpr int kAuto6DeadlineSeconds = 45;   // auto=6 单模态联动步骤更多，Debug 慢速帧/磁盘抖动下留足余量
+constexpr int kProbeKeyF5 = 62;       // SDL_SCANCODE_F5
+constexpr int kProbeKeyZ = 29;        // SDL_SCANCODE_Z
+constexpr int kProbeKeyY = 28;        // SDL_SCANCODE_Y
+constexpr int kProbeKeyJ = 13;        // SDL_SCANCODE_J
+constexpr int kProbeKeyLCtrl = 224;   // SDL_SCANCODE_LCTRL
+constexpr int kProbeKeyEscape = 0x1B;
+constexpr int kAuto6EscSettleFrames = 3;
+constexpr const char* kAuto6EventsLocal = "/* stage2_auto6_events_local */";
+constexpr const char* kAuto6EventsExternal = "/* stage2_auto6_events_external */";
+constexpr const char* kAuto6MainLocal = "/* stage2_auto6_main_local */";
+constexpr const char* kAuto6MainExternal = "/* stage2_auto6_main_external */";
+
+#ifdef _WIN32
+constexpr const wchar_t* kMainWndAppProp = L"CornerstoneDesigner.App";
+constexpr const wchar_t* kMainWndPrevProcProp = L"CornerstoneDesigner.PrevWndProc";
+#endif
+
 }  // namespace
 
 namespace Designer {
 
+// 设计 21 阶段 2：主窗口 WndProc 子类化（仅拦截 WM_CLOSE，不占用 GWLP_USERDATA；
+// App*/原 WndProc 经 SetPropW/GetPropW 保存，shutdown/析构恢复原 WndProc 并清属性）。
+struct AppMainWindowHook {
+    static void install(App& app);
+    static void uninstall(App& app);
+#ifdef _WIN32
+    static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+#endif
+};
+
+#ifdef _WIN32
+LRESULT CALLBACK AppMainWindowHook::wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_CLOSE) {
+        if (App* app = static_cast<App*>(GetPropW(hwnd, kMainWndAppProp)))
+            app->m_wndProcCloseRequested = true;
+        return 0;   // 仅置宿主标志，下一帧主循环统一处理退出请求
+    }
+    WNDPROC prev = reinterpret_cast<WNDPROC>(GetPropW(hwnd, kMainWndPrevProcProp));
+    if (prev) return CallWindowProcW(prev, hwnd, msg, wp, lp);
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+#endif
+
+void AppMainWindowHook::install(App& app) {
+#ifdef _WIN32
+    if (app.m_mainWndProcHooked) return;
+    if (!app.m_sdl.getWindowProperties || !app.m_sdl.getPointerProperty) return;
+    void* win = app.m_sdl.mainWin ? app.m_sdl.mainWin : app.m_sdl.windowHandle();
+    if (!win) return;
+    const unsigned props = app.m_sdl.getWindowProperties(win);
+    if (!props) return;
+    void* hwnd = app.m_sdl.getPointerProperty(props, "SDL.window.win32.hwnd", nullptr);
+    if (!hwnd) return;
+    HWND h = static_cast<HWND>(hwnd);
+    if (!IsWindow(h)) return;
+    const LONG_PTR prev = GetWindowLongPtrW(h, GWLP_WNDPROC);
+    if (!prev) return;
+    if (!SetPropW(h, kMainWndAppProp, static_cast<HANDLE>(&app))) return;
+    if (!SetPropW(h, kMainWndPrevProcProp, reinterpret_cast<HANDLE>(prev))) {
+        RemovePropW(h, kMainWndAppProp);
+        return;
+    }
+    SetLastError(0);
+    const LONG_PTR old = SetWindowLongPtrW(h, GWLP_WNDPROC,
+                                           reinterpret_cast<LONG_PTR>(&AppMainWindowHook::wndProc));
+    if (!old && GetLastError() != 0) {
+        RemovePropW(h, kMainWndAppProp);
+        RemovePropW(h, kMainWndPrevProcProp);
+        return;
+    }
+    app.m_mainHwnd = hwnd;
+    app.m_prevMainWndProc = reinterpret_cast<void*>(prev);
+    app.m_mainWndProcHooked = true;
+    std::printf("[App] main window WM_CLOSE hook installed\n");
+#else
+    (void)app;
+#endif
+}
+
+void AppMainWindowHook::uninstall(App& app) {
+#ifdef _WIN32
+    if (!app.m_mainWndProcHooked) return;
+    HWND h = static_cast<HWND>(app.m_mainHwnd);
+    if (h && IsWindow(h)) {
+        WNDPROC prev = reinterpret_cast<WNDPROC>(app.m_prevMainWndProc);
+        if (prev) SetWindowLongPtrW(h, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(prev));
+        RemovePropW(h, kMainWndAppProp);
+        RemovePropW(h, kMainWndPrevProcProp);
+    }
+    app.m_mainWndProcHooked = false;
+    app.m_mainHwnd = nullptr;
+    app.m_prevMainWndProc = nullptr;
+#else
+    (void)app;
+#endif
+}
+
 App::App() = default;
-App::~App() = default;
+App::~App() {
+    AppMainWindowHook::uninstall(*this);
+}
 
 // ───────────────────────── SDL3 动态解析（窗口 API）─────────────────────────
 
@@ -100,6 +218,9 @@ bool App::SdlApi::load() {
     getMouseFocus = reinterpret_cast<void*(*)()>(GetProcAddress((HMODULE)dll, "SDL_GetMouseFocus"));
     getKeyboardFocus = reinterpret_cast<void*(*)()>(GetProcAddress((HMODULE)dll, "SDL_GetKeyboardFocus"));
     getKeyboardState = reinterpret_cast<const unsigned char*(*)(int*)>(GetProcAddress((HMODULE)dll, "SDL_GetKeyboardState"));
+    getWindowProperties = reinterpret_cast<unsigned(*)(void*)>(GetProcAddress((HMODULE)dll, "SDL_GetWindowProperties"));
+    getPointerProperty = reinterpret_cast<void*(*)(unsigned, const char*, void*)>(
+        GetProcAddress((HMODULE)dll, "SDL_GetPointerProperty"));
     createSystemCursor = reinterpret_cast<void*(*)(int)>(GetProcAddress((HMODULE)dll, "SDL_CreateSystemCursor"));
     setCursor = reinterpret_cast<void*(*)(void*)>(GetProcAddress((HMODULE)dll, "SDL_SetCursor"));
     destroyCursor = reinterpret_cast<void(*)(void*)>(GetProcAddress((HMODULE)dll, "SDL_DestroyCursor"));
@@ -112,6 +233,9 @@ bool App::SdlApi::load() {
     getMouseFocus = reinterpret_cast<void*(*)()>(dlsym(dll, "SDL_GetMouseFocus"));
     getKeyboardFocus = reinterpret_cast<void*(*)()>(dlsym(dll, "SDL_GetKeyboardFocus"));
     getKeyboardState = reinterpret_cast<const unsigned char*(*)(int*)>(dlsym(dll, "SDL_GetKeyboardState"));
+    getWindowProperties = reinterpret_cast<unsigned(*)(void*)>(dlsym(dll, "SDL_GetWindowProperties"));
+    getPointerProperty = reinterpret_cast<void*(*)(unsigned, const char*, void*)>(
+        dlsym(dll, "SDL_GetPointerProperty"));
     createSystemCursor = reinterpret_cast<void*(*)(int)>(dlsym(dll, "SDL_CreateSystemCursor"));
     setCursor = reinterpret_cast<void*(*)(void*)>(dlsym(dll, "SDL_SetCursor"));
     destroyCursor = reinterpret_cast<void(*)(void*)>(dlsym(dll, "SDL_DestroyCursor"));
@@ -138,16 +262,35 @@ bool App::SdlApi::pollMouse(float& x, float& y) {
     return (buttons & 0x01u) != 0;   // SDL_BUTTON_LMASK
 }
 
+// ── 仅 auto=4/5 UI 探针：可控合成键盘状态（正常路径仍读 SDL_GetKeyboardState）──
+void App::SdlApi::clearSyntheticKeys() {
+    for (int i = 0; i < kSyntheticKeyCount; ++i) syntheticKeys[i] = 0;
+}
+
+void App::SdlApi::setSyntheticKey(int scancode, bool down) {
+    if (scancode < 0 || scancode >= kSyntheticKeyCount) return;
+    syntheticKeys[scancode] = down ? 1 : 0;
+}
+
+const unsigned char* App::SdlApi::readKeyboardState(int& numkeys) {
+    numkeys = 0;
+    if (useSyntheticKeyboard) {
+        numkeys = kSyntheticKeyCount;
+        return syntheticKeys;
+    }
+    if (!getKeyboardState) return nullptr;
+    return getKeyboardState(&numkeys);
+}
+
 // Delete 键按下沿（SDL_SCANCODE_DELETE = 76；SDL_GetKeyboardState 返回常驻数组，直接索引）
 bool App::SdlApi::pollDeleteKey() {
     static bool wasDown = false;
-    if (!getKeyboardState) return false;
-    if (mainWindow && getKeyboardFocus && getKeyboardFocus() != mainWindow) {
+    if (!useSyntheticKeyboard && mainWindow && getKeyboardFocus && getKeyboardFocus() != mainWindow) {
         wasDown = false;
         return false;
     }
     int numkeys = 0;
-    const unsigned char* state = getKeyboardState(&numkeys);
+    const unsigned char* state = readKeyboardState(numkeys);
     if (!state || numkeys <= 76) return false;
     const bool down = state[76] != 0;
     const bool edge = down && !wasDown;
@@ -158,13 +301,12 @@ bool App::SdlApi::pollDeleteKey() {
 // F5 键按下沿（SDL_SCANCODE_F5 = 62；预览切换）
 bool App::SdlApi::pollF5Key() {
     static bool wasDown = false;
-    if (!getKeyboardState) return false;
-    if (mainWindow && getKeyboardFocus && getKeyboardFocus() != mainWindow) {
+    if (!useSyntheticKeyboard && mainWindow && getKeyboardFocus && getKeyboardFocus() != mainWindow) {
         wasDown = false;
         return false;
     }
     int numkeys = 0;
-    const unsigned char* state = getKeyboardState(&numkeys);
+    const unsigned char* state = readKeyboardState(numkeys);
     if (!state || numkeys <= 62) return false;
     const bool down = state[62] != 0;
     const bool edge = down && !wasDown;
@@ -175,13 +317,12 @@ bool App::SdlApi::pollF5Key() {
 // Ctrl+Z / Ctrl+Y 按下沿（F2.5 撤销/重做快捷键；每帧调一次保持边沿状态）
 bool App::SdlApi::pollUndoKey() {
     static bool wasDown = false;
-    if (!getKeyboardState) return false;
-    if (mainWindow && getKeyboardFocus && getKeyboardFocus() != mainWindow) {
+    if (!useSyntheticKeyboard && mainWindow && getKeyboardFocus && getKeyboardFocus() != mainWindow) {
         wasDown = false;
         return false;
     }
     int numkeys = 0;
-    const unsigned char* state = getKeyboardState(&numkeys);
+    const unsigned char* state = readKeyboardState(numkeys);
     if (!state || numkeys <= 29) return false;
     const bool ctrl = numkeys > 228 && (state[224] != 0 || state[228] != 0);   // LCTRL/RCTRL
     const bool down = ctrl && state[29] != 0;   // SDL_SCANCODE_Z=29
@@ -192,13 +333,12 @@ bool App::SdlApi::pollUndoKey() {
 
 bool App::SdlApi::pollJsonKey() {
     static bool wasDown = false;
-    if (!getKeyboardState) return false;
-    if (mainWindow && getKeyboardFocus && getKeyboardFocus() != mainWindow) {
+    if (!useSyntheticKeyboard && mainWindow && getKeyboardFocus && getKeyboardFocus() != mainWindow) {
         wasDown = false;
         return false;
     }
     int numkeys = 0;
-    const unsigned char* state = getKeyboardState(&numkeys);
+    const unsigned char* state = readKeyboardState(numkeys);
     if (!state || numkeys <= 13) return false;
     const bool ctrl = numkeys > 228 && (state[224] != 0 || state[228] != 0);   // LCTRL/RCTRL
     const bool down = ctrl && state[13] != 0;   // SDL_SCANCODE_J=13
@@ -209,13 +349,12 @@ bool App::SdlApi::pollJsonKey() {
 
 bool App::SdlApi::pollRedoKey() {
     static bool wasDown = false;
-    if (!getKeyboardState) return false;
-    if (mainWindow && getKeyboardFocus && getKeyboardFocus() != mainWindow) {
+    if (!useSyntheticKeyboard && mainWindow && getKeyboardFocus && getKeyboardFocus() != mainWindow) {
         wasDown = false;
         return false;
     }
     int numkeys = 0;
-    const unsigned char* state = getKeyboardState(&numkeys);
+    const unsigned char* state = readKeyboardState(numkeys);
     if (!state || numkeys <= 28) return false;
     const bool ctrl = numkeys > 228 && (state[224] != 0 || state[228] != 0);
     const bool down = ctrl && state[28] != 0;   // SDL_SCANCODE_Y=28
@@ -257,20 +396,26 @@ bool App::SdlApi::pollMiddle(float& x, float& y) {
 
 // 空格按住态（SDL_SCANCODE_SPACE = 44；空格+左键拖拽平移）
 bool App::SdlApi::pollSpace() {
-    if (!getKeyboardState) return false;
     int numkeys = 0;
-    const unsigned char* state = getKeyboardState(&numkeys);
+    const unsigned char* state = readKeyboardState(numkeys);
     if (!state || numkeys <= 44) return false;
     return state[44] != 0;
 }
 
 // Ctrl 按住态（SDL_SCANCODE_LCTRL = 224 / RCTRL = 228；多选修饰键）
 bool App::SdlApi::pollCtrl() {
-    if (!getKeyboardState) return false;
     int numkeys = 0;
-    const unsigned char* state = getKeyboardState(&numkeys);
+    const unsigned char* state = readKeyboardState(numkeys);
     if (!state || numkeys <= 228) return false;
     return state[224] != 0 || state[228] != 0;
+}
+
+// Shift 按住态（SDL_SCANCODE_LSHIFT = 225 / RSHIFT = 229；组件实例角手柄自由非等比）
+bool App::SdlApi::pollShift() {
+    int numkeys = 0;
+    const unsigned char* state = readKeyboardState(numkeys);
+    if (!state || numkeys <= 229) return false;
+    return state[225] != 0 || state[229] != 0;
 }
 
 void App::SdlApi::unload() {
@@ -398,12 +543,14 @@ bool App::init() {
         m_canvas->SetMouseSource([this](float& x, float& y) { return m_sdl.pollMouse(x, y); });
         m_canvas->SetKeySource([this] { return m_sdl.pollDeleteKey(); });
         m_canvas->SetCtrlSource([this] { return m_sdl.pollCtrl(); });   // P2 多选修饰键
+        m_canvas->SetShiftSource([this] { return m_sdl.pollShift(); }); // 组件角手柄比例锁/右键自由
         m_canvas->SetMiddleSource([this](float& x, float& y) { return m_sdl.pollMiddle(x, y); });
         m_canvas->SetSpaceSource([this] { return m_sdl.pollSpace(); });
         m_canvas->SetZoomChangedFn([this] { syncZoomCombo(); });   // 缩放变化（含滚轮）同步档位
         m_canvas->SetDirtyChangedFn([this] {                       // F5.4：编辑→窗口标题 *
             if (!m_dirty) { m_dirty = true; updateWindowTitle(); }
         });
+        m_canvas->SetSourceDirtyChangedFn([this] { updateWindowTitle(); });
         m_canvas->SetCanvasTree(m_ui->FindControl("tvTree"));
         m_canvas->SetStatusTarget(m_ui->FindControl("statusBar"));   // P1-b 放置目标提示
         m_canvas->SetPropertyPanel(m_ui->FindControl("propertyPanel"));   // Delete 归属判定
@@ -459,6 +606,8 @@ bool App::init() {
             m_sdl.getWindowSize(win, &m_lastWinW, &m_lastWinH);
         }
     }
+    // 设计 21 阶段 2：子类化主窗口 WndProc 拦截 WM_CLOSE（设置宿主标志，下一帧统一处理退出请求）
+    AppMainWindowHook::install(*this);
     // F5.4：最近文件菜单回填 + 窗口标题（项目名 + 未保存 *）
     emitStartupProgress("recent", 85);
     refreshRecentMenu();
@@ -699,7 +848,19 @@ void App::openRecentFile(size_t idx) {
         m_canvas->SetStatusHint("文件不存在，已从最近列表移除");
         return;
     }
-    if (m_canvas->OpenProject(p)) {
+    if (!confirmDiscardSourceChanges("打开工程项目")) return;
+    std::string ext;
+    const size_t dot = p.find_last_of('.');
+    if (dot != std::string::npos) ext = p.substr(dot);
+    for (auto& ch : ext) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    bool ok = false;
+    std::string err;
+    if (ext == ".cdproj") {
+        ok = m_canvas->OpenProjectDocument(p, err);
+    } else {
+        ok = m_canvas->OpenProject(p);
+    }
+    if (ok) {
         // 打开 Recent 时主菜单/子菜单仍在收尾：延迟重建 Recent 子菜单，避免面板闪动。
         recordRecentFile(p, true, true);
         m_pendingRecentRefresh = true;
@@ -707,15 +868,22 @@ void App::openRecentFile(size_t idx) {
         m_dirty = false;
         updateWindowTitle();
         presentCleanFrame();         // 打开后立即呈现新布局，避免旧菜单帧残留
+    } else if (!err.empty()) {
+        m_canvas->SetStatusHint(u8"打开失败：" + err);
     }
 }
 
-// 窗口标题（项目名 + 未保存 *；阶段四 P1 遗留项）
+// 窗口标题（工程名/项目文件名 + 未保存 *；代码编辑器源文件未保存同样计入）
 void App::updateWindowTitle() {
     std::string name = "未命名";
-    if (m_canvas && !m_canvas->ProjectPath().empty())
-        name = std::filesystem::u8path(m_canvas->ProjectPath()).filename().u8string();
-    const std::string t = name + (m_dirty ? " *" : "") + " — CornerstoneDesigner";
+    if (m_canvas) {
+        const std::string dn = m_canvas->ProjectDisplayName();
+        if (!dn.empty()) name = dn;
+        else if (!m_canvas->ProjectPath().empty())
+            name = std::filesystem::u8path(m_canvas->ProjectPath()).filename().u8string();
+    }
+    const bool codeDirty = m_canvas && m_canvas->IsCodeEditorDirty();
+    const std::string t = name + ((m_dirty || codeDirty) ? " *" : "") + " — CornerstoneDesigner";
     if (m_sdl.setWindowTitle && m_sdl.mainWindow) m_sdl.setWindowTitle(m_sdl.mainWindow, t.c_str());
 }
 
@@ -755,6 +923,7 @@ void App::registerActions() {
     }
     const char* actions[] = {
         "onMenuNew", "onMenuOpen", "onMenuSave", "onMenuSaveAs",
+        "onMenuConvertProject", "onMenuCodeEditor",
         "onMenuImportJson", "onMenuExportJson", "onMenuExportCode", "onMenuExportCpp",
         "onMenuExportReport", "onMenuExit",
         "onMenuUndo", "onMenuRedo", "onMenuCopy", "onMenuPaste", "onMenuDelete",
@@ -801,6 +970,8 @@ void App::registerActions() {
     };
     static const wchar_t* kCsdFilter =
         L"CornerstoneDesigner 项目 (*.csd)\0*.csd\0所有文件 (*.*)\0*.*\0";
+    static const wchar_t* kProjectOpenFilter =
+        L"CornerstoneDesigner 工程 (*.cdproj)\0*.cdproj\0CornerstoneDesigner 旧项目 (*.csd)\0*.csd\0所有文件 (*.*)\0*.*\0";
     static const wchar_t* kJsonFilter =
         L"UICornerstone 布局 (*.json)\0*.json\0所有文件 (*.*)\0*.*\0";
     static const wchar_t* kThemeFilter =
@@ -815,29 +986,54 @@ void App::registerActions() {
     };
     for (const char* name : actions) {
         if (std::string(name) == "onMenuExit") {
-            m_ui->RegisterAction(name, guard([this](Control) { m_exitRequested = true; }));
+            m_ui->RegisterAction(name, guard([this](Control) { requestExit(); }));
         } else if (std::string(name) == "onMenuNew") {
             m_ui->RegisterAction(name, guard([this](Control) {
                 if (!m_canvas) return;
-                m_canvas->NewProject();
-                m_dirty = false;   // 新建 = 干净文档（F5.4 标题联动）
-                updateWindowTitle();
+                if (!confirmDiscardSourceChanges("新建工程")) return;
+                openProjectDialog(ProjectDialogMode::New);   // 必须选择 C/C++ 工程类型
             }));
         } else if (std::string(name) == "onMenuOpen") {
             m_ui->RegisterAction(name, guard([this, fileDialog](Control) {
                 if (!m_canvas) return;
-                const std::string p = fileDialog(false, kCsdFilter, L"csd", L"打开项目");
+                if (!confirmDiscardSourceChanges("打开工程/项目")) return;
+                const std::string p = fileDialog(false, kProjectOpenFilter, L"cdproj", L"打开工程/项目");
+                if (p.empty()) return;
                 presentCleanFrame();   // 模态关闭后先呈现干净帧，再加载工程
-                if (!p.empty() && m_canvas->OpenProject(p)) {
+                std::string ext;
+                const size_t dot = p.find_last_of('.');
+                if (dot != std::string::npos) ext = p.substr(dot);
+                for (auto& ch : ext) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+                std::string err;
+                bool ok = false;
+                if (ext == ".cdproj") ok = m_canvas->OpenProjectDocument(p, err);
+                else ok = m_canvas->OpenProject(p);
+                if (ok) {
                     recordRecentFile(p, true);   // F5.4
                     m_dirty = false;
                     updateWindowTitle();
                     presentCleanFrame();         // 打开后立即呈现新布局，避免旧菜单帧残留
+                } else if (!err.empty()) {
+                    m_canvas->SetStatusHint(u8"打开失败：" + err);
+                    m_canvas->ShowMessageDialog(err);
                 }
             }));
         } else if (std::string(name) == "onMenuSave") {
             m_ui->RegisterAction(name, guard([this, fileDialog](Control) {
                 if (!m_canvas) return;
+                if (m_canvas->IsProjectMode()) {
+                    std::string err;
+                    if (m_canvas->SaveProjectDocument(err)) {
+                        const std::string mp = m_canvas->ProjectManifestPath();
+                        if (!mp.empty()) recordRecentFile(mp, true);
+                        m_dirty = false;
+                        updateWindowTitle();
+                    } else {
+                        m_canvas->SetStatusHint(u8"保存失败：" + err);
+                        m_canvas->ShowMessageDialog(err);
+                    }
+                    return;
+                }
                 std::string p = m_canvas->ProjectPath();
                 if (p.empty())
                     p = fileDialog(true, kCsdFilter, L"csd", L"保存项目");
@@ -850,12 +1046,37 @@ void App::registerActions() {
         } else if (std::string(name) == "onMenuSaveAs") {
             m_ui->RegisterAction(name, guard([this, fileDialog](Control) {
                 if (!m_canvas) return;
+                if (m_canvas->IsProjectMode()) {
+                    if (!confirmDiscardSourceChanges("工程另存为")) return;
+                    openProjectDialog(ProjectDialogMode::SaveAs);
+                    return;
+                }
                 const std::string p = fileDialog(true, kCsdFilter, L"csd", L"另存为");
                 if (!p.empty() && m_canvas->SaveProject(p)) {
                     recordRecentFile(p, true);   // F5.4
                     m_dirty = false;
                     updateWindowTitle();
                 }
+            }));
+        } else if (std::string(name) == "onMenuConvertProject") {
+            m_ui->RegisterAction(name, guard([this](Control) {
+                if (!m_canvas) return;
+                if (m_canvas->IsProjectMode()) {
+                    m_canvas->SetStatusHint(u8"当前已是工程模式，无需转换");
+                    return;
+                }
+                if (!confirmDiscardSourceChanges("转换工程")) return;
+                openProjectDialog(ProjectDialogMode::Convert);
+            }));
+        } else if (std::string(name) == "onMenuCodeEditor") {
+            m_ui->RegisterAction(name, guard([this](Control) {
+                if (!m_canvas) return;
+                if (!m_canvas->IsProjectMode()) {
+                    m_canvas->SetStatusHint(u8"请先打开或创建工程（.cdproj）再使用代码编辑器");
+                    return;
+                }
+                if (m_canvas->IsCodeEditorOpen()) m_canvas->RequestCloseCodeEditor();
+                else m_canvas->OpenCodeEditor();
             }));
         } else if (std::string(name) == "onMenuImportJson") {
             m_ui->RegisterAction(name, guard([this, fileDialog](Control) {
@@ -873,6 +1094,12 @@ void App::registerActions() {
             // F4.4/F7.2/F7.3：选目录 → 可编译 C 项目（裸 C ABI 宿主 + 构建脚本 + 运行时）
             m_ui->RegisterAction(name, guard([this](Control) {
                 if (!m_canvas) return;
+                if (m_canvas->IsProjectMode()) {
+                    m_canvas->SetStatusHint(
+                        u8"工程模式暂不支持旧单文件导出；请使用工程目录 CMake 构建（阶段 4 将按工程类型导出/构建）");
+                    std::printf("[App] project mode: legacy C single-file export blocked\n");
+                    return;
+                }
                 const std::string cdir = pickFolderDialog(L"选择 C 项目导出目录", m_lastFolderDir);
                 if (!cdir.empty()) {
                     m_lastFolderDir = cdir;
@@ -884,6 +1111,12 @@ void App::registerActions() {
             // F7.4：选目录 → 可编译 C++ 项目（C++ Binding 宿主 + binding 包 + 构建脚本）
             m_ui->RegisterAction(name, guard([this](Control) {
                 if (!m_canvas) return;
+                if (m_canvas->IsProjectMode()) {
+                    m_canvas->SetStatusHint(
+                        u8"工程模式暂不支持旧单文件导出；请使用工程目录 CMake 构建（阶段 4 将按工程类型导出/构建）");
+                    std::printf("[App] project mode: legacy C++ single-file export blocked\n");
+                    return;
+                }
                 const std::string cdir = pickFolderDialog(L"选择 C++ 项目导出目录", m_lastFolderDir);
                 if (!cdir.empty()) {
                     m_lastFolderDir = cdir;
@@ -982,7 +1215,8 @@ void App::registerActions() {
 }
 
 void App::setupCanvas() {
-    static constexpr float kToolbarH = 40.0f;
+    // 顶部工作区 TabControl 40px（画布/文件页签）+ 画布工具栏 40px；子视口从其下开始
+    static constexpr float kToolbarH = 40.0f + 40.0f;
     auto area = m_ui->FindControl("canvasArea");
     if (!area.IsValid()) {
         std::printf("[App] canvasArea not found\n");
@@ -1225,10 +1459,15 @@ void App::openCanvasSizeDialog() {
     if (!m_canvasSizeDlg.IsValid()) {
         m_canvasSizeDlg = m_ui->CreateDialog(u8"确定", u8"取消", 0, 0, 320, 190);
         if (!m_canvasSizeDlg.IsValid()) return;
-        auto lbW = m_ui->CreateLabel(u8"宽", 16.0f, 20, 24, 40, 26);
-        m_dlgCanvasW = m_ui->CreateNumericUpDown(70, 24, 140, 26);
-        auto lbH = m_ui->CreateLabel(u8"高", 16.0f, 20, 64, 40, 26);
-        m_dlgCanvasH = m_ui->CreateNumericUpDown(70, 64, 140, 26);
+        DialogStyle::styleDialogChrome(m_ui.get(), m_canvasSizeDlg);
+        auto lbW = m_ui->CreateLabel(u8"宽", 16.0f, 20, 24, 40, 28);
+        m_dlgCanvasW = m_ui->CreateNumericUpDown(70, 23, 140, 30);
+        auto lbH = m_ui->CreateLabel(u8"高", 16.0f, 20, 64, 40, 28);
+        m_dlgCanvasH = m_ui->CreateNumericUpDown(70, 63, 140, 30);
+        DialogStyle::styleLabel(lbW);
+        DialogStyle::styleLabel(lbH);
+        DialogStyle::styleInput(m_dlgCanvasW);
+        DialogStyle::styleInput(m_dlgCanvasH);
         m_dlgCanvasW.SetFloat(PropertyNames::kRangeMin, 320.0f);
         m_dlgCanvasW.SetFloat(PropertyNames::kRangeMax, 3840.0f);
         m_dlgCanvasH.SetFloat(PropertyNames::kRangeMin, 240.0f);
@@ -1250,6 +1489,403 @@ void App::openCanvasSizeDialog() {
     m_canvasSizeDlg.SetBool(PropertyNames::kVisible, 1);
 }
 
+// 设计 21 阶段 1：工程对话框（新建 C/C++ 工程 / 旧 .csd 转换 / 工程另存为）
+bool App::confirmDiscardSourceChanges(const char* action) {
+    if (!m_canvas || !m_canvas->HasUnsavedSourceChanges()) return true;
+    std::string msg = u8"代码编辑器中有未保存的源文件修改。\n";
+    if (action && *action) msg += std::string(action) + u8" 将放弃这些修改。\n";
+    msg += u8"是否继续？";
+    const std::wstring wmsg = utf8ToWide(msg);
+    const int r = MessageBoxW(GetActiveWindow(), wmsg.c_str(),
+                              L"未保存的源文件修改", MB_OKCANCEL | MB_ICONWARNING);
+    return r == IDOK;
+}
+
+static bool appReadFileBytes(const std::string& path, std::string& out) {
+    out.clear();
+    std::ifstream f(appFsPath(path), std::ios::binary);
+    if (!f) return false;
+    out.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return true;
+}
+
+static bool appWriteFileBytes(const std::string& path, const std::string& bytes) {
+    std::ofstream f(appFsPath(path), std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    return static_cast<bool>(f);
+}
+
+bool App::ensureExitConfirmDialog() {
+    if (!m_ui) return false;
+    if (m_exitConfirmDlg.IsValid() && m_exitConfirmLabel.IsValid() &&
+        m_exitConfirmSaveBtn.IsValid() && m_exitConfirmDiscardBtn.IsValid() &&
+        m_exitConfirmCancelBtn.IsValid()) {
+        return true;
+    }
+    m_exitConfirmDlg = m_ui->CreateDialog(u8"确定", u8"取消", 0.0f, 0.0f,
+                                          kExitConfirmDlgW, kExitConfirmDlgH);
+    if (!m_exitConfirmDlg.IsValid()) {
+        m_exitConfirmDlg = Control();
+        m_exitConfirmLabel = Control();
+        m_exitConfirmSaveBtn = Control();
+        m_exitConfirmDiscardBtn = Control();
+        m_exitConfirmCancelBtn = Control();
+        return false;
+    }
+    m_exitConfirmDlg.SetBool(PropertyNames::kConfirmVisible, false);
+    if (void* h = m_exitConfirmDlg.GetPtr(PropertyNames::kConfirmButton)) {
+        Control b = m_ui->FromHandle(h);
+        if (b.IsValid()) b.SetBool(PropertyNames::kVisible, false);
+    }
+    if (void* h = m_exitConfirmDlg.GetPtr(PropertyNames::kCancelButton)) {
+        Control b = m_ui->FromHandle(h);
+        if (b.IsValid()) b.SetBool(PropertyNames::kVisible, false);
+    }
+    m_exitConfirmDlg.SetBool(PropertyNames::kCloseOnClickOutside, false);
+    m_exitConfirmDlg.SetBool(PropertyNames::kCloseOnEsc, true);
+    DialogStyle::styleDialogChrome(m_ui.get(), m_exitConfirmDlg);
+
+    m_exitConfirmLabel = m_ui->CreateLabel("", kExitConfirmLabelFontSize,
+                                           kExitConfirmLabelX, kExitConfirmLabelY,
+                                           kExitConfirmLabelW, kExitConfirmLabelH);
+    m_exitConfirmSaveBtn = m_ui->CreateButton(u8"保存全部并退出", kExitConfirmSaveBtnX,
+                                              kExitConfirmBtnY, kExitConfirmBtnW,
+                                              kExitConfirmBtnH);
+    m_exitConfirmDiscardBtn = m_ui->CreateButton(u8"放弃修改并退出", kExitConfirmDiscardBtnX,
+                                                 kExitConfirmBtnY, kExitConfirmBtnW,
+                                                 kExitConfirmBtnH);
+    m_exitConfirmCancelBtn = m_ui->CreateButton(u8"取消", kExitConfirmCancelBtnX,
+                                                kExitConfirmBtnY, kExitConfirmBtnW,
+                                                kExitConfirmBtnH);
+    DialogStyle::styleLabel(m_exitConfirmLabel);
+    DialogStyle::styleButton(m_exitConfirmSaveBtn);
+    DialogStyle::styleButton(m_exitConfirmDiscardBtn);
+    DialogStyle::styleButton(m_exitConfirmCancelBtn);
+    if (!m_exitConfirmLabel.IsValid() || !m_exitConfirmSaveBtn.IsValid() ||
+        !m_exitConfirmDiscardBtn.IsValid() || !m_exitConfirmCancelBtn.IsValid()) {
+        if (m_exitConfirmDlg.IsValid() && m_exitConfirmDlg.GetBool(PropertyNames::kPopupVisible)) {
+            m_exitConfirmDlg.SetBool(PropertyNames::kVisible, false);
+        }
+        m_exitConfirmDlg = Control();
+        m_exitConfirmLabel = Control();
+        m_exitConfirmSaveBtn = Control();
+        m_exitConfirmDiscardBtn = Control();
+        m_exitConfirmCancelBtn = Control();
+        return false;
+    }
+    m_exitConfirmDlg.AddChild(m_exitConfirmLabel);
+    m_exitConfirmDlg.AddChild(m_exitConfirmSaveBtn);
+    m_exitConfirmDlg.AddChild(m_exitConfirmDiscardBtn);
+    m_exitConfirmDlg.AddChild(m_exitConfirmCancelBtn);
+    m_exitConfirmSaveBtn.SetCallback(PropertyNames::kEventClick,
+                                     [this](const Event&) { onExitConfirmSaveAll(); });
+    m_exitConfirmDiscardBtn.SetCallback(PropertyNames::kEventClick,
+                                        [this](const Event&) { onExitConfirmDiscard(); });
+    m_exitConfirmCancelBtn.SetCallback(PropertyNames::kEventClick,
+                                       [this](const Event&) { onExitConfirmCancel(); });
+    m_exitConfirmDlg.SetCallback(PropertyNames::kEventClose, [this](const Event&) {
+        if (m_exitConfirmProgrammaticHide) return;
+        onExitConfirmCancel();   // ESC / 其他关闭来源统一视为取消
+    });
+    // CreateDialog 自动打开：立即程序化关闭准备复用（避免误触发取消逻辑）
+    m_exitConfirmProgrammaticHide = true;
+    m_exitConfirmDlg.SetBool(PropertyNames::kVisible, false);
+    m_exitConfirmProgrammaticHide = false;
+    return true;
+}
+
+void App::refreshExitConfirmText() {
+    if (!m_exitConfirmLabel.IsValid() || !m_canvas) return;
+    std::string s = u8"以下源文件有未保存的修改，退出前请选择：\n";
+    int dirtyCount = 0;
+    const std::vector<std::string> tabs = m_canvas->CodeEditorWindow().OpenTabs();
+    for (const auto& rel : tabs) {
+        if (m_canvas->CodeEditorWindow().IsDirty(rel)) {
+            s += u8"  " + rel + "\n";
+            ++dirtyCount;
+        }
+    }
+    if (dirtyCount == 0) s += u8"  （无）\n";
+    s += u8"\n保存全部并退出：写入所有已修改文件并退出。\n"
+         u8"放弃修改并退出：丢弃所有修改并退出。\n"
+         u8"取消：返回编辑器继续编辑。";
+    if (!m_exitConfirmError.empty()) s += u8"\n上次操作失败：" + m_exitConfirmError;
+    m_exitConfirmLabel.SetString(PropertyNames::kCaption, s);
+}
+
+void App::hideExitConfirmDialog() {
+    if (!m_exitConfirmDlg.IsValid() || !m_exitConfirmDlg.GetBool(PropertyNames::kPopupVisible)) return;
+    m_exitConfirmProgrammaticHide = true;
+    m_exitConfirmDlg.SetBool(PropertyNames::kVisible, false);
+    m_exitConfirmProgrammaticHide = false;
+}
+
+bool App::showExitConfirmDialog() {
+    if (!ensureExitConfirmDialog()) return false;
+    refreshExitConfirmText();
+    m_exitConfirmDlg.SetEnum(PropertyNames::kCenteredMode, PropertyNames::kCentered);
+    if (!m_exitConfirmDlg.GetBool(PropertyNames::kPopupVisible)) {
+        m_exitConfirmDlg.SetBool(PropertyNames::kVisible, true);
+    }
+    return true;
+}
+
+bool App::codeEditorPromptActive() const {
+    if (!m_canvas) return false;
+    const CodeEditor& ed = m_canvas->CodeEditorWindow();
+    if (!ed.IsOpen()) return false;
+    return ed.IsSaveConflictPromptOpen() || ed.IsExternalChangePromptOpen() ||
+           ed.IsWindowCloseConfirmOpen();
+}
+
+void App::resumeExitConfirmIfSuspended() {
+    if (!m_canvas) return;
+    if (m_exitConfirmSuspended) {
+        if (codeEditorPromptActive()) {
+            if (autoProbeConfirmDialogVisible()) hideExitConfirmDialog();
+            return;
+        }
+        m_exitConfirmSuspended = false;
+        if (!m_canvas->HasUnsavedSourceChanges()) {
+            hideExitConfirmDialog();
+            m_exitConfirmError.clear();
+            m_exitRequested = true;
+            std::printf("[App] exit resumed after CodeEditor prompt: no unsaved source -> exit\n");
+            std::fflush(stdout);
+            return;
+        }
+        if (!m_exitConfirmError.empty())
+            m_exitConfirmError = u8"上次保存未完成（仍有未保存文件），请重新保存全部并退出或放弃修改";
+        if (showExitConfirmDialog()) {
+            std::printf("[App] exit confirmation restored after CodeEditor prompt\n");
+            std::fflush(stdout);
+        }
+        return;
+    }
+    if (m_exitConfirmDlg.IsValid() && m_exitConfirmDlg.GetBool(PropertyNames::kPopupVisible) &&
+        codeEditorPromptActive()) {
+        // 单模态优先级：外部 watcher/CodeEditor 提示出现时临时挂起退出确认，绝不叠加
+        hideExitConfirmDialog();
+        m_exitConfirmSuspended = true;
+        std::printf("[App] exit confirmation suspended: CodeEditor prompt takes precedence\n");
+        std::fflush(stdout);
+    }
+}
+
+void App::requestExit() {
+    if (m_exitRequested) return;
+    if (!m_canvas || !m_canvas->HasUnsavedSourceChanges()) {
+        m_exitRequested = true;
+        return;
+    }
+    if (!ensureExitConfirmDialog()) {
+        std::printf("[App] exit confirm dialog unavailable; exit canceled\n");
+        return;
+    }
+    if (codeEditorPromptActive()) {
+        if (m_exitConfirmDlg.GetBool(PropertyNames::kPopupVisible)) hideExitConfirmDialog();
+        m_exitConfirmSuspended = true;
+        std::printf("[App] exit request deferred: CodeEditor prompt active\n");
+        std::fflush(stdout);
+        return;
+    }
+    if (m_exitConfirmDlg.GetBool(PropertyNames::kPopupVisible)) {
+        refreshExitConfirmText();
+        return;
+    }
+    m_exitConfirmError.clear();
+    m_exitConfirmSuspended = false;
+    showExitConfirmDialog();
+    std::printf("[App] unsaved source changes: exit confirmation shown\n");
+}
+
+void App::handleExitRequestFlags() {
+    if (m_wndProcCloseRequested) {
+        m_wndProcCloseRequested = false;
+        requestExit();
+    }
+    if (m_ui && m_ui->IsQuitRequested() && !m_engineQuitHandled) {
+        // 引擎 quit 一旦锁存不会自动复位：仅处理一次；取消后仍可继续运行，
+        // 后续真实 WM_CLOSE 由 WndProc 宿主标志独立触发。
+        m_engineQuitHandled = true;
+        requestExit();
+    }
+}
+
+void App::onExitConfirmSaveAll() {
+    if (!m_canvas) return;
+    // 单模态优先级：保存前先隐藏退出确认并挂起；SaveAll 触发 CodeEditor 冲突/外部提示时只显示优先提示，
+    // 避免两个确认框叠加（CodeEditor 冲突框 close-on-esc=false，ESC 只作用于可见顶层）。
+    hideExitConfirmDialog();
+    std::string err;
+    if (m_canvas->CodeEditorWindow().SaveAll(err)) {
+        m_exitConfirmError.clear();
+        m_exitConfirmSuspended = false;
+        hideExitConfirmDialog();
+        m_exitRequested = true;
+        std::printf("[App] exit save-all succeeded\n");
+        return;
+    }
+    m_exitConfirmError = err.empty() ? std::string(u8"保存失败") : err;
+    std::printf("[App] exit save-all failed: %s\n", m_exitConfirmError.c_str());
+    if (codeEditorPromptActive()) {
+        m_exitConfirmSuspended = true;
+        std::printf("[App] exit save-all deferred: CodeEditor prompt active (single-modal)\n");
+        std::fflush(stdout);
+        return;
+    }
+    m_exitConfirmSuspended = false;
+    if (!showExitConfirmDialog()) {
+        std::printf("[App] exit save-all failed and exit dialog unavailable; staying running\n");
+        std::fflush(stdout);
+    }
+}
+
+void App::onExitConfirmDiscard() {
+    hideExitConfirmDialog();
+    m_exitConfirmError.clear();
+    m_exitConfirmSuspended = false;
+    m_exitRequested = true;
+    std::printf("[App] exit discard-confirmed (buffers dropped without saving)\n");
+}
+
+void App::onExitConfirmCancel() {
+    hideExitConfirmDialog();
+    m_exitConfirmError.clear();
+    m_exitConfirmSuspended = false;
+    m_exitRequested = false;
+    m_wndProcCloseRequested = false;
+}
+
+void App::openProjectDialog(ProjectDialogMode mode) {
+    if (!m_ui || !m_canvas) return;
+    m_projDlgMode = mode;
+    if (!m_projDlg.IsValid()) {
+        m_projDlg = m_ui->CreateDialog(u8"确定", u8"取消", 0, 0, 640, 330);
+        if (!m_projDlg.IsValid()) return;
+        DialogStyle::styleDialogChrome(m_ui.get(), m_projDlg);
+        auto lbName = m_ui->CreateLabel(u8"工程名", 16.0f, 20, 55, 90, 28);
+        m_projName = m_ui->CreateEditBox(116, 54, 350, 30);
+        auto lbParent = m_ui->CreateLabel(u8"父目录", 16.0f, 20, 95, 90, 28);
+        m_projParent = m_ui->CreateEditBox(116, 94, 430, 30);
+        auto btnBrowse = m_ui->CreateButton(u8"浏览…", 552, 94, 76, 30);
+        auto lbLang = m_ui->CreateLabel(u8"工程类型", 16.0f, 20, 135, 90, 28);
+        m_projLang = m_ui->CreateComboBox(116, 134, 220, 30);
+        m_projHint = m_ui->CreateLabel(u8"", 16.0f, 20, 188, 600, 96);
+        DialogStyle::styleLabel(lbName);
+        DialogStyle::styleLabel(lbParent);
+        DialogStyle::styleLabel(lbLang);
+        DialogStyle::styleLabel(m_projHint);
+        DialogStyle::styleInput(m_projName);
+        DialogStyle::styleInput(m_projParent);
+        DialogStyle::styleInput(m_projLang);
+        DialogStyle::styleButton(btnBrowse);
+        if (lbName.IsValid()) m_projDlg.AddChild(lbName);
+        if (m_projName.IsValid()) m_projDlg.AddChild(m_projName);
+        if (lbParent.IsValid()) m_projDlg.AddChild(lbParent);
+        if (m_projParent.IsValid()) m_projDlg.AddChild(m_projParent);
+        if (btnBrowse.IsValid()) {
+            btnBrowse.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
+                const std::string init = m_projParent.IsValid()
+                    ? m_projParent.GetString(PropertyNames::kTextContent) : m_lastFolderDir;
+                const std::string out = pickFolderDialog(L"选择工程父目录", init);
+                if (out.empty()) return;
+                if (m_projParent.IsValid())
+                    m_projParent.SetString(PropertyNames::kTextContent, out);
+                m_lastFolderDir = out;
+                saveSettings();
+            });
+            m_projDlg.AddChild(btnBrowse);
+        }
+        if (lbLang.IsValid()) m_projDlg.AddChild(lbLang);
+        if (m_projLang.IsValid()) {
+            m_ui->ComboBoxClearItems(m_projLang);
+            m_ui->ComboBoxAddItem(m_projLang, u8"C 工程", "c");
+            m_ui->ComboBoxAddItem(m_projLang, u8"C++ 工程", "cpp");
+            m_projLang.SetInt(PropertyNames::kSelectedIndex, 0);
+            m_projDlg.AddChild(m_projLang);
+        }
+        if (m_projHint.IsValid()) m_projDlg.AddChild(m_projHint);
+        m_projDlg.SetCallback(PropertyNames::kEventClose, [this](const Event& e) {
+            if (e.GetCloseResult() != 1 || !m_canvas) return;
+            auto trim = [](std::string s) {
+                while (!s.empty() && std::isspace((unsigned char)s.front())) s.erase(s.begin());
+                while (!s.empty() && std::isspace((unsigned char)s.back())) s.pop_back();
+                return s;
+            };
+            const std::string name = m_projName.IsValid()
+                ? trim(m_projName.GetString(PropertyNames::kTextContent)) : std::string();
+            const std::string parent = m_projParent.IsValid()
+                ? trim(m_projParent.GetString(PropertyNames::kTextContent)) : std::string();
+            std::string lang = "c";
+            if (m_projLang.IsValid()) {
+                const int idx = m_projLang.GetInt(PropertyNames::kSelectedIndex);
+                if (idx == 1) lang = "cpp";
+            }
+            if (parent.empty()) {
+                m_canvas->SetStatusHint(u8"请填写工程父目录");
+                return;
+            }
+            std::string err;
+            bool ok = false;
+            if (m_projDlgMode == ProjectDialogMode::New) {
+                ok = m_canvas->CreateProject(parent, name, lang, err);
+            } else if (m_projDlgMode == ProjectDialogMode::Convert) {
+                ok = m_canvas->ConvertLegacyToProject(parent, name, lang, err);
+            } else {
+                ok = m_canvas->SaveProjectAsDocument(parent, name, err);
+            }
+            if (ok) {
+                m_dirty = false;
+                const std::string mp = m_canvas->ProjectManifestPath();
+                if (!mp.empty()) recordRecentFile(mp, true);
+                updateWindowTitle();
+                presentCleanFrame();
+            } else if (!err.empty()) {
+                m_canvas->SetStatusHint(u8"操作失败：" + err);
+                m_canvas->ShowMessageDialog(err);
+            }
+        });
+        m_projDlg.SetBool(PropertyNames::kVisible, 0);
+    }
+    if (m_projName.IsValid()) m_projName.SetString(PropertyNames::kTextContent, "");
+    if (m_projParent.IsValid())
+        m_projParent.SetString(PropertyNames::kTextContent, m_lastFolderDir);
+    if (m_projLang.IsValid()) {
+        int idx = 0;
+        if (mode == ProjectDialogMode::Convert) idx = 1;   // 转换默认 C++，可切换
+        if (mode == ProjectDialogMode::SaveAs && m_canvas->IsProjectMode())
+            idx = m_canvas->ProjectInfo().isCpp() ? 1 : 0;
+        m_projLang.SetInt(PropertyNames::kSelectedIndex, idx);
+        m_projLang.SetBool(PropertyNames::kEnabled, mode != ProjectDialogMode::SaveAs);
+    }
+    if (mode == ProjectDialogMode::New) {
+        if (m_projName.IsValid()) m_projName.SetString(PropertyNames::kTextContent, "MyProject");
+        if (m_projHint.IsValid())
+            m_projHint.SetString(PropertyNames::kCaption,
+                u8"新建工程：选择工程类型（C / C++，创建后固定）、工程名与父目录。\n"
+                u8"将生成 .cdproj、ui/main.csd、src/、SDK/runtime/assets 与初始胶水。");
+    } else if (mode == ProjectDialogMode::Convert) {
+        if (m_projName.IsValid())
+            m_projName.SetString(PropertyNames::kTextContent, m_canvas->SuggestedConvertProjectName());
+        if (m_projHint.IsValid())
+            m_projHint.SetString(PropertyNames::kCaption,
+                u8"将当前旧版 .csd（含 handlers）转换为新工程：选择工程类型、工程名与父目录。\n"
+                u8"原旧 .csd 不会被覆盖；函数体迁入 src/events.c(pp) 并生成 callbackEntries。");
+    } else {
+        if (m_projName.IsValid()) {
+            const std::string base = m_canvas->IsProjectMode()
+                ? m_canvas->ProjectInfo().name + "_copy" : std::string("Project");
+            m_projName.SetString(PropertyNames::kTextContent, base);
+        }
+        if (m_projHint.IsValid())
+            m_projHint.SetString(PropertyNames::kCaption,
+                u8"工程另存为：复制当前工程目录到新父目录/工程名并重开（语言类型固定）。");
+    }
+    m_projDlg.SetBool(PropertyNames::kVisible, 1);
+}
+
 // 资源插入/修改对话框（懒建复用）+ 系统目录选择（SHBrowseForFolderW）
 void App::openResourceDialog(bool editMode) {
     if (!m_canvas) return;
@@ -1262,11 +1898,16 @@ void App::openResourceDialog(bool editMode) {
     if (!m_resDlg.IsValid()) {
         m_resDlg = m_ui->CreateDialog(u8"确定", u8"取消", 0, 0, 360, 240);
         if (!m_resDlg.IsValid()) return;
-        auto lbN = m_ui->CreateLabel(u8"名称", 16.0f, 20, 24, 50, 26);
-        m_dlgResName = m_ui->CreateEditBox(80, 24, 240, 26);
-        auto lbP = m_ui->CreateLabel(u8"路径", 16.0f, 20, 64, 50, 26);
+        DialogStyle::styleDialogChrome(m_ui.get(), m_resDlg);
+        auto lbN = m_ui->CreateLabel(u8"名称", 16.0f, 20, 23, 50, 28);
+        m_dlgResName = m_ui->CreateEditBox(80, 22, 240, 30);
+        auto lbP = m_ui->CreateLabel(u8"路径", 16.0f, 20, 63, 50, 28);
         // 路径显示：只读 EditBox（P0-83：长路径内部滚动不越界、内容不可误改、选择/复制保留）
-        m_dlgResPathEdit = m_ui->CreateEditBox(80, 64, 240, 26);
+        m_dlgResPathEdit = m_ui->CreateEditBox(80, 62, 240, 30);
+        DialogStyle::styleLabel(lbN);
+        DialogStyle::styleLabel(lbP);
+        DialogStyle::styleInput(m_dlgResName);
+        DialogStyle::styleInput(m_dlgResPathEdit);
         // 两种形态并存：文件（name → 单文件）/ 目录（name → 目录，引用 provider:name/相对路径）
         auto setPath = [this](const std::string& out) {
             if (out.empty()) return;
@@ -1276,7 +1917,8 @@ void App::openResourceDialog(bool editMode) {
         };
         if (m_dlgResPathEdit.IsValid())
             m_dlgResPathEdit.SetBool(PropertyNames::kReadOnly, true);   // P0-83：真只读（选择/复制/滚动保留）
-        auto btnFile = m_ui->CreateButton(u8"选择文件…", 80, 104, 120, 28);
+        auto btnFile = m_ui->CreateButton(u8"选择文件…", 80, 108, 120, 30);
+        DialogStyle::styleButton(btnFile);
         btnFile.SetCallback(PropertyNames::kEventClick, [this, setPath](const Event&) {
             wchar_t buf[4096] = L"";
             std::wstring wInit;
@@ -1301,7 +1943,8 @@ void App::openResourceDialog(bool editMode) {
             }
             setPath(wideToUtf8(buf));
         });
-        auto btnDir = m_ui->CreateButton(u8"选择目录…", 210, 104, 120, 28);
+        auto btnDir = m_ui->CreateButton(u8"选择目录…", 210, 108, 120, 30);
+        DialogStyle::styleButton(btnDir);
         btnDir.SetCallback(PropertyNames::kEventClick, [this, setPath](const Event&) {
             const std::string out = pickFolderDialog(L"选择资源目录", m_lastFolderDir);
             if (out.empty()) return;
@@ -1350,6 +1993,14 @@ void App::refreshMenuStates() {
         if (c.IsValid()) {
             c.SetBool(PropertyNames::kEnabled, canRedo);
             m_menuRedoEnabled = canRedo;
+        }
+    }
+    const bool codeOpen = m_canvas->IsCodeEditorOpen();
+    if (codeOpen != m_codeEditorMenuOpen) {
+        Control c = m_ui->FindControl("miCodeEditor");
+        if (c.IsValid()) {
+            c.SetString(PropertyNames::kCaption, codeOpen ? u8"隐藏代码编辑器" : u8"代码编辑器");
+            m_codeEditorMenuOpen = codeOpen;
         }
     }
 }
@@ -1678,6 +2329,173 @@ void App::runPreviewChecks() {
         }
         std::printf("[AUTO3] preview root/panel parts %s\n", ok ? "OK" : "FAIL");
     }
+    // CR20261215001/15002：11 类新叶 part 运行期预览回放
+    {
+        const std::string cid = m_canvas->SelfTestIdOfType("NewPartCard");
+        auto part = [&](const char* suffix) {
+            return m_previewUi->FindControl(cid + "__" + suffix);
+        };
+        auto colorIs = [](const UIColor& c, int r, int g, int b) {
+            return c.r == r && c.g == g && c.b == b;
+        };
+        auto cb = part("cb");
+        auto eb = part("eb");
+        auto img = part("img");
+        auto ani = part("ani");
+        auto shp = part("shp");
+        auto sld = part("sld");
+        auto nud = part("nud");
+        auto cmb = part("cmb");
+        auto ta = part("ta");
+        auto pb = part("pb");
+        auto cp = part("cp");
+        bool ok = !cid.empty() && cb.IsValid() && eb.IsValid() && img.IsValid() &&
+                  ani.IsValid() && shp.IsValid() && sld.IsValid() && nud.IsValid() &&
+                  cmb.IsValid() && ta.IsValid() && pb.IsValid() && cp.IsValid();
+        if (ok) {
+            ok = ok &&
+                 cb.GetEnum(PropertyNames::kCheckState) == "indeterminate" &&
+                 cb.GetBool(PropertyNames::kTriState) &&
+                 colorIs(cb.GetColor(PropertyNames::kCheck), 0x11, 0x22, 0x33) &&
+                 eb.GetString(PropertyNames::kTextContent) == "hi" &&
+                 eb.GetInt(PropertyNames::kPasswordChar) == (int)'1' &&
+                 eb.GetEnum(PropertyNames::kAlign) == "mid-right" &&
+                 img.GetInt(PropertyNames::kAlpha) == 128 &&
+                 img.GetEnum(PropertyNames::kScaleType) == "fit-center" &&
+                 img.GetBool(PropertyNames::kMatchParentRect) &&
+                 ani.GetBool(PropertyNames::kPlaying) &&
+                 shp.GetEnum(PropertyNames::kShape) == "circle" &&
+                 colorIs(shp.GetColor(PropertyNames::kFill), 0xAA, 0xBB, 0xCC) &&
+                 std::fabs(shp.GetFloat(PropertyNames::kLineWidthProp) - 3.0f) < 0.01f &&
+                 std::fabs(sld.GetFloat(PropertyNames::kTickInterval) - 7.0f) < 0.01f &&
+                 std::fabs(sld.GetFloat(PropertyNames::kTrackThickness) - 4.0f) < 0.01f &&
+                 sld.GetInt(PropertyNames::kLabelFontSize) == 16 &&
+                 sld.GetEnum(PropertyNames::kThumbShape) == "circle" &&
+                 colorIs(sld.GetColor(PropertyNames::kTrack), 0x01, 0x02, 0x03) &&
+                 std::fabs(nud.GetFloat(PropertyNames::kValue) - 1.5f) < 0.01f &&
+                 nud.GetInt(PropertyNames::kDecimals) == 2 &&
+                 cmb.GetBool(PropertyNames::kEditable) &&
+                 cmb.GetString(PropertyNames::kPlaceholder) == "p" &&
+                 cmb.GetEnum(PropertyNames::kAlign) == "mid-right" &&
+                 !ta.GetBool(PropertyNames::kWordWrap) &&
+                 ta.GetInt(PropertyNames::kLineHeight) == 20 &&
+                 ta.GetEnum(PropertyNames::kAlign) == "center" &&
+                 pb.GetEnum(PropertyNames::kTextMode) == "custom" &&
+                 pb.GetString(PropertyNames::kCustomText) == "C" &&
+                 colorIs(pb.GetColor(PropertyNames::kProgress), 0xAA, 0xBB, 0xCC) &&
+                 colorIs(cp.GetColor(PropertyNames::kClosedText), 0xFF, 0xEE, 0xDD) &&
+                 colorIs(cp.GetColor(PropertyNames::kPopupBG), 0x11, 0x22, 0x33) &&
+                 cp.GetInt(PropertyNames::kClosedFontSize) == 14;
+            if (!ok) {
+                std::printf("[AUTO3] new parts debug cb=%s eb=%s sld_ti=%.2f pb_mode=%s cp_fs=%d\n",
+                            cb.GetEnum(PropertyNames::kCheckState).c_str(),
+                            eb.GetEnum(PropertyNames::kAlign).c_str(),
+                            sld.GetFloat(PropertyNames::kTickInterval),
+                            pb.GetEnum(PropertyNames::kTextMode).c_str(),
+                            cp.GetInt(PropertyNames::kClosedFontSize));
+            }
+        }
+        std::printf("[AUTO3] preview new part types %s\n", ok ? "OK" : "FAIL");
+    }
+    // CR20261216001：组件实例整体缩放预览（等比 2x / 模板根 t=2 / 嵌套相乘）
+    {
+        auto centerColor = [](const std::vector<uint8_t>& buf, int w, int h,
+                              int er, int eg, int eb) -> bool {
+            if (w <= 0 || h <= 0) return false;
+            const size_t idx = ((size_t)(h / 2) * (size_t)w + (size_t)(w / 2)) * 4;
+            return std::abs((int)buf[idx] - er) <= 12 &&
+                   std::abs((int)buf[idx + 1] - eg) <= 12 &&
+                   std::abs((int)buf[idx + 2] - eb) <= 12;
+        };
+        static std::vector<uint8_t> sbuf((size_t)512 * 512 * 4);
+        // 等比 2×：实例外部 R=200x100，模板 D=100x50，body 视觉 200x100
+        {
+            const std::string cid = m_canvas->SelfTestIdOfType("ScaleCard");
+            auto root = m_previewUi->FindControl(cid);
+            auto body = m_previewUi->FindControl(cid + "__body");
+            bool ok = root.IsValid() && body.IsValid();
+            if (ok) {
+                const UIRect rr = root.GetRect();
+                const UIRect br = body.GetRect();
+                ok = std::fabs(rr.w - 200.0f) < 0.5f && std::fabs(rr.h - 100.0f) < 0.5f &&
+                     std::fabs(root.GetScaleX() - 1.0f) < 0.001f &&
+                     std::fabs(root.GetScaleY() - 1.0f) < 0.001f &&
+                     std::fabs(br.w - 100.0f) < 0.5f && std::fabs(br.h - 50.0f) < 0.5f;
+                int bw = 0, bh = 0;
+                ok = ok && m_previewUi->CaptureControl(body, sbuf.data(), &bw, &bh) &&
+                     bw == 200 && bh == 100 && centerColor(sbuf, bw, bh, 204, 51, 51);
+                if (ok)
+                    m_previewUi->SavePixelsToFile(sbuf.data(), bw, bh,
+                                                  "Temp/preview_scale_card.bmp");
+            }
+            std::printf("[AUTO3] preview component scale 2x %s\n", ok ? "OK" : "FAIL");
+        }
+        // 模板根自有 scale=2：R=D=100x50，本地 t=2，body 视觉 200x100
+        {
+            const std::string cid = m_canvas->SelfTestIdOfType("TplScaleCard");
+            auto root = m_previewUi->FindControl(cid);
+            auto body = m_previewUi->FindControl(cid + "__body");
+            bool ok = root.IsValid() && body.IsValid();
+            if (ok) {
+                const UIRect rr = root.GetRect();
+                const UIRect br = body.GetRect();
+                ok = std::fabs(rr.w - 100.0f) < 0.5f && std::fabs(rr.h - 50.0f) < 0.5f &&
+                     std::fabs(root.GetScaleX() - 2.0f) < 0.001f &&
+                     std::fabs(root.GetScaleY() - 2.0f) < 0.001f &&
+                     std::fabs(br.w - 100.0f) < 0.5f && std::fabs(br.h - 50.0f) < 0.5f;
+                int bw = 0, bh = 0;
+                ok = ok && m_previewUi->CaptureControl(body, sbuf.data(), &bw, &bh) &&
+                     bw == 200 && bh == 100 && centerColor(sbuf, bw, bh, 51, 204, 102);
+            }
+            std::printf("[AUTO3] preview component template t=2 %s\n", ok ? "OK" : "FAIL");
+        }
+        // 嵌套：外层 R=2×D_outer，内层 R_inner=1.5×D_inner → 内层 body 视觉 2×1.5×80=240
+        {
+            const std::string cid = m_canvas->SelfTestIdOfType("ScaleOuter");
+            auto outer = m_previewUi->FindControl(cid);
+            auto inner = m_previewUi->FindControl(cid + "__inner");
+            auto body = m_previewUi->FindControl(cid + "__inner__body");
+            bool ok = outer.IsValid() && inner.IsValid() && body.IsValid();
+            if (ok) {
+                const UIRect orr = outer.GetRect();
+                const UIRect irr = inner.GetRect();
+                const UIRect br = body.GetRect();
+                ok = std::fabs(orr.w - 320.0f) < 0.5f && std::fabs(orr.h - 160.0f) < 0.5f &&
+                     std::fabs(irr.w - 120.0f) < 0.5f && std::fabs(irr.h - 60.0f) < 0.5f &&
+                     std::fabs(inner.GetScaleX() - 1.0f) < 0.001f &&
+                     std::fabs(br.w - 80.0f) < 0.5f && std::fabs(br.h - 40.0f) < 0.5f;
+                int bw = 0, bh = 0;
+                ok = ok && m_previewUi->CaptureControl(body, sbuf.data(), &bw, &bh) &&
+                     bw == 240 && bh == 120 && centerColor(sbuf, bw, bh, 51, 102, 204);
+            }
+            std::printf("[AUTO3] preview nested component scale %s\n", ok ? "OK" : "FAIL");
+        }
+    }
+    // CR20261211005：预览标准加载 context-menu-id（普通目标由布局字段延迟绑定）
+    {
+        const std::string tid = m_canvas->SelfTestLastIdOfType("button");
+        const std::string mid = m_canvas->SelfTestLastIdOfType("context-menu");
+        auto target = m_previewUi->FindControl(tid);
+        auto menu = m_previewUi->FindControl(mid);
+        bool ok = target.IsValid() && menu.IsValid();
+        if (ok) {
+            const UIRect r = target.GetRect();
+            const float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f;
+            m_previewUi->PushMouseMove(cx, cy);
+            m_previewUi->PushMouseButton(2, cx, cy, true);   // MouseButton::Right = 2
+            m_previewUi->PushMouseButton(2, cx, cy, false);
+            m_previewUi->ProcessEvents();
+            m_previewUi->Update(0.0);
+            ok = menu.GetBool(PropertyNames::kPopupVisible);
+            if (ok) {
+                // 菜单项存在性由右键弹出表示绑定成功；关闭后恢复隐藏
+                m_previewUi->ContextMenuClose(menu);
+                m_previewUi->Update(0.0);
+                ok = !menu.GetBool(PropertyNames::kPopupVisible);
+            }
+        }
+        std::printf("[AUTO3] preview context-menu-id bind %s\n", ok ? "OK" : "FAIL");
+    }
     // F7.3：报告导出（预览截图）端到端——挂起待办（泵内 Present 前捕获 → 导出）
     m_reportPendingDir = "Temp/preview_report";
     m_reportPendingDelay = 2;
@@ -1739,6 +2557,1163 @@ static LONG WINAPI unhandledExceptionLog(EXCEPTION_POINTERS* info) {
 }
 #endif
 
+namespace {
+enum AutoProbeState : int {
+    AP_INIT = 0,
+    AP_A4_HOTKEY_OPEN_PRESS,
+    AP_A4_HOTKEY_OPEN_VERIFY,
+    AP_A4_HOTKEY_ROUTE_F5_PRESS,
+    AP_A4_HOTKEY_ROUTE_F5_VERIFY,
+    AP_A4_HOTKEY_ROUTE_UNDO_PRESS,
+    AP_A4_HOTKEY_ROUTE_UNDO_VERIFY,
+    AP_A4_HOTKEY_ROUTE_REDO_PRESS,
+    AP_A4_HOTKEY_ROUTE_REDO_VERIFY,
+    AP_A4_HOTKEY_ROUTE_JSON_PRESS,
+    AP_A4_HOTKEY_ROUTE_JSON_VERIFY,
+    AP_A4_HOTKEY_ROUTE_JSON_CLOSE_WAIT,
+    AP_A4_ENGINE_QUIT_POST,
+    AP_A4_ENGINE_QUIT_CONFIRM,
+    AP_A4_ENGINE_QUIT_CANCEL_WAIT,
+    AP_A4_CLOSE1_POST,
+    AP_A4_CLOSE1_CONFIRM,
+    AP_A4_CANCEL_WAIT,
+    AP_A4_CLOSE2_POST,
+    AP_A4_CLOSE2_CONFIRM,
+    AP_A4_SAVE_EXIT_WAIT,
+    AP_A5_INIT,
+    AP_A5_CLOSE_POST,
+    AP_A5_CONFIRM,
+    AP_A5_DISCARD_WAIT,
+    AP_A6_INIT,
+    AP_A6_CLOSE_POST,
+    AP_A6_CONFIRM1,
+    AP_A6_CONFLICT1_WAIT,
+    AP_A6_CONFLICT1_ESC_WAIT,
+    AP_A6_RESUME1_WAIT,
+    AP_A6_CONFLICT2_WAIT,
+    AP_A6_RESUME2_WAIT,
+    AP_A6_CONFLICT3_WAIT,
+    AP_A6_OVERWRITE_EXIT_WAIT,
+    AP_DONE,
+};
+
+bool probeButtonHasThemeStates(const Control& b) {
+    if (!b.IsValid()) return false;
+    const UIStateColor bg = b.GetStateColor(PropertyNames::kBackground);
+    const UIStateColor bd = b.GetStateColor(PropertyNames::kBorder);
+    const UIStateColor tx = b.GetStateColor(PropertyNames::kText);
+    return bg.normal.r == 0x2D && bg.normal.g == 0x34 && bg.normal.b == 0x40 &&
+           bg.hover.r == 0x4C && bg.hover.g == 0x8D && bg.hover.b == 0xFF &&
+           bg.pressed.r == 0x3B && bg.pressed.g == 0x73 && bg.pressed.b == 0xD1 &&
+           bg.disabled.r == 0x2B && bg.disabled.g == 0x30 && bg.disabled.b == 0x38 &&
+           bd.normal.r == 0x3C && bd.hover.r == 0x6A && bd.pressed.r == 0x3B &&
+           tx.normal.r == 0xDC && tx.hover.r == 0xFF && tx.pressed.r == 0xFF &&
+           b.GetBool(PropertyNames::kBorderVisible);
+}
+
+void probePopupCenter(const App& app, float& cx, float& cy, void* uiPtr) {
+    (void)app;
+    UIRect rr{0.0f, 0.0f, 1920.0f, 1080.0f};
+    auto* ui = static_cast<UICornerstone::UICornerstone*>(uiPtr);
+    if (ui) {
+        auto root = ui->Root();
+        if (root.IsValid()) rr = root.GetRect();
+    }
+    cx = rr.x + rr.w * 0.5f;
+    cy = rr.y + rr.h * 0.5f;
+}
+}  // namespace
+
+bool App::autoProbeExpect(bool ok, const char* name, const std::string& detail) {
+    if (ok) {
+        ++m_autoProbePass;
+        std::printf("[AUTO%d] %s ... OK\n", m_autoProbeMode, name);
+    } else {
+        ++m_autoProbeFail;
+        if (detail.empty())
+            std::printf("[AUTO%d] %s ... FAIL\n", m_autoProbeMode, name);
+        else
+            std::printf("[AUTO%d] %s ... FAIL : %s\n", m_autoProbeMode, name, detail.c_str());
+    }
+    std::fflush(stdout);
+    return ok;
+}
+
+bool App::autoProbeConfirmDialogVisible() const {
+    return m_exitConfirmDlg.IsValid() &&
+           m_exitConfirmDlg.GetBool(PropertyNames::kPopupVisible);
+}
+
+void App::autoProbeClickButton(const Control& dlg, const Control& btn, const char* label) {
+    if (!m_ui || !dlg.IsValid() || !btn.IsValid()) return;
+    const UIRect dr = dlg.GetRect();
+    const UIRect br = btn.GetRect();
+    const float cx = dr.x + br.x + br.w * 0.5f;
+    const float cy = dr.y + br.y + br.h * 0.5f;
+    std::printf("[AUTO%d] click %s at (%.0f,%.0f) dialog=(%.0f,%.0f,%.0f,%.0f) button=(%.0f,%.0f,%.0f,%.0f)\n",
+                m_autoProbeMode, label, cx, cy,
+                dr.x, dr.y, dr.w, dr.h, br.x, br.y, br.w, br.h);
+    std::fflush(stdout);
+    m_ui->PushMouseButton(1, cx, cy, true);
+    m_ui->PushMouseButton(1, cx, cy, false);
+}
+
+bool App::autoProbePrepareProject(const std::string& projectName, const std::string& marker) {
+    if (!m_canvas || !m_ui) {
+        autoProbeExpect(false, "prepare-env", "canvas/ui null");
+        return false;
+    }
+    const std::string parent = "Temp/stage2_exit_probe";
+    const std::string projectDir = parent + "/" + projectName;
+    std::error_code ec;
+    std::filesystem::remove_all(appFsPath(projectDir), ec);
+    if (ec) {
+        autoProbeExpect(false, "prepare-clean-project", ec.message());
+        return false;
+    }
+    std::filesystem::create_directories(appFsPath(parent), ec);
+    if (ec) {
+        autoProbeExpect(false, "prepare-parent", ec.message());
+        return false;
+    }
+    bool allOk = true;
+    std::string err;
+    const bool created = m_canvas->CreateProject(parent, projectName, "c", err);
+    if (!autoProbeExpect(created, "prepare-create-project", err)) allOk = false;
+    if (!created) return false;
+    const bool opened = m_canvas->OpenCodeEditor("src/events.c", "");
+    if (!autoProbeExpect(opened, "prepare-open-editor", "OpenCodeEditor failed")) allOk = false;
+    if (!opened) return false;
+    CodeEditor& ed = m_canvas->CodeEditorWindow();
+    std::string cur = ed.TextOf("src/events.c");
+    if (!cur.empty() && cur.back() != '\n') cur.push_back('\n');
+    cur += marker + "\n";
+    if (!autoProbeExpect(ed.SetText("src/events.c", cur), "prepare-append-marker", "SetText failed")) allOk = false;
+    if (!autoProbeExpect(m_canvas->HasUnsavedSourceChanges() && ed.IsDirty("src/events.c"),
+                         "prepare-dirty", "buffer not dirty")) allOk = false;
+    std::string disk;
+    const bool readOk = appReadFileBytes(projectDir + "/src/events.c", disk);
+    if (!autoProbeExpect(readOk && disk.find(marker) == std::string::npos,
+                         "prepare-disk-clean",
+                         readOk ? std::string("marker unexpectedly on disk") : std::string("read events.c failed")))
+        allOk = false;
+    m_autoProbeMarker = marker;
+    m_autoProbeProjectDir = projectDir;
+    return allOk && m_autoProbeFail == 0;
+}
+
+void App::autoProbeAbort(const std::string& why) {
+    if (m_autoProbeAborting) return;
+    if (!why.empty()) std::printf("[AUTO%d] abort : %s\n", m_autoProbeMode, why.c_str());
+    std::fflush(stdout);
+    m_autoProbeAborting = true;
+    m_autoProbeAbortWait = kAutoProbeAbortCleanupFrames;
+    m_sdl.clearSyntheticKeys();
+    m_sdl.useSyntheticKeyboard = false;
+    closePreviewWindow();
+    hideExitConfirmDialog();
+    m_exitConfirmSuspended = false;
+    if (m_canvas) {
+        CodeEditor& ed = m_canvas->CodeEditorWindow();
+        if (ed.IsSaveConflictPromptOpen()) ed.CancelSaveConflict();
+        if (ed.IsExternalChangePromptOpen()) ed.ResolveExternalKeepAll();
+    }
+    if (m_ui) {
+        // 清理可能残留的原始 JSON 对话框（ESC 取消）
+        m_ui->PushKey(kProbeKeyEscape, 0, true);
+        m_ui->PushKey(kProbeKeyEscape, 0, false);
+    }
+}
+
+void App::autoProbeFinish(bool ok) {
+    if (m_autoProbeDone) return;
+    m_autoProbeDone = true;
+    m_sdl.clearSyntheticKeys();
+    m_sdl.useSyntheticKeyboard = false;
+    const bool pass = ok && m_autoProbeFail == 0;
+    std::printf("[AUTO%d] summary pass=%d fail=%d -> %s\n",
+                m_autoProbeMode, m_autoProbePass, m_autoProbeFail,
+                pass ? "OK" : "FAIL");
+    std::fflush(stdout);
+    m_exitRequested = true;
+}
+
+void App::autoProbeTick(int frame, bool deadlineReached) {
+    (void)frame;
+    if (m_autoProbeMode == 0 || m_autoProbeDone) return;
+    if (m_autoProbeAborting) {
+        if (deadlineReached || --m_autoProbeAbortWait <= 0) {
+            autoProbeFinish(false);
+            m_autoProbeState = AP_DONE;
+        }
+        return;
+    }
+    if (deadlineReached) {
+        autoProbeExpect(false, "probe-timeout", "deadline reached");
+        autoProbeAbort("timeout");
+        autoProbeFinish(false);
+        m_autoProbeState = AP_DONE;
+        return;
+    }
+    switch (m_autoProbeState) {
+    case AP_INIT: {
+        // auto=4：准备 exitproj_c、打开 events.c 追加标记置 dirty、建立撤销基线
+        if (m_ui) {
+            m_ui->SetWindowVisible(false);
+            m_startupBringFrontPending = false;
+        }
+        // 转换旧 .csd 默认工程名 + 工程对话框字体/按钮三态探针（不落工程）
+        {
+            const std::string probeDir = "Temp/stage2_convert_probe";
+            std::error_code ec;
+            std::filesystem::create_directories(appFsPath(probeDir), ec);
+            const std::string legacyPath = probeDir + "/old_proj.csd";
+            const bool saved = m_canvas && m_canvas->SaveProject(legacyPath);
+            if (autoProbeExpect(saved, "convert-probe-save-legacy", "SaveProject failed")) {
+                openProjectDialog(ProjectDialogMode::Convert);
+                const std::string defName = m_projName.IsValid()
+                    ? m_projName.GetString(PropertyNames::kTextContent) : std::string();
+                autoProbeExpect(defName == "old_proj", "convert-default-name-old-project",
+                                "default name='" + defName + "'");
+                autoProbeExpect(m_projName.IsValid() &&
+                                m_projName.GetString(PropertyNames::kFont) == DialogStyle::kFontName &&
+                                m_projName.GetInt(PropertyNames::kFontSize) == 16 &&
+                                m_projHint.IsValid() &&
+                                m_projHint.GetString(PropertyNames::kFont) == DialogStyle::kFontName &&
+                                m_projHint.GetInt(PropertyNames::kFontSize) == 16,
+                                "project-dialog-font-16", "project dialog font mismatch");
+                Control confirmBtn = m_ui
+                    ? m_ui->FromHandle(m_projDlg.GetPtr(PropertyNames::kConfirmButton)) : Control();
+                Control cancelBtn = m_ui
+                    ? m_ui->FromHandle(m_projDlg.GetPtr(PropertyNames::kCancelButton)) : Control();
+                autoProbeExpect(probeButtonHasThemeStates(confirmBtn) &&
+                                probeButtonHasThemeStates(cancelBtn),
+                                "project-dialog-buttons-hover-pressed", "button state colors missing");
+                const UIColor dbg = m_projDlg.GetColor(PropertyNames::kBackground);
+                autoProbeExpect(dbg.r == 0x25 && dbg.g == 0x2B && dbg.b == 0x35,
+                                "project-dialog-panel-style", "dialog background mismatch");
+                if (m_projDlg.IsValid()) m_projDlg.SetBool(PropertyNames::kVisible, false);
+            }
+            if (m_canvas) m_canvas->NewProject();
+        }
+        if (!autoProbePrepareProject("exitproj_c", "/* stage2_auto4_exit_marker */")) {
+            autoProbeAbort("prepare failed");
+            return;
+        }
+        if (m_canvas) m_canvas->commitUndo("stage2_auto4_probe");
+        if (!autoProbeExpect(m_canvas && m_canvas->CanUndo() && !m_canvas->CanRedo(),
+                             "hotkey-baseline-undo", "canvas undo baseline not ready")) {
+            autoProbeAbort("undo baseline");
+            return;
+        }
+        m_sdl.clearSyntheticKeys();
+        m_sdl.useSyntheticKeyboard = true;
+        m_autoProbeState = AP_A4_HOTKEY_OPEN_PRESS;
+        return;
+    }
+    case AP_A4_HOTKEY_OPEN_PRESS: {
+        m_sdl.clearSyntheticKeys();
+        m_sdl.setSyntheticKey(kProbeKeyF5, true);
+        m_sdl.setSyntheticKey(kProbeKeyLCtrl, true);
+        m_sdl.setSyntheticKey(kProbeKeyZ, true);
+        m_sdl.setSyntheticKey(kProbeKeyY, true);
+        m_sdl.setSyntheticKey(kProbeKeyJ, true);
+        m_autoProbeState = AP_A4_HOTKEY_OPEN_VERIFY;
+        return;
+    }
+    case AP_A4_HOTKEY_OPEN_VERIFY: {
+        bool ok = true;
+        if (!autoProbeExpect(m_previewUi == nullptr, "hotkey-open-f5-no-preview",
+                             "preview opened while editor visible")) ok = false;
+        if (!autoProbeExpect(m_canvas && m_canvas->CanUndo() && !m_canvas->CanRedo(),
+                             "hotkey-open-undo-redo-unchanged",
+                             "canvas undo/redo changed while editor visible")) ok = false;
+        if (!autoProbeExpect(m_canvas && m_canvas->HasUnsavedSourceChanges() &&
+                             m_canvas->CodeEditorWindow().IsDirty("src/events.c"),
+                             "hotkey-open-buffer-intact", "editor dirty buffer lost")) ok = false;
+        m_sdl.clearSyntheticKeys();
+        if (m_canvas) m_canvas->CodeEditorWindow().Hide();
+        if (!autoProbeExpect(m_canvas && !m_canvas->IsCodeEditorOpen(),
+                             "hotkey-open-editor-hidden", "editor still open after Hide")) ok = false;
+        float cx = 0.0f, cy = 0.0f;
+        probePopupCenter(*this, cx, cy, m_ui.get());
+        if (!autoProbeExpect(m_ui && !m_ui->IsPointInVisiblePopup(cx, cy),
+                             "hotkey-open-json-not-opened",
+                             "popup remains at center after hiding editor (Ctrl+J leaked)")) ok = false;
+        m_autoProbeHotkeyOpenOk = ok;
+        if (!ok) {
+            std::printf("[AUTO4] hotkey-gating editor-open=0 route-recovery=0 -> FAIL\n");
+            std::fflush(stdout);
+            autoProbeAbort("hotkey open-stage failed");
+            return;
+        }
+        m_autoProbeState = AP_A4_HOTKEY_ROUTE_F5_PRESS;
+        return;
+    }
+    case AP_A4_HOTKEY_ROUTE_F5_PRESS: {
+        m_sdl.clearSyntheticKeys();
+        m_sdl.setSyntheticKey(kProbeKeyF5, true);
+        m_autoProbeState = AP_A4_HOTKEY_ROUTE_F5_VERIFY;
+        return;
+    }
+    case AP_A4_HOTKEY_ROUTE_F5_VERIFY: {
+        bool ok = true;
+        if (!autoProbeExpect(m_previewUi != nullptr, "hotkey-route-f5-preview-opened",
+                             "F5 did not open preview after editor hidden")) ok = false;
+        m_sdl.clearSyntheticKeys();
+        closePreviewWindow();
+        if (!autoProbeExpect(m_previewUi == nullptr, "hotkey-route-f5-preview-closed",
+                             "preview not closed")) ok = false;
+        m_autoProbeHotkeyRouteOk = ok;
+        if (!ok) {
+            std::printf("[AUTO4] hotkey-gating editor-open=%d route-recovery=0 -> FAIL\n",
+                        m_autoProbeHotkeyOpenOk ? 1 : 0);
+            std::fflush(stdout);
+            autoProbeAbort("hotkey route F5 failed");
+            return;
+        }
+        m_autoProbeState = AP_A4_HOTKEY_ROUTE_UNDO_PRESS;
+        return;
+    }
+    case AP_A4_HOTKEY_ROUTE_UNDO_PRESS: {
+        m_sdl.clearSyntheticKeys();
+        m_sdl.setSyntheticKey(kProbeKeyLCtrl, true);
+        m_sdl.setSyntheticKey(kProbeKeyZ, true);
+        m_autoProbeState = AP_A4_HOTKEY_ROUTE_UNDO_VERIFY;
+        return;
+    }
+    case AP_A4_HOTKEY_ROUTE_UNDO_VERIFY: {
+        bool ok = true;
+        if (!autoProbeExpect(m_canvas && !m_canvas->CanUndo() && m_canvas->CanRedo(),
+                             "hotkey-route-ctrlz-undo",
+                             "Ctrl+Z did not trigger canvas Undo after editor hidden")) ok = false;
+        m_sdl.clearSyntheticKeys();
+        m_autoProbeHotkeyRouteOk = m_autoProbeHotkeyRouteOk && ok;
+        if (!ok) {
+            std::printf("[AUTO4] hotkey-gating editor-open=%d route-recovery=0 -> FAIL\n",
+                        m_autoProbeHotkeyOpenOk ? 1 : 0);
+            std::fflush(stdout);
+            autoProbeAbort("hotkey route Ctrl+Z failed");
+            return;
+        }
+        m_autoProbeState = AP_A4_HOTKEY_ROUTE_REDO_PRESS;
+        return;
+    }
+    case AP_A4_HOTKEY_ROUTE_REDO_PRESS: {
+        m_sdl.clearSyntheticKeys();
+        m_sdl.setSyntheticKey(kProbeKeyLCtrl, true);
+        m_sdl.setSyntheticKey(kProbeKeyY, true);
+        m_autoProbeState = AP_A4_HOTKEY_ROUTE_REDO_VERIFY;
+        return;
+    }
+    case AP_A4_HOTKEY_ROUTE_REDO_VERIFY: {
+        bool ok = true;
+        if (!autoProbeExpect(m_canvas && m_canvas->CanUndo() && !m_canvas->CanRedo(),
+                             "hotkey-route-ctrly-redo",
+                             "Ctrl+Y did not trigger canvas Redo after editor hidden")) ok = false;
+        m_sdl.clearSyntheticKeys();
+        m_autoProbeHotkeyRouteOk = m_autoProbeHotkeyRouteOk && ok;
+        if (!ok) {
+            std::printf("[AUTO4] hotkey-gating editor-open=%d route-recovery=0 -> FAIL\n",
+                        m_autoProbeHotkeyOpenOk ? 1 : 0);
+            std::fflush(stdout);
+            autoProbeAbort("hotkey route Ctrl+Y failed");
+            return;
+        }
+        m_autoProbeState = AP_A4_HOTKEY_ROUTE_JSON_PRESS;
+        return;
+    }
+    case AP_A4_HOTKEY_ROUTE_JSON_PRESS: {
+        m_sdl.clearSyntheticKeys();
+        m_sdl.setSyntheticKey(kProbeKeyLCtrl, true);
+        m_sdl.setSyntheticKey(kProbeKeyJ, true);
+        m_autoProbeState = AP_A4_HOTKEY_ROUTE_JSON_VERIFY;
+        return;
+    }
+    case AP_A4_HOTKEY_ROUTE_JSON_VERIFY: {
+        float cx = 0.0f, cy = 0.0f;
+        probePopupCenter(*this, cx, cy, m_ui.get());
+        const bool rawOpen = m_ui && m_ui->IsPointInVisiblePopup(cx, cy);
+        const bool ok = autoProbeExpect(rawOpen, "hotkey-route-ctrlj-raw-json-opened",
+                                        "Ctrl+J did not open raw JSON dialog after editor hidden");
+        m_sdl.clearSyntheticKeys();
+        if (m_ui) {
+            m_ui->PushKey(kProbeKeyEscape, 0, true);
+            m_ui->PushKey(kProbeKeyEscape, 0, false);
+        }
+        m_autoProbeHotkeyRouteOk = m_autoProbeHotkeyRouteOk && ok;
+        if (!ok) {
+            std::printf("[AUTO4] hotkey-gating editor-open=%d route-recovery=0 -> FAIL\n",
+                        m_autoProbeHotkeyOpenOk ? 1 : 0);
+            std::fflush(stdout);
+            autoProbeAbort("hotkey route Ctrl+J failed");
+            return;
+        }
+        m_autoProbeWait = 0;
+        m_autoProbeState = AP_A4_HOTKEY_ROUTE_JSON_CLOSE_WAIT;
+        return;
+    }
+    case AP_A4_HOTKEY_ROUTE_JSON_CLOSE_WAIT: {
+        float cx = 0.0f, cy = 0.0f;
+        probePopupCenter(*this, cx, cy, m_ui.get());
+        if (m_ui && m_ui->IsPointInVisiblePopup(cx, cy)) {
+            // ESC 经注入队列 → ProcessEvents → Update 事件循环分帧生效，按帧等待关闭
+            if (++m_autoProbeWait > kAutoProbeDialogWaitFrames) {
+                autoProbeExpect(false, "hotkey-route-ctrlj-raw-json-closed",
+                                "ESC did not close raw JSON dialog");
+                std::printf("[AUTO4] hotkey-gating editor-open=%d route-recovery=0 -> FAIL\n",
+                            m_autoProbeHotkeyOpenOk ? 1 : 0);
+                std::fflush(stdout);
+                autoProbeAbort("raw JSON dialog did not close");
+            }
+            return;
+        }
+        bool ok = true;
+        autoProbeExpect(true, "hotkey-route-ctrlj-raw-json-closed", std::string());
+        if (!autoProbeExpect(m_canvas && m_canvas->OpenCodeEditor("", ""),
+                             "hotkey-route-editor-reopened", "OpenCodeEditor failed")) ok = false;
+        if (!autoProbeExpect(m_canvas && m_canvas->IsCodeEditorOpen() &&
+                             m_canvas->CodeEditorWindow().IsDirty("src/events.c"),
+                             "hotkey-route-buffer-dirty-retained", "dirty buffer lost")) ok = false;
+        m_autoProbeHotkeyRouteOk = m_autoProbeHotkeyRouteOk && ok;
+        m_sdl.clearSyntheticKeys();
+        m_sdl.useSyntheticKeyboard = false;
+        const bool hkOk = m_autoProbeHotkeyOpenOk && m_autoProbeHotkeyRouteOk;
+        std::printf("[AUTO4] hotkey-gating editor-open=%d route-recovery=%d -> %s\n",
+                    m_autoProbeHotkeyOpenOk ? 1 : 0,
+                    m_autoProbeHotkeyRouteOk ? 1 : 0,
+                    hkOk ? "OK" : "FAIL");
+        std::fflush(stdout);
+        if (!hkOk) {
+            autoProbeAbort("hotkey route recovery failed");
+            return;
+        }
+        m_autoProbeState = AP_A4_ENGINE_QUIT_POST;
+        return;
+    }
+    case AP_A4_ENGINE_QUIT_POST: {
+        // 引擎 quit 锁存（非 WM_CLOSE 注入）：应进入同一退出确认；取消后只处理一次并继续运行
+        bool ok = true;
+        if (!autoProbeExpect(m_canvas && m_canvas->HasUnsavedSourceChanges() &&
+                             m_canvas->CodeEditorWindow().IsDirty("src/events.c"),
+                             "engine-quit-precondition-dirty", "dirty state missing")) ok = false;
+        std::string disk;
+        appReadFileBytes(m_autoProbeProjectDir + "/src/events.c", disk);
+        if (!autoProbeExpect(disk.find(m_autoProbeMarker) == std::string::npos,
+                             "engine-quit-precondition-disk", "marker unexpectedly on disk")) ok = false;
+        if (!autoProbeExpect(m_ui && !m_ui->IsQuitRequested(),
+                             "engine-quit-precondition-not-latched", "engine quit already set")) ok = false;
+        if (!ok) {
+            autoProbeAbort("engine quit precondition failed");
+            return;
+        }
+        {
+            UIEvent ue{};
+            ue.type = UI_EVENT_WINDOW_CLOSE;
+            m_ui->PushEvent(ue);
+        }
+        m_autoProbeWait = 0;
+        m_autoProbeState = AP_A4_ENGINE_QUIT_CONFIRM;
+        return;
+    }
+    case AP_A4_ENGINE_QUIT_CONFIRM: {
+        if (!autoProbeConfirmDialogVisible()) {
+            if (++m_autoProbeWait > kAutoProbeDialogWaitFrames) {
+                autoProbeExpect(false, "engine-quit-confirm-visible", "dialog did not appear");
+                autoProbeAbort("engine quit confirm not visible");
+            }
+            return;
+        }
+        bool ok = true;
+        if (!autoProbeExpect(m_ui && m_ui->IsQuitRequested(),
+                             "engine-quit-latched-detected", "engine quit not latched")) ok = false;
+        if (!autoProbeExpect(!m_exitRequested, "engine-quit-confirm-still-running",
+                             "m_exitRequested set while confirmation visible")) ok = false;
+        if (!autoProbeExpect(m_canvas && m_canvas->HasUnsavedSourceChanges() &&
+                             m_canvas->CodeEditorWindow().IsDirty("src/events.c"),
+                             "engine-quit-confirm-dirty-retained", "dirty state lost")) ok = false;
+        if (!ok) {
+            autoProbeAbort("engine quit confirm checks failed");
+            return;
+        }
+        // ESC 取消（同时验证 ESC 可取消与引擎 quit 锁存取消后继续运行）
+        if (m_ui) {
+            m_ui->PushKey(kProbeKeyEscape, 0, true);
+            m_ui->PushKey(kProbeKeyEscape, 0, false);
+        }
+        m_autoProbeWait = 0;
+        m_autoProbeState = AP_A4_ENGINE_QUIT_CANCEL_WAIT;
+        return;
+    }
+    case AP_A4_ENGINE_QUIT_CANCEL_WAIT: {
+        if (autoProbeConfirmDialogVisible() || m_exitRequested) {
+            if (++m_autoProbeWait > kAutoProbeDialogWaitFrames) {
+                autoProbeExpect(false, "engine-quit-esc-cancel", "dialog still visible after ESC");
+                autoProbeAbort("ESC cancel no effect");
+            }
+            return;
+        }
+        bool ok = true;
+        if (!autoProbeExpect(!m_exitRequested, "engine-quit-cancel-still-running",
+                             "m_exitRequested true after ESC cancel")) ok = false;
+        if (!autoProbeExpect(m_ui && m_ui->IsQuitRequested() && m_engineQuitHandled,
+                             "engine-quit-latch-handled-once",
+                             "engine quit latch not handled once")) ok = false;
+        if (!autoProbeExpect(m_canvas && m_canvas->HasUnsavedSourceChanges() &&
+                             m_canvas->CodeEditorWindow().IsDirty("src/events.c"),
+                             "engine-quit-cancel-dirty-retained", "dirty state lost after cancel")) ok = false;
+        std::string disk;
+        appReadFileBytes(m_autoProbeProjectDir + "/src/events.c", disk);
+        if (!autoProbeExpect(disk.find(m_autoProbeMarker) == std::string::npos,
+                             "engine-quit-cancel-disk-unchanged", "disk changed after cancel")) ok = false;
+        if (!ok) {
+            autoProbeAbort("engine quit cancel checks failed");
+            return;
+        }
+        m_autoProbeState = AP_A4_CLOSE1_POST;
+        return;
+    }
+    case AP_A4_CLOSE1_POST:
+    case AP_A4_CLOSE2_POST: {
+        const bool first = (m_autoProbeState == AP_A4_CLOSE1_POST);
+        const char* tag = first ? "close1" : "close2";
+        bool ok = true;
+        if (!autoProbeExpect(m_canvas && m_canvas->HasUnsavedSourceChanges() &&
+                             m_canvas->CodeEditorWindow().IsDirty("src/events.c") &&
+                             m_canvas->CodeEditorWindow().TextOf("src/events.c").find(m_autoProbeMarker) != std::string::npos,
+                             first ? "exit-precondition-dirty" : "close2-precondition-dirty",
+                             "dirty buffer/marker missing")) ok = false;
+        std::string disk;
+        appReadFileBytes(m_autoProbeProjectDir + "/src/events.c", disk);
+        if (!autoProbeExpect(disk.find(m_autoProbeMarker) == std::string::npos,
+                             first ? "exit-precondition-disk" : "close2-precondition-disk",
+                             "marker unexpectedly on disk")) ok = false;
+        if (!autoProbeExpect(m_mainWndProcHooked && m_mainHwnd != nullptr,
+                             first ? "exit-hwnd-hook" : "close2-hwnd-hook",
+                             "main window WndProc hook not installed")) ok = false;
+        if (!ok) {
+            autoProbeAbort(std::string(tag) + " precondition failed");
+            return;
+        }
+#ifdef _WIN32
+        const BOOL posted = PostMessageW(static_cast<HWND>(m_mainHwnd), WM_CLOSE, 0, 0);
+        if (!autoProbeExpect(posted != 0, first ? "exit-post-wm-close" : "close2-post-wm-close",
+                             "PostMessageW(WM_CLOSE) failed")) {
+            autoProbeAbort("PostMessageW failed");
+            return;
+        }
+#else
+        autoProbeExpect(false, first ? "exit-post-wm-close" : "close2-post-wm-close", "non-Windows");
+        autoProbeAbort("non-Windows");
+        return;
+#endif
+        m_autoProbeWait = 0;
+        m_autoProbeState = first ? AP_A4_CLOSE1_CONFIRM : AP_A4_CLOSE2_CONFIRM;
+        return;
+    }
+    case AP_A4_CLOSE1_CONFIRM: {
+        if (!autoProbeConfirmDialogVisible()) {
+            if (++m_autoProbeWait > kAutoProbeDialogWaitFrames) {
+                autoProbeExpect(false, "exit-confirm-visible", "dialog did not appear");
+                autoProbeAbort("exit confirm not visible");
+            }
+            return;
+        }
+        bool ok = true;
+        if (!autoProbeExpect(!m_exitRequested, "exit-confirm-still-running",
+                             "m_exitRequested set while confirmation visible")) ok = false;
+        if (!autoProbeExpect(m_ui && m_ui->IsQuitRequested() && m_engineQuitHandled,
+                             "exit-confirm-engine-quit-handled-once",
+                             "engine quit latch not marked handled (WM_CLOSE must still trigger)")) ok = false;
+        if (!autoProbeExpect(m_canvas && m_canvas->HasUnsavedSourceChanges() &&
+                             m_canvas->CodeEditorWindow().IsDirty("src/events.c"),
+                             "exit-confirm-dirty-retained", "dirty state lost")) ok = false;
+        const std::string cap = m_exitConfirmLabel.IsValid()
+            ? m_exitConfirmLabel.GetString(PropertyNames::kCaption) : std::string();
+        if (!autoProbeExpect(cap.find("src/events.c") != std::string::npos,
+                             "exit-confirm-lists-dirty-file", "label missing src/events.c")) ok = false;
+        if (!autoProbeExpect(m_exitConfirmSaveBtn.GetString(PropertyNames::kCaption) == u8"保存全部并退出",
+                             "exit-confirm-save-button", "save button caption mismatch")) ok = false;
+        if (!autoProbeExpect(m_exitConfirmDiscardBtn.GetString(PropertyNames::kCaption) == u8"放弃修改并退出",
+                             "exit-confirm-discard-button", "discard button caption mismatch")) ok = false;
+        if (!autoProbeExpect(m_exitConfirmCancelBtn.GetString(PropertyNames::kCaption) == u8"取消",
+                             "exit-confirm-cancel-button", "cancel button caption mismatch")) ok = false;
+        if (!autoProbeExpect(m_exitConfirmDlg.GetBool(PropertyNames::kCloseOnEsc),
+                             "exit-confirm-esc-enabled", "ESC cancel disabled")) ok = false;
+        if (!autoProbeExpect(!m_exitConfirmDlg.GetBool(PropertyNames::kCloseOnClickOutside),
+                             "exit-confirm-outside-disabled", "close on outside enabled")) ok = false;
+        if (!autoProbeExpect(!m_exitConfirmDlg.GetBool(PropertyNames::kConfirmVisible),
+                             "exit-confirm-builtin-confirm-hidden", "builtin confirm visible")) ok = false;
+        if (void* h = m_exitConfirmDlg.GetPtr(PropertyNames::kCancelButton)) {
+            Control b = m_ui->FromHandle(h);
+            if (!autoProbeExpect(!b.IsValid() || !b.GetBool(PropertyNames::kVisible),
+                                 "exit-confirm-builtin-cancel-hidden", "builtin cancel visible")) ok = false;
+        }
+        if (!ok) {
+            autoProbeAbort("exit confirm checks failed");
+            return;
+        }
+        autoProbeClickButton(m_exitConfirmDlg, m_exitConfirmCancelBtn, "cancel");
+        m_autoProbeWait = 0;
+        m_autoProbeState = AP_A4_CANCEL_WAIT;
+        return;
+    }
+    case AP_A4_CANCEL_WAIT: {
+        if (autoProbeConfirmDialogVisible() || m_exitRequested) {
+            if (++m_autoProbeWait > kAutoProbeDialogWaitFrames) {
+                autoProbeExpect(false, "cancel-hides-dialog", "dialog still visible after cancel click");
+                autoProbeAbort("cancel click no effect");
+            }
+            return;
+        }
+        bool ok = true;
+        if (!autoProbeExpect(!m_exitRequested, "cancel-still-running",
+                             "m_exitRequested true after cancel")) ok = false;
+        if (!autoProbeExpect(m_canvas && m_canvas->HasUnsavedSourceChanges(),
+                             "cancel-dirty-retained", "dirty lost after cancel")) ok = false;
+        if (!autoProbeExpect(m_canvas && m_canvas->CodeEditorWindow().IsDirty("src/events.c"),
+                             "cancel-file-dirty-retained", "file dirty lost after cancel")) ok = false;
+        const std::string buf = m_canvas
+            ? m_canvas->CodeEditorWindow().TextOf("src/events.c") : std::string();
+        if (!autoProbeExpect(buf.find(m_autoProbeMarker) != std::string::npos,
+                             "cancel-buffer-retained", "buffer marker lost after cancel")) ok = false;
+        std::string disk;
+        appReadFileBytes(m_autoProbeProjectDir + "/src/events.c", disk);
+        if (!autoProbeExpect(disk.find(m_autoProbeMarker) == std::string::npos,
+                             "cancel-disk-unchanged", "disk changed after cancel")) ok = false;
+        if (!autoProbeExpect(m_ui && m_ui->IsQuitRequested() && m_engineQuitHandled,
+                             "cancel-engine-quit-handled-once",
+                             "engine quit latch state unexpected after cancel")) ok = false;
+        if (!ok) {
+            autoProbeAbort("cancel checks failed");
+            return;
+        }
+        m_autoProbeState = AP_A4_CLOSE2_POST;
+        return;
+    }
+    case AP_A4_CLOSE2_CONFIRM: {
+        if (!autoProbeConfirmDialogVisible()) {
+            if (++m_autoProbeWait > kAutoProbeDialogWaitFrames) {
+                autoProbeExpect(false, "close2-confirm-visible", "dialog did not appear on second WM_CLOSE");
+                autoProbeAbort("second exit confirm not visible");
+            }
+            return;
+        }
+        bool ok = true;
+        if (!autoProbeExpect(!m_exitRequested, "close2-still-running",
+                             "m_exitRequested set before save-all click")) ok = false;
+        if (!autoProbeExpect(m_canvas && m_canvas->HasUnsavedSourceChanges() &&
+                             m_canvas->CodeEditorWindow().IsDirty("src/events.c"),
+                             "close2-dirty-retained", "dirty state lost")) ok = false;
+        if (!autoProbeExpect(m_ui && m_ui->IsQuitRequested() && m_engineQuitHandled,
+                             "close2-engine-quit-handled-once",
+                             "engine quit latch state unexpected")) ok = false;
+        if (!ok) {
+            autoProbeAbort("second confirm checks failed");
+            return;
+        }
+        autoProbeClickButton(m_exitConfirmDlg, m_exitConfirmSaveBtn, "save-all");
+        m_autoProbeWait = 0;
+        m_autoProbeState = AP_A4_SAVE_EXIT_WAIT;
+        return;
+    }
+    case AP_A4_SAVE_EXIT_WAIT: {
+        if (!m_exitRequested) {
+            if (!m_exitConfirmError.empty()) {
+                autoProbeExpect(false, "save-all-exit", "save failed: " + m_exitConfirmError);
+                autoProbeAbort("save-all failed");
+                return;
+            }
+            if (++m_autoProbeWait > kAutoProbeDialogWaitFrames) {
+                autoProbeExpect(false, "save-all-exit", "save-all click did not exit");
+                autoProbeAbort("save-all click no effect");
+            }
+            return;
+        }
+        bool ok = true;
+        if (!autoProbeExpect(!autoProbeConfirmDialogVisible(), "save-all-exit-dialog-hidden",
+                             "confirm dialog still visible after exit request")) ok = false;
+        if (!autoProbeExpect(m_canvas && !m_canvas->HasUnsavedSourceChanges() &&
+                             !m_canvas->CodeEditorWindow().IsDirty("src/events.c"),
+                             "save-all-exit-buffer-clean", "dirty state remains after SaveAll")) ok = false;
+        std::string disk;
+        appReadFileBytes(m_autoProbeProjectDir + "/src/events.c", disk);
+        if (!autoProbeExpect(disk.find(m_autoProbeMarker) != std::string::npos,
+                             "save-all-exit-disk-marker", "marker not found on disk after SaveAll")) ok = false;
+        if (!autoProbeExpect(m_previewUi == nullptr, "save-all-exit-no-preview",
+                             "preview window left open")) ok = false;
+        if (!ok) {
+            autoProbeAbort("save-all exit checks failed");
+            return;
+        }
+        autoProbeFinish(true);
+        m_autoProbeState = AP_DONE;
+        return;
+    }
+    case AP_A5_INIT: {
+        if (m_ui) {
+            m_ui->SetWindowVisible(false);
+            m_startupBringFrontPending = false;
+        }
+        if (!autoProbePrepareProject("exitproj_discard", "/* stage2_auto5_discard_marker */")) {
+            autoProbeAbort("prepare failed");
+            return;
+        }
+        m_autoProbeState = AP_A5_CLOSE_POST;
+        return;
+    }
+    case AP_A5_CLOSE_POST: {
+        bool ok = true;
+        if (!autoProbeExpect(m_canvas && m_canvas->HasUnsavedSourceChanges() &&
+                             m_canvas->CodeEditorWindow().IsDirty("src/events.c") &&
+                             m_canvas->CodeEditorWindow().TextOf("src/events.c").find(m_autoProbeMarker) != std::string::npos,
+                             "discard-precondition-dirty", "dirty buffer/marker missing")) ok = false;
+        std::string disk;
+        appReadFileBytes(m_autoProbeProjectDir + "/src/events.c", disk);
+        if (!autoProbeExpect(disk.find(m_autoProbeMarker) == std::string::npos,
+                             "discard-precondition-disk", "marker unexpectedly on disk")) ok = false;
+        if (!autoProbeExpect(m_mainWndProcHooked && m_mainHwnd != nullptr,
+                             "discard-hwnd-hook", "main window WndProc hook not installed")) ok = false;
+        if (!ok) {
+            autoProbeAbort("discard precondition failed");
+            return;
+        }
+#ifdef _WIN32
+        const BOOL posted = PostMessageW(static_cast<HWND>(m_mainHwnd), WM_CLOSE, 0, 0);
+        if (!autoProbeExpect(posted != 0, "discard-post-wm-close", "PostMessageW(WM_CLOSE) failed")) {
+            autoProbeAbort("PostMessageW failed");
+            return;
+        }
+#else
+        autoProbeExpect(false, "discard-post-wm-close", "non-Windows");
+        autoProbeAbort("non-Windows");
+        return;
+#endif
+        m_autoProbeWait = 0;
+        m_autoProbeState = AP_A5_CONFIRM;
+        return;
+    }
+    case AP_A5_CONFIRM: {
+        if (!autoProbeConfirmDialogVisible()) {
+            if (++m_autoProbeWait > kAutoProbeDialogWaitFrames) {
+                autoProbeExpect(false, "discard-confirm-visible", "dialog did not appear");
+                autoProbeAbort("discard confirm not visible");
+            }
+            return;
+        }
+        bool ok = true;
+        if (!autoProbeExpect(!m_exitRequested, "discard-still-running",
+                             "m_exitRequested set while confirmation visible")) ok = false;
+        if (!autoProbeExpect(m_canvas && m_canvas->HasUnsavedSourceChanges() &&
+                             m_canvas->CodeEditorWindow().IsDirty("src/events.c"),
+                             "discard-confirm-dirty-retained", "dirty state lost")) ok = false;
+        if (!autoProbeExpect(m_ui && !m_ui->IsQuitRequested(),
+                             "discard-engine-quit-clear", "engine quit latched")) ok = false;
+        const std::string cap = m_exitConfirmLabel.IsValid()
+            ? m_exitConfirmLabel.GetString(PropertyNames::kCaption) : std::string();
+        if (!autoProbeExpect(cap.find("src/events.c") != std::string::npos,
+                             "discard-confirm-lists-dirty-file", "label missing src/events.c")) ok = false;
+        if (!autoProbeExpect(m_exitConfirmLabel.IsValid() &&
+                             m_exitConfirmLabel.GetString(PropertyNames::kFont) == DialogStyle::kFontName &&
+                             m_exitConfirmLabel.GetInt(PropertyNames::kFontSize) == 16,
+                             "discard-confirm-label-font-16", "exit confirm label font mismatch")) ok = false;
+        if (!autoProbeExpect(probeButtonHasThemeStates(m_exitConfirmSaveBtn) &&
+                             probeButtonHasThemeStates(m_exitConfirmDiscardBtn) &&
+                             probeButtonHasThemeStates(m_exitConfirmCancelBtn),
+                             "discard-confirm-buttons-hover-pressed",
+                             "exit confirm button state colors missing")) ok = false;
+        if (!ok) {
+            autoProbeAbort("discard confirm checks failed");
+            return;
+        }
+        autoProbeClickButton(m_exitConfirmDlg, m_exitConfirmDiscardBtn, "discard");
+        m_autoProbeWait = 0;
+        m_autoProbeState = AP_A5_DISCARD_WAIT;
+        return;
+    }
+    case AP_A5_DISCARD_WAIT: {
+        if (!m_exitRequested) {
+            if (++m_autoProbeWait > kAutoProbeDialogWaitFrames) {
+                autoProbeExpect(false, "discard-exit", "discard click did not exit");
+                autoProbeAbort("discard click no effect");
+            }
+            return;
+        }
+        bool ok = true;
+        if (!autoProbeExpect(!autoProbeConfirmDialogVisible(), "discard-exit-dialog-hidden",
+                             "confirm dialog still visible after discard")) ok = false;
+        std::string disk;
+        appReadFileBytes(m_autoProbeProjectDir + "/src/events.c", disk);
+        if (!autoProbeExpect(disk.find(m_autoProbeMarker) == std::string::npos,
+                             "discard-exit-disk-unchanged", "marker found on disk after discard (must not save)")) ok = false;
+        if (!autoProbeExpect(m_canvas && m_canvas->HasUnsavedSourceChanges(),
+                             "discard-exit-buffer-dropped-unsaved", "buffer unexpectedly saved/cleaned")) ok = false;
+        if (!autoProbeExpect(m_previewUi == nullptr, "discard-exit-no-preview",
+                             "preview window left open")) ok = false;
+        if (!ok) {
+            autoProbeAbort("discard exit checks failed");
+            return;
+        }
+        autoProbeFinish(true);
+        m_autoProbeState = AP_DONE;
+        return;
+    }
+    case AP_A6_INIT: {
+        if (m_ui) {
+            m_ui->SetWindowVisible(false);
+            m_startupBringFrontPending = false;
+        }
+        if (!autoProbePrepareProject("exitproj_conflict", kAuto6EventsLocal)) {
+            autoProbeAbort("prepare failed");
+            return;
+        }
+        CodeEditor& ed = m_canvas->CodeEditorWindow();
+        bool ok = true;
+        std::string err;
+        if (!autoProbeExpect(ed.OpenFile("src/main.c", "", err), "a6-open-main", err)) ok = false;
+        if (ok) {
+            std::string mainText = ed.TextOf("src/main.c");
+            if (!mainText.empty() && mainText.back() != '\n') mainText.push_back('\n');
+            mainText += std::string(kAuto6MainLocal) + "\n";
+            if (!autoProbeExpect(ed.SetText("src/main.c", mainText) && ed.IsDirty("src/main.c") &&
+                                 m_canvas->HasUnsavedSourceChanges(),
+                                 "a6-main-dirty", "main.c buffer not dirty")) ok = false;
+        }
+        const std::string eventsPath = m_autoProbeProjectDir + "/src/events.c";
+        const std::string mainPath = m_autoProbeProjectDir + "/src/main.c";
+        std::string diskEvents, diskMain;
+        appReadFileBytes(eventsPath, diskEvents);
+        appReadFileBytes(mainPath, diskMain);
+        if (!autoProbeExpect(diskEvents.find(kAuto6EventsLocal) == std::string::npos &&
+                             diskEvents.find(kAuto6EventsExternal) == std::string::npos &&
+                             diskMain.find(kAuto6MainLocal) == std::string::npos &&
+                             diskMain.find(kAuto6MainExternal) == std::string::npos,
+                             "a6-initial-disk-clean", "unexpected marker on disk")) ok = false;
+        diskEvents += std::string(kAuto6EventsExternal) + "\n";
+        if (!autoProbeExpect(appWriteFileBytes(eventsPath, diskEvents),
+                             "a6-external-write-events", "write events.c failed")) ok = false;
+        std::string checkEvents;
+        appReadFileBytes(eventsPath, checkEvents);
+        if (!autoProbeExpect(checkEvents.find(kAuto6EventsExternal) != std::string::npos &&
+                             checkEvents.find(kAuto6EventsLocal) == std::string::npos &&
+                             ed.TextOf("src/events.c").find(kAuto6EventsLocal) != std::string::npos &&
+                             ed.TextOf("src/events.c").find(kAuto6EventsExternal) == std::string::npos &&
+                             ed.IsDirty("src/events.c"),
+                             "a6-external-vs-buffer", "external modification/buffer mismatch")) ok = false;
+        if (!ok) {
+            autoProbeAbort("a6 init checks failed");
+            return;
+        }
+        if (!autoProbeExpect(m_mainWndProcHooked && m_mainHwnd != nullptr, "a6-hwnd-hook",
+                             "main window WndProc hook not installed")) {
+            autoProbeAbort("a6 hook missing");
+            return;
+        }
+#ifdef _WIN32
+        const BOOL posted = PostMessageW(static_cast<HWND>(m_mainHwnd), WM_CLOSE, 0, 0);
+        if (!autoProbeExpect(posted != 0, "a6-post-wm-close", "PostMessageW(WM_CLOSE) failed")) {
+            autoProbeAbort("a6 post wm_close failed");
+            return;
+        }
+#else
+        autoProbeExpect(false, "a6-post-wm-close", "non-Windows");
+        autoProbeAbort("a6 non-Windows");
+        return;
+#endif
+        m_autoProbeWait = 0;
+        m_autoProbeState = AP_A6_CLOSE_POST;
+        return;
+    }
+    case AP_A6_CLOSE_POST: {
+        if (!autoProbeConfirmDialogVisible()) {
+            if (++m_autoProbeWait > kAutoProbeDialogWaitFrames) {
+                autoProbeExpect(false, "a6-exit-confirm-visible", "exit confirm did not appear");
+                autoProbeAbort("a6 exit confirm not visible");
+            }
+            return;
+        }
+        CodeEditor& ed = m_canvas->CodeEditorWindow();
+        bool ok = true;
+        if (!autoProbeExpect(!m_exitRequested, "a6-exit-confirm-running",
+                             "m_exitRequested set while exit confirm visible")) ok = false;
+        if (!autoProbeExpect(ed.IsDirty("src/events.c") && ed.IsDirty("src/main.c") &&
+                             ed.TextOf("src/events.c").find(kAuto6EventsLocal) != std::string::npos &&
+                             ed.TextOf("src/main.c").find(kAuto6MainLocal) != std::string::npos,
+                             "a6-exit-confirm-dirty-buffers", "dirty buffers lost")) ok = false;
+        const std::string cap = m_exitConfirmLabel.IsValid()
+            ? m_exitConfirmLabel.GetString(PropertyNames::kCaption) : std::string();
+        if (!autoProbeExpect(cap.find("src/events.c") != std::string::npos &&
+                             cap.find("src/main.c") != std::string::npos,
+                             "a6-exit-confirm-lists-both", "label missing dirty files")) ok = false;
+        if (!ok) {
+            autoProbeAbort("a6 exit confirm checks failed");
+            return;
+        }
+        autoProbeClickButton(m_exitConfirmDlg, m_exitConfirmSaveBtn, "a6-save-all-conflict1");
+        m_autoProbeWait = 0;
+        m_autoProbeState = AP_A6_CONFIRM1;
+        return;
+    }
+    case AP_A6_CONFIRM1: {
+        CodeEditor& ed = m_canvas->CodeEditorWindow();
+        if (!ed.IsSaveConflictPromptOpen()) {
+            if (++m_autoProbeWait > kAutoProbeDialogWaitFrames) {
+                autoProbeExpect(false, "a6-conflict1-visible", "save conflict dialog did not appear");
+                autoProbeAbort("a6 conflict1 not visible");
+            }
+            return;
+        }
+        bool ok = true;
+        const std::string eventsPath = m_autoProbeProjectDir + "/src/events.c";
+        std::string diskEvents;
+        appReadFileBytes(eventsPath, diskEvents);
+        if (!autoProbeExpect(ed.SaveConflictFile() == "src/events.c", "a6-conflict1-file",
+                             "conflict file=" + ed.SaveConflictFile())) ok = false;
+        if (!autoProbeExpect(ed.SaveConflictDialogHandle().IsValid() &&
+                             ed.SaveConflictDialogHandle().GetBool(PropertyNames::kPopupVisible),
+                             "a6-conflict1-dialog-visible", "save conflict dialog not visible")) ok = false;
+        if (!autoProbeExpect(!autoProbeConfirmDialogVisible() && m_exitConfirmSuspended,
+                             "a6-conflict1-no-stack-exit-suspended",
+                             "exit confirm visible or not suspended")) ok = false;
+        if (!autoProbeExpect(!m_exitRequested, "a6-conflict1-still-running",
+                             "exit requested during conflict")) ok = false;
+        if (!autoProbeExpect(ed.IsDirty("src/events.c") && ed.IsDirty("src/main.c"),
+                             "a6-conflict1-dirty-retained", "dirty buffers changed")) ok = false;
+        if (!autoProbeExpect(diskEvents.find(kAuto6EventsExternal) != std::string::npos &&
+                             diskEvents.find(kAuto6EventsLocal) == std::string::npos,
+                             "a6-conflict1-disk-not-overwritten",
+                             "disk overwritten before explicit choice")) ok = false;
+        if (!ok) {
+            autoProbeAbort("a6 conflict1 checks failed");
+            return;
+        }
+        if (m_ui) {
+            m_ui->PushKey(kProbeKeyEscape, 0, true);
+            m_ui->PushKey(kProbeKeyEscape, 0, false);
+        }
+        m_autoProbeWait = 0;
+        m_autoProbeState = AP_A6_CONFLICT1_ESC_WAIT;
+        return;
+    }
+    case AP_A6_CONFLICT1_ESC_WAIT: {
+        if (++m_autoProbeWait < kAuto6EscSettleFrames) return;
+        CodeEditor& ed = m_canvas->CodeEditorWindow();
+        const std::string eventsPath = m_autoProbeProjectDir + "/src/events.c";
+        std::string diskEvents;
+        appReadFileBytes(eventsPath, diskEvents);
+        bool ok = true;
+        if (!autoProbeExpect(ed.IsSaveConflictPromptOpen(), "a6-conflict1-esc-keeps-conflict",
+                             "ESC closed no-ESC save conflict dialog")) ok = false;
+        if (!autoProbeExpect(!autoProbeConfirmDialogVisible() && m_exitConfirmSuspended &&
+                             !m_exitRequested,
+                             "a6-conflict1-esc-no-exit-cancel", "ESC affected hidden exit confirm")) ok = false;
+        if (!autoProbeExpect(ed.IsDirty("src/events.c") && ed.IsDirty("src/main.c"),
+                             "a6-conflict1-esc-dirty-retained", "dirty lost after ESC")) ok = false;
+        if (!autoProbeExpect(diskEvents.find(kAuto6EventsExternal) != std::string::npos &&
+                             diskEvents.find(kAuto6EventsLocal) == std::string::npos,
+                             "a6-conflict1-esc-disk-unchanged", "disk changed after ESC")) ok = false;
+        if (!ok) {
+            autoProbeAbort("a6 conflict1 esc checks failed");
+            return;
+        }
+        autoProbeClickButton(ed.SaveConflictDialogHandle(), ed.SaveConflictReloadButtonHandle(),
+                             "a6-conflict1-reload");
+        m_autoProbeWait = 0;
+        m_autoProbeState = AP_A6_RESUME1_WAIT;
+        return;
+    }
+    case AP_A6_RESUME1_WAIT: {
+        CodeEditor& ed = m_canvas->CodeEditorWindow();
+        if (!autoProbeConfirmDialogVisible()) {
+            if (++m_autoProbeWait > kAutoProbeDialogWaitFrames) {
+                autoProbeExpect(false, "a6-resume1-exit-confirm", "exit confirm not restored after reload");
+                autoProbeAbort("a6 resume1 exit confirm missing");
+            }
+            return;
+        }
+        bool ok = true;
+        const std::string eventsPath = m_autoProbeProjectDir + "/src/events.c";
+        std::string diskEvents;
+        appReadFileBytes(eventsPath, diskEvents);
+        const std::string cap = m_exitConfirmLabel.IsValid()
+            ? m_exitConfirmLabel.GetString(PropertyNames::kCaption) : std::string();
+        if (!autoProbeExpect(!ed.IsSaveConflictPromptOpen(), "a6-resume1-conflict-closed",
+                             "save conflict still open")) ok = false;
+        if (!autoProbeExpect(!ed.IsDirty("src/events.c") && ed.IsDirty("src/main.c"),
+                             "a6-resume1-reload-outcomes", "reload/dirty state unexpected")) ok = false;
+        if (!autoProbeExpect(ed.TextOf("src/events.c").find(kAuto6EventsExternal) != std::string::npos &&
+                             ed.TextOf("src/events.c").find(kAuto6EventsLocal) == std::string::npos &&
+                             !ed.IsExternallyChanged("src/events.c"),
+                             "a6-resume1-events-buffer-reloaded", "events.c buffer not reloaded")) ok = false;
+        if (!autoProbeExpect(diskEvents.find(kAuto6EventsExternal) != std::string::npos &&
+                             diskEvents.find(kAuto6EventsLocal) == std::string::npos,
+                             "a6-resume1-events-disk-kept", "events.c disk overwritten")) ok = false;
+        if (!autoProbeExpect(!m_exitRequested, "a6-resume1-still-running",
+                             "exit requested while main.c dirty")) ok = false;
+        if (!autoProbeExpect(cap.find("src/main.c") != std::string::npos &&
+                             cap.find("src/events.c") == std::string::npos,
+                             "a6-resume1-lists-main-only", "refreshed dirty list mismatch")) ok = false;
+        if (!ok) {
+            autoProbeAbort("a6 resume1 checks failed");
+            return;
+        }
+        const std::string mainPath = m_autoProbeProjectDir + "/src/main.c";
+        std::string diskMain;
+        appReadFileBytes(mainPath, diskMain);
+        diskMain += std::string(kAuto6MainExternal) + "\n";
+        if (!autoProbeExpect(appWriteFileBytes(mainPath, diskMain), "a6-external-write-main",
+                             "write main.c failed")) {
+            autoProbeAbort("a6 write main external failed");
+            return;
+        }
+        autoProbeClickButton(m_exitConfirmDlg, m_exitConfirmSaveBtn, "a6-save-all-conflict2");
+        m_autoProbeWait = 0;
+        m_autoProbeState = AP_A6_CONFLICT2_WAIT;
+        return;
+    }
+    case AP_A6_CONFLICT2_WAIT: {
+        CodeEditor& ed = m_canvas->CodeEditorWindow();
+        if (!ed.IsSaveConflictPromptOpen()) {
+            if (++m_autoProbeWait > kAutoProbeDialogWaitFrames) {
+                autoProbeExpect(false, "a6-conflict2-visible", "save conflict dialog did not appear");
+                autoProbeAbort("a6 conflict2 not visible");
+            }
+            return;
+        }
+        const std::string mainPath = m_autoProbeProjectDir + "/src/main.c";
+        std::string diskMain;
+        appReadFileBytes(mainPath, diskMain);
+        bool ok = true;
+        if (!autoProbeExpect(ed.SaveConflictFile() == "src/main.c", "a6-conflict2-file",
+                             "conflict file=" + ed.SaveConflictFile())) ok = false;
+        if (!autoProbeExpect(!autoProbeConfirmDialogVisible() && m_exitConfirmSuspended &&
+                             !m_exitRequested,
+                             "a6-conflict2-no-stack-suspended", "exit confirm state unexpected")) ok = false;
+        if (!autoProbeExpect(ed.IsDirty("src/main.c") && diskMain.find(kAuto6MainExternal) != std::string::npos &&
+                             diskMain.find(kAuto6MainLocal) == std::string::npos,
+                             "a6-conflict2-disk-kept", "main.c disk unexpectedly overwritten")) ok = false;
+        if (!ok) {
+            autoProbeAbort("a6 conflict2 checks failed");
+            return;
+        }
+        autoProbeClickButton(ed.SaveConflictDialogHandle(), ed.SaveConflictCancelButtonHandle(),
+                             "a6-conflict2-cancel");
+        m_autoProbeWait = 0;
+        m_autoProbeState = AP_A6_RESUME2_WAIT;
+        return;
+    }
+    case AP_A6_RESUME2_WAIT: {
+        CodeEditor& ed = m_canvas->CodeEditorWindow();
+        if (!autoProbeConfirmDialogVisible()) {
+            if (++m_autoProbeWait > kAutoProbeDialogWaitFrames) {
+                autoProbeExpect(false, "a6-resume2-exit-confirm", "exit confirm not restored after cancel");
+                autoProbeAbort("a6 resume2 exit confirm missing");
+            }
+            return;
+        }
+        const std::string mainPath = m_autoProbeProjectDir + "/src/main.c";
+        std::string diskMain;
+        appReadFileBytes(mainPath, diskMain);
+        const std::string cap = m_exitConfirmLabel.IsValid()
+            ? m_exitConfirmLabel.GetString(PropertyNames::kCaption) : std::string();
+        bool ok = true;
+        if (!autoProbeExpect(!ed.IsSaveConflictPromptOpen(), "a6-resume2-conflict-closed",
+                             "conflict still open after cancel")) ok = false;
+        if (!autoProbeExpect(!m_exitRequested && m_canvas->HasUnsavedSourceChanges() &&
+                             ed.IsDirty("src/main.c") &&
+                             ed.TextOf("src/main.c").find(kAuto6MainLocal) != std::string::npos,
+                             "a6-resume2-buffer-dirty-retained", "buffer/dirty lost after cancel")) ok = false;
+        if (!autoProbeExpect(diskMain.find(kAuto6MainExternal) != std::string::npos &&
+                             diskMain.find(kAuto6MainLocal) == std::string::npos,
+                             "a6-resume2-disk-unchanged", "main.c disk changed after cancel")) ok = false;
+        if (!autoProbeExpect(cap.find("src/main.c") != std::string::npos &&
+                             cap.find(u8"上次保存未完成") != std::string::npos,
+                             "a6-resume2-refreshed-error-list", "exit confirm text not refreshed")) ok = false;
+        if (!ok) {
+            autoProbeAbort("a6 resume2 checks failed");
+            return;
+        }
+        autoProbeClickButton(m_exitConfirmDlg, m_exitConfirmSaveBtn, "a6-save-all-conflict3");
+        m_autoProbeWait = 0;
+        m_autoProbeState = AP_A6_CONFLICT3_WAIT;
+        return;
+    }
+    case AP_A6_CONFLICT3_WAIT: {
+        CodeEditor& ed = m_canvas->CodeEditorWindow();
+        if (!ed.IsSaveConflictPromptOpen()) {
+            if (++m_autoProbeWait > kAutoProbeDialogWaitFrames) {
+                autoProbeExpect(false, "a6-conflict3-visible", "save conflict dialog did not appear");
+                autoProbeAbort("a6 conflict3 not visible");
+            }
+            return;
+        }
+        const std::string mainPath = m_autoProbeProjectDir + "/src/main.c";
+        std::string diskMain;
+        appReadFileBytes(mainPath, diskMain);
+        bool ok = true;
+        if (!autoProbeExpect(ed.SaveConflictFile() == "src/main.c" &&
+                             !autoProbeConfirmDialogVisible() && m_exitConfirmSuspended &&
+                             !m_exitRequested,
+                             "a6-conflict3-state", "conflict/exit state unexpected")) ok = false;
+        if (!autoProbeExpect(diskMain.find(kAuto6MainExternal) != std::string::npos &&
+                             diskMain.find(kAuto6MainLocal) == std::string::npos,
+                             "a6-conflict3-disk-kept", "main.c disk overwritten before overwrite choice")) ok = false;
+        if (!ok) {
+            autoProbeAbort("a6 conflict3 checks failed");
+            return;
+        }
+        autoProbeClickButton(ed.SaveConflictDialogHandle(), ed.SaveConflictOverwriteButtonHandle(),
+                             "a6-conflict3-overwrite");
+        m_autoProbeWait = 0;
+        m_autoProbeState = AP_A6_OVERWRITE_EXIT_WAIT;
+        return;
+    }
+    case AP_A6_OVERWRITE_EXIT_WAIT: {
+        if (!m_exitRequested) {
+            if (++m_autoProbeWait > kAutoProbeDialogWaitFrames) {
+                autoProbeExpect(false, "a6-overwrite-auto-exit",
+                                "overwrite resolution did not auto exit when clean");
+                autoProbeAbort("a6 overwrite exit timeout");
+            }
+            return;
+        }
+        CodeEditor& ed = m_canvas->CodeEditorWindow();
+        const std::string mainPath = m_autoProbeProjectDir + "/src/main.c";
+        const std::string eventsPath = m_autoProbeProjectDir + "/src/events.c";
+        std::string diskMain, diskEvents;
+        appReadFileBytes(mainPath, diskMain);
+        appReadFileBytes(eventsPath, diskEvents);
+        bool ok = true;
+        if (!autoProbeExpect(!ed.IsSaveConflictPromptOpen() && !autoProbeConfirmDialogVisible(),
+                             "a6-overwrite-dialogs-closed", "dialog still visible after overwrite exit")) ok = false;
+        if (!autoProbeExpect(!m_canvas->HasUnsavedSourceChanges() && !ed.IsDirty("src/main.c") &&
+                             !ed.IsDirty("src/events.c"),
+                             "a6-overwrite-buffers-clean", "dirty buffers remain")) ok = false;
+        if (!autoProbeExpect(!ed.IsExternalChangePromptOpen(), "a6-overwrite-no-external-prompt",
+                             "external prompt left open")) ok = false;
+        if (!autoProbeExpect(diskMain.find(kAuto6MainLocal) != std::string::npos &&
+                             diskMain.find(kAuto6MainExternal) == std::string::npos,
+                             "a6-overwrite-main-disk-local",
+                             "main.c disk lacks local marker or still external")) ok = false;
+        if (!autoProbeExpect(diskEvents.find(kAuto6EventsExternal) != std::string::npos &&
+                             diskEvents.find(kAuto6EventsLocal) == std::string::npos,
+                             "a6-overwrite-events-disk-external",
+                             "events.c disk unexpected after reload")) ok = false;
+        if (!autoProbeExpect(m_previewUi == nullptr, "a6-overwrite-no-preview",
+                             "preview window left open")) ok = false;
+        if (!ok) {
+            autoProbeAbort("a6 overwrite exit checks failed");
+            return;
+        }
+        autoProbeFinish(true);
+        m_autoProbeState = AP_DONE;
+        return;
+    }
+    default:
+        return;
+    }
+}
+
 int App::run(int autoSeconds) {
     // 构建标识（用户排障：核对运行实例与构建时间——旧进程常致"修复未生效"误判）
 #ifdef _WIN32
@@ -1747,8 +3722,15 @@ int App::run(int autoSeconds) {
     std::printf("[App] CornerstoneDesigner build %s\n", CORNERSTONE_BUILD_TIMESTAMP);
     // 命令行路径参数：启动即打开（超长路径不经文件对话框——不依赖系统长路径注册表）
     if (!m_openPathArg.empty() && m_canvas) {
-        const bool ok = m_canvas->OpenProject(m_openPathArg);
-        std::printf("[App] open argv path: %s -> %s\n", m_openPathArg.c_str(), ok ? "OK" : "FAIL");
+        std::string ext;
+        const size_t dot = m_openPathArg.find_last_of('.');
+        if (dot != std::string::npos) ext = m_openPathArg.substr(dot);
+        for (auto& ch : ext) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        std::string err;
+        const bool ok = ext == ".cdproj" ? m_canvas->OpenProjectDocument(m_openPathArg, err)
+                                         : m_canvas->OpenProject(m_openPathArg);
+        std::printf("[App] open argv path: %s -> %s%s%s\n", m_openPathArg.c_str(), ok ? "OK" : "FAIL",
+                    (!ok && !err.empty()) ? " : " : "", (!ok && !err.empty()) ? err.c_str() : "");
         if (ok) {
             recordRecentFile(m_openPathArg, true);
             m_dirty = false;
@@ -1760,9 +3742,30 @@ int App::run(int autoSeconds) {
     if (autoMode) {
         // auto=3（预览冒烟）需更多帧完成像素校验（Present 前捕获额外一帧）
         // auto=2/3 需容纳新引擎 Debug 启动 + 自测/预览；仍由帧末 deadline 收尾
-        deadline = std::chrono::steady_clock::now() +
-                   std::chrono::seconds(autoSeconds == 2 ? 8 : (autoSeconds == 3 ? 15 : autoSeconds));
-        std::printf("[App] auto=%d seconds\n", autoSeconds);
+        // auto=4/5（阶段 2 UI/退出探针）独立状态机，deadline 15s，由探针自身收尾打印 FAIL
+        const int secs = (autoSeconds == 2) ? 8
+                       : ((autoSeconds == 3 || autoSeconds == 4 || autoSeconds == 5)
+                              ? kAutoProbeDeadlineSeconds
+                              : (autoSeconds == 6 ? kAuto6DeadlineSeconds : autoSeconds));
+        deadline = std::chrono::steady_clock::now() + std::chrono::seconds(secs);
+        if (autoSeconds == 4 || autoSeconds == 5 || autoSeconds == 6) {
+            m_autoProbeMode = autoSeconds;
+            m_autoProbeState = (autoSeconds == 4) ? AP_INIT
+                             : (autoSeconds == 5) ? AP_A5_INIT : AP_A6_INIT;
+            m_autoProbeWait = 0;
+            m_autoProbePass = 0;
+            m_autoProbeFail = 0;
+            m_autoProbeAborting = false;
+            m_autoProbeAbortWait = 0;
+            m_autoProbeDone = false;
+            m_autoProbeHotkeyOpenOk = false;
+            m_autoProbeHotkeyRouteOk = false;
+            const int probeSecs = (autoSeconds == 6) ? kAuto6DeadlineSeconds
+                                                     : kAutoProbeDeadlineSeconds;
+            std::printf("[App] auto=%d probe (%ds deadline)\n", autoSeconds, probeSecs);
+        } else {
+            std::printf("[App] auto=%d seconds\n", autoSeconds);
+        }
     }
 
     using Clock = std::chrono::steady_clock;
@@ -1770,7 +3773,7 @@ int App::run(int autoSeconds) {
     auto lastLogRotateCheck = Clock::now();
     int frame = 0;
 
-    while (!m_ui->IsQuitRequested() && !m_exitRequested) {
+    while (!m_exitRequested) {
         // P0-105/P0-107：控件树右键菜单（右键命中 tvTree → GetNodeAt 行命中 →
         // 先同步选中光标行，再弹菜单；滚动条/空白/树外不弹 ✗）
         {
@@ -1812,6 +3815,10 @@ int App::run(int autoSeconds) {
                 m_canvas->SuppressCanvasClickThisFrame();
         }
         m_ui->ProcessEvents();
+        // 设计 21 阶段 2：WM_CLOSE（WndProc 宿主标志）/ 引擎 quit 统一进入退出确认入口；
+        // 无未保存源码直接退出，非探针模式立即结束主循环（避免退出帧再渲染/交互）。
+        handleExitRequestFlags();
+        if (m_exitRequested && m_autoProbeMode == 0) break;
         // P0-100：OS 拖入处理（泵后——避免泵内重入；.csd 打开 / .json 导入 / 其余忽略）
         if (!m_pendingDropPath.empty() && m_canvas) {
             const std::string dp = m_pendingDropPath;
@@ -1823,13 +3830,28 @@ int App::run(int autoSeconds) {
                 for (auto& ch : ext)
                     if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
             }
-            if (ext == ".csd") {
+            if ((ext == ".csd" || ext == ".cdproj") &&
+                !confirmDiscardSourceChanges("拖入打开工程")) {
+                m_canvas->SetStatusHint(u8"已取消拖入打开（代码编辑器有未保存修改）");
+            } else if (ext == ".csd") {
                 const bool ok = m_canvas->OpenProject(dp);
                 std::printf("[Drop] open %s -> %s\n", dp.c_str(), ok ? "OK" : "FAIL");
                 if (ok) {
                     recordRecentFile(dp, true);
                     m_dirty = false;
                     updateWindowTitle();
+                }
+            } else if (ext == ".cdproj") {
+                std::string derr;
+                const bool ok = m_canvas->OpenProjectDocument(dp, derr);
+                std::printf("[Drop] open project %s -> %s%s%s\n", dp.c_str(), ok ? "OK" : "FAIL",
+                            (!ok && !derr.empty()) ? " : " : "", (!ok && !derr.empty()) ? derr.c_str() : "");
+                if (ok) {
+                    recordRecentFile(dp, true);
+                    m_dirty = false;
+                    updateWindowTitle();
+                } else if (!derr.empty()) {
+                    m_canvas->SetStatusHint(u8"拖入打开失败：" + derr);
                 }
             } else if (ext == ".json") {
                 std::printf("[Drop] import %s\n", dp.c_str());
@@ -1854,17 +3876,22 @@ int App::run(int autoSeconds) {
                 refreshRecentMenu();
             }
         }
-        if (m_sdl.pollF5Key()) togglePreview();   // 预览模式切换（菜单快捷键 F5）
-        {   // F2.5 撤销/重做快捷键（Ctrl+Z / Ctrl+Y；每帧轮询保持边沿状态）
-            const bool undoEdge = m_sdl.pollUndoKey();
-            const bool redoEdge = m_sdl.pollRedoKey();
+        // 快捷键边沿每帧都轮询（维持 SdlApi 内部 wasDown 状态），但代码编辑器可见时不路由到画布：
+        // 避免编辑器内 Ctrl+Z/Y/J/F5 穿透触发画布撤销/重做/原始 JSON/预览；隐藏后边沿已实时复位。
+        const bool codeEditorOpen = m_canvas && m_canvas->IsCodeEditorOpen();
+        const bool f5Edge = m_sdl.pollF5Key();
+        const bool undoEdge = m_sdl.pollUndoKey();
+        const bool redoEdge = m_sdl.pollRedoKey();
+        const bool jsonEdge = m_sdl.pollJsonKey();
+        if (!codeEditorOpen) {
+            if (f5Edge) togglePreview();   // 预览模式切换（菜单快捷键 F5）
             if ((undoEdge || redoEdge) && !m_previewUi && m_canvas) {
                 if (undoEdge) m_canvas->Undo();
                 else m_canvas->Redo();
             }
+            if (jsonEdge && m_canvas)
+                m_canvas->ShowRawJsonDialog();   // F3.5：Ctrl+J 原始 JSON（菜单同动作 ✗）
         }
-        if (m_sdl.pollJsonKey() && m_canvas)
-            m_canvas->ShowRawJsonDialog();   // F3.5：Ctrl+J 原始 JSON（菜单同动作 ✗）
         refreshMenuStates();   // 菜单"撤销/重做"可用态（引擎按 item id 注册后生效——清单 P0-87）
         if (autoMode && autoSeconds == 1 && frame == 30) {
             // 工具条宽度跟随校验（canvasToolbar top-stretch）＋菜单项 id 可达性探针
@@ -2008,18 +4035,32 @@ int App::run(int autoSeconds) {
             LogFile::rotateOpenLog(m_logFilePath, LogFile::kDesignerMaxBytes);
         }
 
-        if (autoMode && Clock::now() >= deadline) {
+        if (autoMode && autoSeconds != 4 && autoSeconds != 5 && autoSeconds != 6 &&
+            Clock::now() >= deadline) {
             std::printf("[AUTO] done, %d frames\n", frame);
             break;
         }
 
         m_ui->Update(delta);
+        // Update 回调（按钮点击等）后先按单模态优先级推进退出确认挂起/恢复，
+        // 再让探针断言观察最终状态；watcher/CodeEditor 每帧 Tick 后再次同步。
+        if (m_canvas) resumeExitConfirmIfSuspended();
+        if (m_autoProbeMode != 0) {
+            autoProbeTick(frame, Clock::now() >= deadline);
+            if (m_exitRequested) break;
+        }
         if (m_canvas) {
             m_canvas->SetExternalOverlay(
                 (m_canvasSizeDlg.IsValid() &&
                  m_canvasSizeDlg.GetBool(PropertyNames::kPopupVisible)) ||
                 (m_resDlg.IsValid() &&
-                 m_resDlg.GetBool(PropertyNames::kPopupVisible)));
+                 m_resDlg.GetBool(PropertyNames::kPopupVisible)) ||
+                m_canvas->IsCodeEditorOpen() ||
+                (m_exitConfirmDlg.IsValid() &&
+                 m_exitConfirmDlg.GetBool(PropertyNames::kPopupVisible)) ||
+                (m_projDlg.IsValid() && m_projDlg.GetBool(PropertyNames::kPopupVisible)));
+            m_canvas->TickCodeEditor(delta);
+            resumeExitConfirmIfSuspended();
             m_canvas->TickInput();                    // 画布交互（放置/选中/拖动）
             if (m_sdl.getMouseState) {
                 float mx = 0, my = 0;
@@ -2057,6 +4098,37 @@ int App::run(int autoSeconds) {
 }
 
 void App::shutdown() {
+    // 设计 21 阶段 2：先恢复主窗口原 WndProc 并清属性（不得在引擎 Shutdown 后触碰窗口）
+    AppMainWindowHook::uninstall(*this);
+    // B2 退出顺序：先释放/解绑所有持有 UI 句柄的对象（含 CanvasPane 的 CodeEditor 析构），
+    // 确保 ~CodeEditor 访问引擎时实例仍存活，再调用 m_ui->Shutdown()。
+    if (m_canvas) {
+        m_canvas->CloseCodeEditorProject();
+        m_canvas->Destroy();
+        m_canvas.reset();
+    }
+    m_previewUi.reset();
+    // App 持有的其余 Control 包装对象在引擎销毁前失效
+    m_projDlg = Control();
+    m_projName = Control();
+    m_projParent = Control();
+    m_projLang = Control();
+    m_projHint = Control();
+    m_canvasSizeDlg = Control();
+    m_dlgCanvasW = Control();
+    m_dlgCanvasH = Control();
+    m_resDlg = Control();
+    m_dlgResName = Control();
+    m_dlgResPathEdit = Control();
+    m_treeMenu = Control();
+    m_toolboxMenu = Control();
+    m_recentPanel = Control();
+    m_recentItems.clear();
+    m_exitConfirmDlg = Control();
+    m_exitConfirmLabel = Control();
+    m_exitConfirmSaveBtn = Control();
+    m_exitConfirmDiscardBtn = Control();
+    m_exitConfirmCancelBtn = Control();
     if (m_ui) m_ui->Shutdown();
 }
 

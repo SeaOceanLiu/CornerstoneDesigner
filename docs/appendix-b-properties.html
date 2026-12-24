@@ -92,6 +92,8 @@
 <tr><td><code>events</code></td><td>实例侧 <code>_comp_</code> 事件映射</td></tr>
 </table>
 
+<p>组件实例不新增缩放字段：实例 <code>rect</code> 是外部外框 R，模板根 <code>rect</code> 是设计尺寸 D，设计器与运行期按 R/D 自动推导整体缩放（文字/线宽/圆角/阴影随缩放缩放）。旧工程模板根不是 Panel 或缺少有效正数 <code>rect</code> 宽高时按旧行为加载、不整体缩放；设计器创建非 Panel 根组件时会自动包一层透明 Panel。</p>
+
 <h2>B.7 画布（Bench）</h2>
 
 <table>

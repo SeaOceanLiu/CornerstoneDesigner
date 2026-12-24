@@ -31,6 +31,9 @@
 #include "Control.h"
 #include "ControlModel.h"
 #include "UICornerstoneAPI.h"
+#include "Designer/Project.h"
+#include "Designer/CodeEditor.h"
+#include "Designer/FileWatcher.h"
 
 class Event;
 
@@ -196,6 +199,8 @@ public:
     void SetMiddleSource(MiddleSourceFn src) { m_middleSource = std::move(src); }
     using SpaceSourceFn = std::function<bool()>; // 空格按住态（空格+左键拖拽平移）
     void SetSpaceSource(SpaceSourceFn src) { m_spaceSource = std::move(src); }
+    using ShiftSourceFn = std::function<bool()>; // Shift 按住态（组件实例角手柄等比锁/自由切换）
+    void SetShiftSource(ShiftSourceFn src) { m_shiftSource = std::move(src); }
 
     // 右侧控件树（tvTree）：画布控件增删/选中双向同步。
     void SetCanvasTree(Control tree);
@@ -342,14 +347,16 @@ public:
                                   const std::string& leafPath,
                                   const nlohmann::json& value);
     void applyInstanceStateProps(const std::string& text);
-    void setCompBarVisible(bool on, const std::string& name);   // C2 模式条（独占第二行 ✗）
+    bool EnsureCodeEditorProject(bool activate, std::string& err);
+    void syncWorkspaceCanvasVisibility();
     void ShowMessageDialog(const std::string& msg);   // C2：阻断性提示（模态对话框 ✗）
     void ShowAboutPopup(const std::string& msg);      // 关于：UICornerstone 弹层（点外部关闭）
     void ensureCompBar();
+    void setCompBarVisible(bool on, const std::string& name);   // C2 模式条（独占第二行 ✗）
     bool applyComponentPropsText(const std::string& text);
     bool applyRawJsonText(const std::string& text, const std::string& targetId, bool whole);
     void ShowHandlerCodeDialog(const std::string& handler);   // F4.6：编辑事件生成代码（函数体 ✗）
-    void DragCodeEditor(float x, float y, bool down) { m_codeEditor.Drag(x, y, down); }
+    void DragCodeEditor(float x, float y, bool down);   // 代码编辑器窗口拖动（legacy/工程模式）
     void DragSlotDialog(float x, float y, bool down);
     bool pointInAnyVisiblePopup(float x, float y);   // 主实例/子视口可见 Popup 命中
     bool pointInDesignPopupControl(float x, float y); // 设计期常显的项目 Popup 族（不阻断画布点选）
@@ -365,6 +372,7 @@ public:
     void clearComponentGhosts(const std::string& instanceId);
     void expandAllComponentGhosts();
     void tickComponentGhosts();
+    bool updateComponentGhostRoot(const std::string& instanceId);  // 实例 R/模板 D变化 → 原地更新幽灵根 rect/scale
     std::string buildGhostNode(const nlohmann::json& node, const std::string& parentId,
                                const std::string& owner, const nlohmann::json& props,
                                int depth, bool rootOverride, float rootW, float rootH,
@@ -424,6 +432,8 @@ public:
     // 文档脏标记通知（App 接线：窗口标题"未保存 *"）——编辑提交/撤销/重做时触发
     using DirtyChangedFn = std::function<void()>;
     void SetDirtyChangedFn(DirtyChangedFn fn) { m_dirtyFn = std::move(fn); }
+    // 代码编辑器源文件脏状态通知（App 更新窗口标题；不混入画布 m_dirty）
+    void SetSourceDirtyChangedFn(DirtyChangedFn fn) { m_sourceDirtyFn = std::move(fn); }
 
     // 设计画布尺寸（基准窗体，缺省 1280×800）：bench 固定为设计尺寸（不随视口/缩放漂移），
     // 纸面=设计尺寸区域；根级锚定（P0-61）/导出以此为基准。
@@ -496,7 +506,40 @@ public:
     void SetStatusHint(const std::string& text) { setStatusHint(text); }   // 状态栏提示（App 用）
     bool SelfTestIo(const std::string& dir);        // auto=2 自测：放置→保存→打开→导出→导入往返
     void SelfTestPlaceSample();                     // auto=3 冒烟：放置少量样例控件（预览窗口测试）
+
+    // ── 设计 21 阶段 1：工程模式 / 回调入口 / 代码编辑器 ──
+    bool IsProjectMode() const { return m_hasProject; }
+    const ProjectManifest& ProjectInfo() const { return m_project; }
+    const nlohmann::json& CallbackEntries() const { return m_callbackEntries; }
+    std::string ProjectDisplayName() const;
+    std::string SuggestedConvertProjectName() const;
+    std::string ProjectManifestPath() const { return m_hasProject ? m_project.manifestPath : std::string(); }
+    std::string ProjectRootPath() const { return m_hasProject ? m_project.projectRoot : std::string(); }
+    std::string ValidatorExePath() const;
+    bool CreateProject(const std::string& parentDir, const std::string& name,
+                       const std::string& language, std::string& err);
+    bool OpenProjectDocument(const std::string& cdprojPath, std::string& err);
+    bool SaveProjectDocument(std::string& err);
+    bool SaveProjectAsDocument(const std::string& parentDir, const std::string& newName,
+                               std::string& err);
+    bool ConvertLegacyToProject(const std::string& parentDir, const std::string& name,
+                                const std::string& language, std::string& err);
+    bool RegenerateProjectArtifacts(std::string& err, bool* conflict = nullptr);
+    bool OpenCodeEditor(const std::string& relFile = std::string(),
+                        const std::string& symbol = std::string());
+    void RequestCloseCodeEditor();                    // 返回画布页入口（dirty 确认由 CodeEditor 处理）
+    void CloseCodeEditorProject();
+    void TickCodeEditor(double deltaSeconds);
+    bool IsCodeEditorDirty() const;
+    bool HasUnsavedSourceChanges() const;
+    bool IsCodeEditorOpen() const;                    // 工作区编辑页是否当前可见（画布页时 false，文件标签保留）
+    void SetWorkspaceCanvasActive(bool active);       // 工作区页切换：画布页可见性/输入/子视口互斥
+    bool IsWorkspaceCanvasActive() const { return m_workspaceCanvasActive; }
+    CodeEditor& CodeEditorWindow() { return m_codeEditor; }
+    const CodeEditor& CodeEditorWindow() const { return m_codeEditor; }
+    std::vector<std::string> BrokenProjectCallbacks() const;   // 当前 broken 回调入口（排序）
     std::string SelfTestIdOfType(const std::string& type) const;   // auto=3：样例控件 id（预览实例校验）
+    std::string SelfTestLastIdOfType(const std::string& type) const; // auto=3：最后一个该类型样例控件 id
 
     // ── 资源面板（布局级 resourceProviders：插入/删除按钮 + 名称弹窗 + 目录对话框）──
     void SetResourcePanel(Control list);            // lvResource 接线（App）
@@ -605,6 +648,15 @@ private:
     void applyContextMenuItemsText(ControlModel& m, const std::string& text); // 结构化：context-menu items
     void syncContextMenuItems(ControlModel& m, const nlohmann::json& oldItems);
     void bindContextMenuTarget(const std::string& menuId);
+    // CR20261211005：context-menu-id JSON 字段 ↔ m_contextMenuTargets/旧 metadata 兼容迁移
+    void setTargetContextMenuField(const std::string& targetId, const std::string& menuId);
+    void clearContextMenuFieldForMenu(const std::string& menuId, bool unbindEngine = false);
+    void syncBenchContextMenuBinding();
+    void setContextMenuTargetMapping(const std::string& menuId, const std::string& targetId);
+    void rebuildContextMenuTargetsFromFields();
+    void migrateLegacyContextMenuTargets(const std::map<std::string, std::string>& legacy);
+    void pruneContextMenuTargetsForIds(const std::vector<std::string>& removedIds);
+    void bindAllContextMenuTargets();
     std::map<std::string, std::string> m_contextMenuTargets;   // ContextMenu id -> target control id
     void removePlacedSubtree(const std::string& rootId);                   // 销毁放置控件子树（引擎/模型/树）
     std::string resolvedParentIdOf(const std::string& targetId);
@@ -704,7 +756,7 @@ private:
     Control rebindSlotPropGhost();
     void refreshSlotPropUi();
 
-    TextEditorDialog m_codeEditor;                           // F4.6：事件代码编辑窗（共享基类）
+    TextEditorDialog m_handlerCodeEditor;                   // F4.6：事件代码编辑窗（共享基类；legacy）
     Control m_tabDeleteLabel;
     std::string m_pendingTabsId;                             // 待确认的 tabs 编辑（id/文本）
     std::string m_pendingTabsText;
@@ -744,6 +796,13 @@ private:
     static int rectFilterThunk(UIControlHandle target, float* x, float* y,
                                float* w, float* h, void* userData);
     int filterRect(float& x, float& y, float& w, float& h);   // 网格吸附（HandleControl 拖拽几何过滤）
+    bool componentResizeFilter(float& x, float& y, float& w, float& h, bool& outHandled);
+    // CR20261216001：组件实例手柄拖动状态（按下前由 ProcessViewportEvents 探针记录）
+    bool  m_rectDragActive = false;
+    int   m_rectDragType = 0;       // HandleControl HandleType（2..9 为手柄；1=Move）
+    std::string m_rectDragId;
+    SRect m_rectDragStart;
+    bool  m_handleProbeDown = false;
     void fillPropertyPanel();      // 选中变化 → 属性面板回填
     void applyModelRect(ControlModel* m);   // 模型 rect → 视口控件 rect + 选中框
 
@@ -829,16 +888,28 @@ private:
     void applyPropTreeLabelWidth();
     float propTreeLabelStartX() const;
     std::unique_ptr<nlohmann::json> m_schema;    // 引擎 declarative-ui.schema.json
-    // CR20261214004：叶 part 类型/字段注册表（引擎 docs/schema/part-types.json 同名副本）
+    // CR20261214004/15001：叶 part 类型/字段注册表（引擎 docs/schema/part-types.json 同名副本）
+    struct PartFieldInfo {
+        std::string path;
+        std::string type;        // string/number/integer/boolean/char（或空=由 typeRef/enum 推导）
+        std::string typeRef;     // #/$defs/...
+        std::string runtimeKey;  // 表内 runtimeKey（空=path）
+        std::vector<std::string> enums;
+        int applyOrder = 0;
+    };
     struct PartTypeInfo {
         std::string schema;
+        std::string controlType;
         bool root = false;
         bool child = false;
         bool propertyMap = false;
         std::vector<std::string> fields;
+        std::vector<PartFieldInfo> fieldInfos;
     };
     std::vector<PartTypeInfo> m_partTypeInfos;
     const PartTypeInfo* findPartType(const std::string& schema) const;
+    const PartFieldInfo* findPartField(const std::string& schema,
+                                       const std::string& path) const;
     std::vector<std::string> partTypeFields(const std::string& schema) const;
     int m_partMigration = 3;   // 新工程=3；旧 .csd 缺省=1：v2 补 shadow include，v3 补默认 propertyMap
     void migrateComponentPartIncludes();
@@ -914,6 +985,77 @@ private:
     Control m_toolboxSearch;              // F1.3：工具箱搜索框（edit-box，text-changed 定位）
     std::string m_handlerIncludes;        // F4.6：events.c 头文件包含（随工程保存 ✗）
     std::map<std::string, std::string> m_handlerBodies;   // F4.6：handler 函数体（随工程保存 ✗）
+    // ── 设计 21 阶段 1：工程模式状态与辅助 ──
+    bool m_hasProject = false;
+    ProjectManifest m_project;
+    nlohmann::json m_callbackEntries = nlohmann::json::object();
+    CodeEditor m_codeEditor;              // 工程多文件代码编辑器（原 TextEditorDialog 改名 m_handlerCodeEditor）
+    bool m_openingProject = false;
+    bool m_codeEditorProjectOpen = false;
+    FileWatcher m_fileWatcher;            // 阶段 2：工程源码/显式回调/受管生成物轮询监视
+    std::set<std::string> m_brokenCallbacks;   // 当前校验失败的回调入口 handler
+    DirtyChangedFn m_sourceDirtyFn;
+    nlohmann::json buildCsdDocument() const;
+    bool validateProjectArtifacts(std::string& err) const;
+    bool projectCallbackEntryValid(const std::string& handler, const std::string& expectedKind,
+                                   std::string& err) const;
+    bool prepareProjectBindingHandler(const std::string& handler, const std::string& kind,
+                                      std::string& err);
+    bool projectHandlerReferenced(const std::string& handler) const;
+    bool scanProjectSourceReference(const std::string& handler,
+                                    const std::string& excludeRel) const;
+    void removeProjectCallbackIfUnused(const std::string& handler);
+    void cleanupUnreferencedProjectCallbacks();
+    void regenerateAfterBindingChange(const char* context);
+    void syncCodeEditorReadOnlyPaths();
+    void configureProjectWatcher();
+    std::vector<std::string> collectWatcherCallbackFiles() const;
+    std::vector<std::string> collectWatcherManagedGeneratedFiles() const;
+    void updateWatcherCallbackFiles();
+    void notifyHostSourceWrite(const std::string& rel);
+    void handleProjectExternalChanges(const std::vector<FileChange>& changes);
+    void refreshProjectCallbackValidity();
+    void clearProjectState();
+    std::string resolveValidatorExeForRoot(const std::string& projectRoot) const;
+    bool validateRuntimeLayoutStrictText(const std::string& layoutText,
+                                         const std::string& validatorExe,
+                                         std::string& err) const;
+    nlohmann::json m_pendingRemovedStubs = nlohmann::json::array();
+    void applyUndoStubTransitions(const std::string& leavingSnap,
+                                  const std::string& targetSnap, bool undo);
+    // 工程/文档切换回滚快照（打开/新建/转换/另存失败时恢复当前工程、画布、legacy handlers 与 CodeEditor 缓冲）
+    struct CanvasStateSnapshot {
+        bool hasProject = false;
+        ProjectManifest project;
+        nlohmann::json callbackEntries = nlohmann::json::object();
+        std::string projectPath;
+        std::string benchTitle;
+        float designW = 1280.0f;
+        float designH = 800.0f;
+        nlohmann::json layout = nlohmann::json::object();
+        std::map<std::string, std::string> tooltipCallbacks;
+        std::map<std::string, std::string> contextMenuTargets;
+        int partMigration = 3;
+        std::string handlerIncludes;
+        std::map<std::string, std::string> handlerBodies;
+        std::string selectedId;
+        std::vector<std::string> undoStack;
+        size_t undoPos = 0;
+        std::string undoKey;
+        double undoTime = 0.0;
+        nlohmann::json pendingRemovedStubs = nlohmann::json::array();
+        bool codeEditorOpened = false;
+        bool codeEditorVisible = false;
+        std::string codeEditorActive;
+        std::vector<std::string> codeEditorTabs;
+        std::vector<std::pair<std::string, std::string>> codeEditorTexts;
+        std::vector<std::string> codeEditorDirty;
+    };
+    CanvasStateSnapshot captureCanvasState() const;
+    void restoreCanvasState(const CanvasStateSnapshot& snap);
+    bool validateLayoutForOpen(const nlohmann::json& layout, std::string& err) const;
+    // 仅自测故障注入（默认空；生产路径不触发）；stage 名称见 Create/Open/Convert/SaveAs 内调用点
+    std::function<bool(const char*)> m_projectOpFault;
     nlohmann::json m_components = nlohmann::json::object();   // 组件系统：定义（引擎 components 区 ✗）
     nlohmann::json m_theme = nlohmann::json::object();        // 项目顶层 theme（fonts/colors）
     Control m_compDlg, m_compDlgName;                          // 创建组件对话框（懒建复用）
@@ -947,6 +1089,7 @@ private:
     Control m_compBarLabel;
     Control m_compBarProps;
     Control m_compBarExit;
+    bool m_compBarOn = false;       // 组件编辑条逻辑开关（工作区切到编辑页时保持隐藏）
     Control m_msgDlg, m_msgLabel;   // 阻断提示对话框（懒建复用）
     Control m_aboutPopup, m_aboutLabel;   // 关于弹层（懒建复用；无按钮）
     float m_compBarH = 0.0f;        // 0=隐藏；36=占用第二行（视口下移 ✓）
@@ -969,6 +1112,7 @@ private:
     CtrlSourceFn   m_ctrlSource;
     MiddleSourceFn m_middleSource;
     SpaceSourceFn  m_spaceSource;
+    ShiftSourceFn  m_shiftSource;
     // 画布滚动条（canvasArea 子级：视口右缘/下缘让条，非覆盖）
     Control m_hScroll, m_vScroll;
     float m_vpW = 0, m_vpH = 0;    // 实际视口尺寸（内容区扣除滚动条边条）
@@ -986,6 +1130,8 @@ private:
 
     UICornerstone::UICornerstone* m_ui = nullptr;
     Control m_canvasArea;
+    Control m_canvasToolbar;        // 主布局 canvasToolbar（编辑页激活时隐藏）
+    bool m_workspaceCanvasActive = true;   // 工作区当前页=画布（false=代码编辑页）
     std::unique_ptr<UICornerstone::UICornerstone> m_viewport;   // 子视口（承载纸面/网格/被设计内容）
     Control m_grid;                                             // 网格瓦片 Image（子视口内）
 

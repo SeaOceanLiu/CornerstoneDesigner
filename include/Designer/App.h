@@ -15,6 +15,7 @@ class UICornerstone;
 namespace Designer {
 
 class CanvasPane;
+struct AppMainWindowHook;   // Win32 主窗口 WndProc 子类化（App.cpp 定义；仅拦截 WM_CLOSE）
 
 class App {
 public:
@@ -60,6 +61,27 @@ private:
     void syncCanvasCombo();             // 画布尺寸档下拉同步（命中预设选中/自定义清空）
     void openCanvasSizeDialog();        // 自定义画布尺寸对话框（懒建复用：SetBool visible 开关）
 
+    // 设计 21 阶段 2：主窗口/OS 退出未保存源码确认 + 工程模式旧导出拦截 + auto=4/5 UI 探针
+    friend struct AppMainWindowHook;
+    void requestExit();                 // 统一退出请求入口（菜单退出/WM_CLOSE/引擎 quit）
+    void handleExitRequestFlags();      // 帧内消费 WM_CLOSE 宿主标志与引擎 quit 锁存（仅一次）
+    bool ensureExitConfirmDialog();     // 懒建退出确认对话框
+    bool showExitConfirmDialog();       // 居中显示退出确认（不覆盖失败原因）
+    void refreshExitConfirmText();      // 列出 dirty 文件与失败原因
+    void hideExitConfirmDialog();       // 程序化隐藏（不触发取消回调）
+    bool codeEditorPromptActive() const; // CodeEditor 冲突/外部变更/关闭提示是否可见
+    void resumeExitConfirmIfSuspended(); // 单模态优先级：CodeEditor 提示优先，退出确认挂起/恢复
+    void onExitConfirmSaveAll();        // 保存全部并退出（SaveAll 成功才退出）
+    void onExitConfirmDiscard();        // 放弃修改并退出（不写盘）
+    void onExitConfirmCancel();         // 取消退出（清退出请求、保留缓冲/脏状态）
+    void autoProbeTick(int frame, bool deadlineReached);   // auto=4/5 真实主循环 UI/退出探针
+    bool autoProbeExpect(bool ok, const char* name, const std::string& detail = std::string());
+    bool autoProbePrepareProject(const std::string& projectName, const std::string& marker);
+    void autoProbeClickButton(const Control& dlg, const Control& btn, const char* label);
+    bool autoProbeConfirmDialogVisible() const;
+    void autoProbeAbort(const std::string& why);
+    void autoProbeFinish(bool ok);
+
     // SDL3.dll 动态解析（UICS 未暴露窗口尺寸查询；窗口 resize 需要主动同步 root）
     struct SdlApi {
         bool loaded = false;
@@ -73,6 +95,8 @@ private:
         void*    (*getKeyboardFocus)() = nullptr;              // SDL_GetKeyboardFocus
         void*    mainWindow = nullptr;                         // 主窗口 SDL_Window*（焦点守卫；须来自 windowHandle()）
         const unsigned char* (*getKeyboardState)(int*) = nullptr;  // SDL_GetKeyboardState
+        unsigned (*getWindowProperties)(void*) = nullptr;      // SDL_GetWindowProperties（返回 SDL_PropertiesID）
+        void*    (*getPointerProperty)(unsigned, const char*, void*) = nullptr;   // SDL_GetPointerProperty
         void* (*createSystemCursor)(int) = nullptr;   // SDL_CreateSystemCursor
         void* (*setCursor)(void*) = nullptr;          // SDL_SetCursor（nullptr=恢复缺省）
         void  (*destroyCursor)(void*) = nullptr;      // SDL_DestroyCursor
@@ -89,8 +113,16 @@ private:
         bool pollRedoKey();                   // Ctrl+Y 按下沿（重做；每帧调一次）
         bool pollJsonKey();                   // Ctrl+J 按下沿（原始 JSON；每帧调一次 ✗）
         bool pollCtrl();                      // Ctrl 按住态（多选修饰键；每帧调一次）
+        bool pollShift();                     // Shift 按住态（组件实例角手柄自由非等比）
         bool pollMiddle(float& x, float& y);  // 中键状态 + 窗口坐标（画布平移）
         bool pollSpace();                     // 空格按住态（空格+左键拖拽平移）
+        // 仅 auto=4/5 UI 探针：可选合成键盘状态数组（正常路径仍读 SDL_GetKeyboardState）
+        static constexpr int kSyntheticKeyCount = 512;
+        bool useSyntheticKeyboard = false;
+        unsigned char syntheticKeys[kSyntheticKeyCount] = {};
+        void clearSyntheticKeys();
+        void setSyntheticKey(int scancode, bool down);
+        const unsigned char* readKeyboardState(int& numkeys);
     };
     SdlApi m_sdl;
 
@@ -103,6 +135,30 @@ private:
     bool m_syncingStateCombo = false;      // P0-114：程序化回显状态组合框（抑制用户事件 ✗）
     std::unique_ptr<CanvasPane> m_canvas;                // 中央画布（子视口 + 网格覆盖层）
     bool m_exitRequested = false;
+    // 设计 21 阶段 2：退出确认状态与主窗口 WndProc 拦截
+    bool m_wndProcCloseRequested = false;   // WndProc 拦截 WM_CLOSE 仅置位，下一帧消费
+    bool m_engineQuitHandled = false;       // 引擎 IsQuitRequested 锁存只处理一次（取消后继续运行）
+    void* m_mainHwnd = nullptr;             // 主窗口 HWND（SDL3 SDL.window.win32.hwnd）
+    void* m_prevMainWndProc = nullptr;      // 原 WndProc（shutdown 恢复）
+    bool m_mainWndProcHooked = false;
+    Control m_exitConfirmDlg, m_exitConfirmLabel;
+    Control m_exitConfirmSaveBtn, m_exitConfirmDiscardBtn, m_exitConfirmCancelBtn;
+    std::string m_exitConfirmError;         // 保存并退出失败原因（保留对话框显示）
+    bool m_exitConfirmProgrammaticHide = false;
+    bool m_exitConfirmSuspended = false;    // 退出确认因 CodeEditor 提示优先而临时挂起
+    // auto=4/5 探针状态
+    int m_autoProbeMode = 0;                // 0=关闭；4=取消+保存退出；5=放弃退出
+    int m_autoProbeState = 0;
+    int m_autoProbeWait = 0;
+    int m_autoProbePass = 0;
+    int m_autoProbeFail = 0;
+    bool m_autoProbeAborting = false;
+    int m_autoProbeAbortWait = 0;
+    bool m_autoProbeDone = false;
+    bool m_autoProbeHotkeyOpenOk = false;
+    bool m_autoProbeHotkeyRouteOk = false;
+    std::string m_autoProbeMarker;
+    std::string m_autoProbeProjectDir;
     bool m_zoomComboSync = false;          // 缩放档下拉程序化同步中（抑制回调）
     bool m_canvasComboSync = false;        // 画布尺寸档下拉程序化同步中（抑制回调）
     Control m_canvasSizeDlg;               // 自定义画布尺寸对话框（主实例，懒建复用）
@@ -114,6 +170,7 @@ private:
     bool m_previewCheckPending = false;       // auto=3：待执行预览校验（泵内 Present 前）
     bool m_menuUndoEnabled = true;            // 菜单"撤销"当前可用态（仅变化时写引擎）
     bool m_menuRedoEnabled = true;            // 菜单"重做"当前可用态
+    bool m_codeEditorMenuOpen = false;        // 菜单“代码编辑器/隐藏代码编辑器”状态同步缓存
     std::string m_lastFileDir;                // 文件对话框记忆目录（UTF-8；settings 持久化）
     std::string m_lastFolderDir;              // 目录对话框记忆目录（UTF-8）
     // F5.4 最近文件（≤10；settings 持久化）+ 窗口标题（项目名 + 未保存 *）
@@ -129,6 +186,12 @@ private:
     int m_pendingRecentRefreshWait = 0;
     void openRecentFile(size_t idx);          // 最近项打开（失效路径清理 + 状态栏提示）
     void updateWindowTitle();                 // 窗口标题：项目名 + 未保存 *
+    // 设计 21 阶段 1：工程对话框（新建 C/C++ 工程 / 旧 .csd 转换 / 工程另存为）
+    enum class ProjectDialogMode { New, Convert, SaveAs };
+    void openProjectDialog(ProjectDialogMode mode);
+    bool confirmDiscardSourceChanges(const char* action);
+    ProjectDialogMode m_projDlgMode = ProjectDialogMode::New;
+    Control m_projDlg, m_projName, m_projParent, m_projLang, m_projHint;
     void openResourceDialog(bool editMode);   // 插入（editMode=false）/修改（true，选中行回填）
     std::string m_lastError;
     std::string m_openPathArg;             // 命令行待打开项目路径（启动时打开）

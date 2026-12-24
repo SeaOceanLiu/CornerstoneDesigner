@@ -61,6 +61,19 @@
                                     }
                                 },
                                 {
+                                    "caption": "转换为 C/C++ 工程…",
+                                    "events": {
+                                        "onClick": "onMenuConvertProject"
+                                    }
+                                },
+                                {
+                                    "id": "miCodeEditor",
+                                    "caption": "代码编辑器",
+                                    "events": {
+                                        "onClick": "onMenuCodeEditor"
+                                    }
+                                },
+                                {
                                     "type": "separator"
                                 },
                                 {
@@ -382,6 +395,7 @@
                                     "id": "toolboxTabs",
                                     "position": "top",
                                     "font-size": 20,
+                                    "content-padding": { "top": 6 },
                                     "colors": {
                                         "text": {
                                             "normal": "#888888FF",
@@ -405,7 +419,23 @@
                                     "selected-text": "#FFFFFFFF",
                                     "tabs": [
                                         {
-                                            "title": "工具箱",
+                                            "title": "工程",
+                                            "page": {
+                                                "type": "tree-view",
+                                                "id": "tvProject",
+                                                "rect": {
+                                                    "x": 0,
+                                                    "y": 0,
+                                                    "w": 240,
+                                                    "h": 700
+                                                },
+                                                "anchor": "fill",
+                                                "defaultExpand": true,
+                                                "items": []
+                                            }
+                                        },
+                                        {
+                                            "title": "工具",
                                             "page": {
                                             "type": "panel",
                                             "id": "toolboxPage",
@@ -422,12 +452,12 @@
                                                     "id": "edToolSearch",
                                                     "rect": {
                                                         "x": 8,
-                                                        "y": 6,
+                                                        "y": 0,
                                                         "w": 224,
                                                         "h": 44
                                                     },
                                                     "anchor": "top-stretch",
-                                                    "anchorOffset": { "left": 8, "right": 8, "top": 6 },
+                                                    "anchorOffset": { "left": 8, "right": 8, "top": 0 },
                                                     "placeholder": "搜索控件…",
                                                     "font": {
                                                         "name": "harmonyos-sans-sc-regular",
@@ -444,7 +474,7 @@
                                                     "h": 700
                                                 },
                                                 "anchor": "fill",
-                                                    "anchorOffset": { "top": 56 },
+                                                    "anchorOffset": { "top": 50 },
                                                 "defaultExpand": true,
                                                 "items": [
                                                     {
@@ -689,7 +719,7 @@
                                         }
                                         },
                                         {
-                                            "title": "控件树",
+                                            "title": "控件",
                                             "page": {
                                                 "type": "tree-view",
                                                 "id": "tvTree",
@@ -864,12 +894,64 @@
                             },
                             "children": [
                                 {
-                                    "type": "panel",
-                                    "id": "canvasToolbar",
+                                    "type": "tab-control",
+                                    "id": "workspaceTabs",
                                     "anchor": "top-stretch",
+                                    "position": "top",
+                                    "font-size": 16,
+                                    "currentIndex": 0,
                                     "rect": {
                                         "x": 0,
                                         "y": 0,
+                                        "w": 708,
+                                        "h": 40
+                                    },
+                                    "colors": {
+                                        "text": {
+                                            "normal": "#888888FF",
+                                            "hover": "#B8B8B8FF",
+                                            "pressed": "#B8B8B8FF",
+                                            "disabled": "#606060FF"
+                                        },
+                                        "background": {
+                                            "normal": "#2A2A2AFF",
+                                            "hover": "#383838FF",
+                                            "pressed": "#404040FF",
+                                            "disabled": "#2A2A2AFF"
+                                        },
+                                        "border": {
+                                            "normal": "#3A3A3AFF",
+                                            "hover": "#4A4A4AFF",
+                                            "pressed": "#4A90D9FF",
+                                            "disabled": "#303030FF"
+                                        }
+                                    },
+                                    "selected-text": "#FFFFFFFF",
+                                    "tabs": [
+                                        {
+                                            "title": "画布",
+                                            "page": {
+                                                "type": "panel",
+                                                "id": "workspaceCanvasPage",
+                                                "rect": {
+                                                    "x": 0,
+                                                    "y": 0,
+                                                    "w": 708,
+                                                    "h": 1
+                                                },
+                                                "anchor": "fill"
+                                            }
+                                        }
+                                    ]
+                                },
+                                {
+                                    "type": "panel",
+                                    "id": "canvasToolbar",
+                                    "anchor": "top-stretch",
+                                    "anchorOffset": { "top": 40 },
+                                    "rect": {
+                                        "x": 0,
+                                        "y": 40,
                                         "w": 708,
                                         "h": 40
                                     },
