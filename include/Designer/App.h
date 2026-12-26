@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 #include "Control.h"
+#include "Designer/CodeEditor.h"
 namespace UICornerstone {
 class UICornerstone;
 }
@@ -60,6 +61,7 @@ private:
     void syncZoomCombo();               // 缩放档下拉同步（命中档位选中/非档位清空）
     void syncCanvasCombo();             // 画布尺寸档下拉同步（命中预设选中/自定义清空）
     void openCanvasSizeDialog();        // 自定义画布尺寸对话框（懒建复用：SetBool visible 开关）
+    void openOptionsDialog();           // 编辑 → 选项…（代码编辑字体/字号/行高/行号/当前行高亮；settings 持久化）
 
     // 设计 21 阶段 2：主窗口/OS 退出未保存源码确认 + 工程模式旧导出拦截 + auto=4/5 UI 探针
     friend struct AppMainWindowHook;
@@ -163,6 +165,11 @@ private:
     bool m_canvasComboSync = false;        // 画布尺寸档下拉程序化同步中（抑制回调）
     Control m_canvasSizeDlg;               // 自定义画布尺寸对话框（主实例，懒建复用）
     Control m_dlgCanvasW, m_dlgCanvasH;    // 对话框宽/高 NUD
+    // 编辑 → 选项…对话框（代码编辑显示选项；designer_settings.json 持久化）
+    CodeEditorOptions m_codeEditorOptions;
+    Control m_optionsDlg;
+    Control m_optFontCombo, m_optSizeCombo, m_optLineHeightCombo;
+    Control m_optShowLineNumbers, m_optCurrentLineHighlight;
     // 资源插入/修改对话框（懒建复用）：名称 EditBox + 路径显示 + 选择目录按钮
     Control m_resDlg, m_dlgResName, m_dlgResPathEdit;
     std::string m_dlgResPath;

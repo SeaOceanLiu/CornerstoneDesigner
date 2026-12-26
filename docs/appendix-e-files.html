@@ -14,7 +14,36 @@
 
 <h1>附录 E 文件格式</h1>
 
-<h2>E.1 <code>.csd</code> 工程</h2>
+<h2>E.1 工程模式 <code>.cdproj</code></h2>
+
+<pre><code>{
+  "format": "cornerstone.project",
+  "version": 1,
+  "name": "Demo",
+  "language": "cpp",
+  "layout": "ui/main.csd",
+  "sourceRoots": ["src"],
+  "build": {
+    "system": "cmake",
+    "file": "CMakeLists.txt",
+    "outputDir": "build"
+  },
+  "generated": {
+    "outputDir": "build/generated",
+    "files": {
+      "build/generated/event_bindings.h": {
+        "hash": "82f2bae439206740",
+        "ownership": "generated"
+      }
+    }
+  }
+}</code></pre>
+
+<p>工程清单为 UTF-8 JSON。字段说明：<code>format</code> 固定为 <code>cornerstone.project</code>，<code>version</code> 为清单版本（当前 1），<code>language</code> 为 <code>c</code> 或 <code>cpp</code>，<code>layout</code>/<code>sourceRoots</code>/<code>build.outputDir</code>/<code>generated.outputDir</code> 为工程内相对路径；<code>generated.files</code> 记录受管生成物的基线 hash 与所有权（<code>generated</code>/<code>user</code>）。</p>
+
+<p>布局与组件保存在 <code>ui/main.csd</code>，用户源码在 <code>src/</code>，构建文件由工程模板/用户维护（<code>CMakeLists.txt</code>、<code>build_debug.bat</code>、<code>build_release.bat</code>）。</p>
+
+<h2>E.2 <code>.csd</code> 布局/旧版工程</h2>
 
 <pre><code>{
   "app": "CornerstoneDesigner",
@@ -43,36 +72,26 @@
 <tr><td><code>metadata</code></td><td>设计器专用：事件代码、包含文件、画布元数据</td></tr>
 </table>
 
-<h2>E.2 导出 JSON</h2>
+<h2>E.3 导出 JSON</h2>
 
 <p>导出 JSON 是 UICornerstone 运行布局，不包含设计器 <code>metadata</code>。常含 <code>controls</code>、<code>viewport</code>、<code>theme</code>、<code>components</code>、<code>resourceProviders</code>。</p>
 
-<h2>E.3 C 工程</h2>
+<h2>E.4 工程目录结构</h2>
 
-<pre><code>导出目录/
-  main.c
-  layout.json
-  events.h
-  events.c
-  event_list.json
+<pre><code>Demo/
+  Demo.cdproj
+  ui/main.csd
+  src/main.c(pp)
+  src/events.c(pp)
   CMakeLists.txt
-  README.md
-  assets/           # 构建后拷贝的运行资源
+  build_debug.bat
+  build_release.bat
+  build/generated/event_bindings.c(pp)
+  sdk/              # 头文件 / Binding / 运行时
+  assets/           # 字体与默认资源
 </code></pre>
 
-<h2>E.4 C++ 工程</h2>
-
-<pre><code>导出目录/
-  main.cpp
-  layout.json
-  events.h
-  events.c
-  event_list.json
-  CMakeLists.txt
-  README.md
-  binding/          # C++ Binding 包
-  assets/
-</code></pre>
+<p>工程目录由工程模板生成，可直接用 <code>CMakeLists.txt</code> 或构建脚本编译运行；设计器保存工程时刷新 <code>build/generated/</code> 下的受管生成物。</p>
 
 <h2>E.5 设计器设置</h2>
 
@@ -81,7 +100,14 @@
 <pre><code>{
   "lastFileDir": "D:/Projects",
   "lastFolderDir": "D:/Exports",
-  "recentFiles": ["D:/Projects/Demo.csd"]
+  "recentFiles": ["D:/Projects/Demo/Demo.cdproj"],
+  "codeEditor": {
+    "font": "maplemono-nf-cn-regular",
+    "fontSize": 16,
+    "lineHeight": 22,
+    "showLineNumbers": true,
+    "currentLineHighlight": true
+  }
 }</code></pre>
 
 <h2>E.6 设计器 UI 主题</h2>
@@ -103,7 +129,7 @@
 <ul>
   <li>源代码 <code>.h/.cpp</code>：UTF-8 with BOM。</li>
   <li>JSON/HTML/CMake/README：UTF-8。</li>
-  <li>导出源代码带 BOM；JSON 与构建文件不带 BOM。</li>
+  <li>源代码文件带 BOM；JSON 与构建文件不带 BOM。</li>
 </ul>
 
 <div class="chapter-nav">

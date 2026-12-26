@@ -18,7 +18,7 @@
 
 <div class="shot">
   <img src="assets/screenshots/04-component-edit.png" alt="组件编辑模式">
-  <div class="cap">图 14-1 组件编辑模式：画布上方出现组件编辑条</div>
+  <div class="cap">图 20-1 组件编辑模式：画布上方出现组件编辑条（历史截图示意；当前左侧为工程/工具/控件/资源四页签，中央含工作区页签栏）</div>
 </div>
 
 <h2>20.1 创建组件</h2>
@@ -51,7 +51,7 @@
 <h2>20.3 组件属性声明</h2>
 
 <ol class="steps">
-  <li>在组件编辑条点击“组件属性…”。</li>
+  <li>在组件编辑条点击“组件属性…”，在中央代码编辑器新页签中编辑 JSON，按 <span class="kbd">Ctrl</span>+<span class="kbd">S</span> 应用。</li>
   <li>用 JSON 声明 props，例如：</li>
 </ol>
 
@@ -79,7 +79,7 @@
   <li>颜色 prop 可直接取色或输入十六进制。</li>
 </ol>
 
-<p>实例属性只保存在实例节点上，不修改组件模板。多个实例可以有不同的 props。</p>
+<p>实例属性只保存在实例节点上，不修改组件模板。多个实例可以有不同的 props。也可通过 <span class="menu-path">编辑 → 组件实例属性…</span> 在代码编辑器页签中编辑完整 props JSON，按 <span class="kbd">Ctrl</span>+<span class="kbd">S</span> 应用。</p>
 
 <h2 id="20.5">20.5 组件实例整体缩放</h2>
 
@@ -107,7 +107,7 @@
 
 <p><strong>普通容器对比：</strong>普通 Panel、Tab 页、WinFrame 内容区等非组件实例容器在拖动手柄调整大小时，只改变容器自身外框，<strong>不会自动缩放内部子控件</strong>；内部子项按现有布局规则响应（absolute 子项保持本地 rect、百分比子项按新尺寸重算、flow/grid/anchor 按各自布局规则重排）。如果普通容器内的子控件本身是组件实例，布局改变该子组件外框时，子组件会按自身的 R/D 缩放。</p>
 
-<p><strong>兼容与字段：</strong>首版整体缩放仅对模板根为 Panel 的组件启用；旧工程中模板根不是 Panel、或模板根缺少有效正数 <code>rect</code> 宽高的组件按旧行为加载（不整体缩放，不崩溃）。设计器创建组件时会自动为所有非 Panel 根包透明 Panel，建议在组件编辑器中确认根控件为 Panel 并具有明确宽高。导出不新增任何字段：实例节点的 <code>rect</code> 仍是外部外框 R，模板定义根 <code>rect</code> 仍是设计尺寸 D。</p>
+<p><strong>兼容与字段：</strong>首版整体缩放仅对模板根为 Panel 的组件启用；旧工程中模板根不是 Panel、或模板根缺少有效正数 <code>rect</code> 宽高的组件按旧行为加载（不整体缩放，不崩溃）。设计器创建组件时会自动为所有非 Panel 根包透明 Panel，建议在组件编辑器中确认根控件为 Panel 并具有明确宽高。导出 JSON 不新增任何字段：实例节点的 <code>rect</code> 仍是外部外框 R，模板定义根 <code>rect</code> 仍是设计尺寸 D。</p>
 
 <h2>20.6 组件实例事件</h2>
 
@@ -116,7 +116,7 @@
 <ul>
   <li>模板侧：定义“这个组件可以向外发出哪些事件”。</li>
   <li>实例侧：决定当前实例的事件由哪个函数处理。</li>
-  <li>导出时生成实例的宿主 handler，不生成 <code>_comp_</code> 占位。</li>
+  <li>生成事件绑定时只生成实例侧的宿主 handler，不生成 <code>_comp_</code> 占位。</li>
 </ul>
 
 <p>事件的完整用法见 <a href="10-events.html#_comp_">事件面板</a>。</p>
@@ -130,13 +130,13 @@
   <li>删除实例不会删除组件定义。</li>
 </ul>
 
-<h2>20.8 组件与预览、导出</h2>
+<h2>20.8 组件与预览、导出 JSON</h2>
 
 <ul>
   <li>预览会展开组件模板，显示实例 props 替换后的最终内容。</li>
-  <li>导出的 JSON/工程保留 <code>components</code> 区与实例节点，由 UICornerstone 展开。</li>
-  <li>组件模板中的资源路径、主题类和事件会随导出保留。</li>
-  <li>组件实例整体缩放由模板根设计尺寸与实例外框自动推导，导出不新增缩放字段。</li>
+  <li>保存/导出的布局 JSON 保留 <code>components</code> 区与实例节点，由 UICornerstone 展开。</li>
+  <li>组件模板中的资源路径、主题类和事件会随布局保存/导出保留。</li>
+  <li>组件实例整体缩放由模板根设计尺寸与实例外框自动推导，布局不新增缩放字段。</li>
   <li>组件模板内可以放 ContextMenu，并通过目标节点的 <code>context-menu-id</code> 绑定：引用本模板内局部 ContextMenu 时，引擎会按各实例前缀隔离；引用项目顶层全局 ContextMenu 时保持全局共享。不支持跨组件模板引用外层组件的局部菜单（请改用全局菜单 id，或把菜单放入目标控件所在的组件模板）；组件实例节点上的 <code>context-menu-id</code> 仅解析项目顶层/全局菜单 id。</li>
 </ul>
 

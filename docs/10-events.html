@@ -14,11 +14,11 @@
 
 <h1>11 事件面板</h1>
 
-<p>事件面板把一个控件事件绑定到一个 C/C++ 函数名。导出时，设计器会把这些绑定写成事件代码和函数骨架。</p>
+<p>事件面板把一个控件事件绑定到一个 C/C++ 函数名。工程模式下，设计器把绑定写入布局事件字段并维护源码中的 handler 入口与函数骨架。</p>
 
 <div class="shot">
   <img src="assets/screenshots/03-event-panel.png" alt="事件面板与已绑定列表">
-  <div class="cap">图 11-1 事件页签：上方是新增绑定，下方是已绑定事件</div>
+  <div class="cap">图 11-1 事件页签：上方是新增绑定，下方是已绑定事件（历史截图示意；当前左侧为工程/工具/控件/资源四页签，中央含工作区页签栏）</div>
 </div>
 
 <h2>11.1 绑定一个事件</h2>
@@ -40,7 +40,7 @@
 <tr><th>列</th><th>说明</th></tr>
 <tr><td>控件</td><td>绑定所属控件的 ID</td></tr>
 <tr><td>事件</td><td>事件类型</td></tr>
-<tr><td>handler</td><td>导出代码中的函数名</td></tr>
+<tr><td>handler</td><td>代码中的函数名</td></tr>
 <tr><td>操作</td><td>“代码”编辑函数体，“删除”移除绑定</td></tr>
 </table>
 
@@ -50,8 +50,8 @@
 
 <ol class="steps">
   <li>在已绑定行点击“代码”。</li>
-  <li>在编辑窗中编写包含文件与函数体；函数签名由设计器生成。</li>
-  <li>应用后代码随工程保存，并在导出 C/C++ 工程时写入事件文件。</li>
+  <li>工程模式会在中央代码编辑器打开 <code>callbackEntries</code> 指向的源码并定位函数；旧 <code>.csd</code> 模式打开虚拟文档页签编辑包含文件与函数体，函数签名由设计器生成。</li>
+  <li>按 <span class="kbd">Ctrl</span>+<span class="kbd">S</span> 保存/应用；工程模式通过工程目录的 CMake/构建脚本构建运行。</li>
 </ol>
 
 <p>不同事件的参数由运行时决定；设计器生成签名骨架，你只需要填写函数体。</p>
@@ -61,20 +61,20 @@
 <ul>
   <li>handler 必须是合法的 C/C++ 标识符。</li>
   <li>同一工程中多个绑定使用同一个 handler 时，可能是共享函数，也可能是冲突；设计器会在列表中提示。</li>
-  <li>非法名称或冲突可能导致导出被阻止。</li>
+  <li>非法名称或冲突会在列表中提示并阻止保存/生成绑定。</li>
   <li>修改控件 ID 时，如果代码中引用了旧 ID，设计器会询问是否同步替换。</li>
 </ul>
 
 <div class="warn">不要使用 C/C++ 关键字、空格、横线或以数字开头的名称。建议使用“控件名 + 动作”的 PascalCase 形式。</div>
 
-<h2>11.5 组件事件 _comp_</h2>
+<h2 id="_comp_">11.5 组件事件 _comp_</h2>
 
 <p>组件模板内部控件的事件名使用 <code>_comp_</code> 前缀。切换到组件实例时，事件面板会扫描模板中的 <code>_comp_</code> 键，允许把实例事件绑定到宿主 handler。</p>
 
 <ul>
   <li>模板事件：定义组件内部哪些动作可以被外部接收。</li>
   <li>实例事件：给当前实例指定实际 handler。</li>
-  <li>导出时只生成实例侧的宿主 handler，不生成模板内部的 <code>_comp_</code> 占位。</li>
+  <li>生成绑定时只生成实例侧的宿主 handler，不生成模板内部的 <code>_comp_</code> 占位。</li>
 </ul>
 
 <p>详见 <a href="13-components.html">组件系统</a>。</p>
@@ -95,20 +95,23 @@
   <li>切换到事件页签，在条目树中选择具体条目；分隔符不可绑定。</li>
   <li>填写或建议 handler，点击“绑定/更新”；已有绑定可按“代码/删除”维护。</li>
   <li>ContextMenu 还需在属性面板的“目标控件”中选择响应右键的控件 id 或画布根。</li>
-  <li>预览/导出后点击条目，确认 action 执行。</li>
+  <li>保存工程并构建运行后点击条目，确认 action/handler 执行。</li>
 </ol>
 
 <div class="tip">条目文本修改后，事件按结构路径/数组下标保留；插入、删除或重排条目可能导致路径失效，设计器会提示重新检查。</div>
 
-<h2>11.7 事件与导出的关系</h2>
+<h2>11.7 事件与工程产物</h2>
 
 <table>
 <tr><th>操作</th><th>结果</th></tr>
 <tr><td>添加/删除绑定</td><td>修改当前工程的绑定集合</td></tr>
-<tr><td>编辑 handler 代码</td><td>保存函数体与包含文件</td></tr>
+<tr><td>编辑 handler 代码</td><td>保存函数体与包含文件（或工程源码中的源码编辑）</td></tr>
 <tr><td>导出 JSON</td><td>布局中保留事件字段，不生成 C/C++ 代码</td></tr>
-<tr><td>导出 C/C++ 工程</td><td>生成事件头文件、实现骨架/已编辑代码、事件清单</td></tr>
+<tr><td>保存/打开工程</td><td>同步事件绑定与 <code>build/generated/</code> 下的生成胶水</td></tr>
+<tr><td>构建运行工程</td><td>事件代码随工程源码一起由 CMake/构建脚本编译运行</td></tr>
 </table>
+
+<p>工程模式下事件代码随工程目录源码一起由 CMake/构建脚本编译运行；设计器保存/打开工程时同步生成绑定胶水。</p>
 
 <p>事件类型和参数的完整列表见 <a href="appendix-c-events.html">附录 C</a>，底层语义见 UICornerstone 文档。</p>
 
@@ -124,22 +127,22 @@
 <tr><td>Animation</td><td><code>onAnimationEnded</code></td><td><code>animation-ended</code></td><td>非循环播放结束</td></tr>
 </table>
 
-<p>上述事件均可从事件页签添加绑定，导出注册链路已接入；Animation 的 <code>events.onAnimationEnded</code> 由 LayoutParser 绑定，导出 handler 可正常触发。</p>
+<p>上述事件均可从事件页签添加绑定；Animation 的 <code>events.onAnimationEnded</code> 由 LayoutParser 绑定，工程构建运行后 handler 可正常触发。</p>
 
 <h2 id="tooltip-callback">11.8 Tooltip 回调（生成代码）</h2>
 
 <p>事件面板可以为普通控件（Button/Label/ListView/TreeView 等）生成 Tooltip 回调。引擎在悬停提示显示前调用该函数，回调收到 <code>UITooltipContext</code>（实例、控件句柄、候选 key、默认文本），可以查询控件/业务状态并返回自定义提示文本。</p>
 
 <div class="shot">
-  <img src="assets/screenshots/tooltip-callback-editor.png" alt="Tooltip 回调代码编辑器">
-  <div class="cap">图 11-2 Tooltip 回调：函数签名、key 提示与返回约定</div>
+  <img src="assets/screenshots/tooltip-callback-editor.png" alt="Tooltip 回调代码编辑器（旧版独立编辑窗示意）">
+  <div class="cap">旧版 Tooltip 回调编辑窗示意（当前在中央代码编辑器页签中编辑：工程模式定位到源文件，旧 .csd 模式以虚拟文档编辑；Ctrl+S 保存/应用）</div>
 </div>
 
 <ol class="steps">
   <li>选中普通控件（非 MenuBar/StatusBar/ContextMenu 条目），打开“事件”页签。</li>
   <li>事件类型选择 <code>onTooltip（提示回调）</code>，填写 handler 名，点击“添加绑定”。</li>
-  <li>在已绑定列表点击“代码”，编辑函数体。</li>
-  <li>导出 C/C++ 工程后运行验证；设计器预览不执行回调代码。</li>
+  <li>在已绑定列表点击“代码”：工程模式打开 <code>callbackEntries</code> 指向的源文件并定位函数；旧 <code>.csd</code> 模式在代码编辑器虚拟页签中编辑函数体与头文件包含（<span class="kbd">Ctrl</span>+<span class="kbd">S</span> 保存/应用）。</li>
+  <li>保存工程后通过工程目录的 CMake/构建脚本构建运行验证；设计器预览不执行回调代码。</li>
 </ol>
 
 <p>生成的函数签名：</p>
@@ -194,7 +197,7 @@
 
 <div class="tip">每个控件最多一个 Tooltip 回调；handler 与事件 handler 共用命名空间，名称必须唯一。控件 id 改名时绑定会跟随；删除控件会移除绑定。</div>
 
-<div class="warn">预览窗口不执行用户 C/C++ 代码；Tooltip 回调请在导出的 Debug 程序中验证。</div>
+<div class="warn">预览窗口不执行用户 C/C++ 代码；Tooltip 回调请在工程构建出的 Debug 程序中验证。</div>
 
 <div class="chapter-nav">
   <a href="09-properties.html">← 上一章：10 属性面板</a>

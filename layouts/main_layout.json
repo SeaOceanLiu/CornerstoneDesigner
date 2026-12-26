@@ -89,18 +89,6 @@
                                     }
                                 },
                                 {
-                                    "caption": "导出为可编译C项目",
-                                    "events": {
-                                        "onClick": "onMenuExportCode"
-                                    }
-                                },
-                                {
-                                    "caption": "导出为可编译C++项目",
-                                    "events": {
-                                        "onClick": "onMenuExportCpp"
-                                    }
-                                },
-                                {
                                     "caption": "导出项目报告",
                                     "events": {
                                         "onClick": "onMenuExportReport"
@@ -266,6 +254,16 @@
                                     "caption": "删除组件…",
                                     "events": {
                                         "onClick": "onMenuDeleteComponent"
+                                    }
+                                },
+                                {
+                                    "type": "separator"
+                                },
+                                {
+                                    "id": "miOptions",
+                                    "caption": "选项…",
+                                    "events": {
+                                        "onClick": "onMenuOptions"
                                     }
                                 }
                             ]
@@ -528,6 +526,14 @@
                                                                 "leadingControl": {
                                                                     "type": "image",
                                                                     "image": "gen/icons/text-area.svg"
+                                                                }
+                                                            },
+                                                            {
+                                                                "id": "tCode",
+                                                                "label": "代码编辑 CodeEditor",
+                                                                "leadingControl": {
+                                                                    "type": "image",
+                                                                    "image": "gen/icons/code-editor.svg"
                                                                 }
                                                             },
                                                             {

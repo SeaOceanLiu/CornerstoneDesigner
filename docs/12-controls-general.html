@@ -14,17 +14,17 @@
 
 <h1>12 控件通用操作</h1>
 
-<p>工具箱中的控件放置到画布后，使用流程基本一致：选中控件、在属性面板填写属性、在事件面板绑定事件、在预览或导出结果中验证。本章先讲通用操作，后续章节再按控件类型说明具体字段和使用方式。</p>
+<p>工具箱中的控件放置到画布后，使用流程基本一致：选中控件、在属性面板填写属性、在事件面板绑定事件、在预览或工程构建运行结果中验证。本章先讲通用操作，后续章节再按控件类型说明具体字段和使用方式。</p>
 
 <h2>12.1 从放置到运行</h2>
 
 <ol class="steps">
-  <li>在工具箱中双击或拖拽控件，按 <a href="06-toolbox.html">工具箱与放置</a> 的规则放到画布或容器中。</li>
+  <li>在工具箱中双击或拖拽控件，按 <a href="06-toolbox.html">工具箱与控件放置</a> 的规则放到画布或容器中。</li>
   <li>在画布或控件树中选中控件；右侧属性面板显示该控件可编辑的字段。</li>
   <li>填写控件 ID、位置尺寸、文本、颜色和控件专有属性。</li>
   <li>切换到“事件”页签，按 <a href="10-events.html">事件面板</a> 的方法绑定 handler。</li>
   <li>按 <span class="kbd">F5</span> 或画布工具栏“预览”检查运行时效果。</li>
-  <li>最后保存工程，并按需要导出 JSON 或 C/C++ 工程。</li>
+  <li>最后保存工程，并按需要导出 JSON 或项目报告。</li>
 </ol>
 
 <div class="tip">控件 ID 是代码和事件绑定引用的名字。建议在开始绑定事件前先改成有意义的 ID，例如 <code>saveButton</code>，避免后续重命名引发引用同步。</div>
@@ -61,7 +61,7 @@
   <li>事件名和参数由控件类型决定；在事件页签中选择实际存在的事件。</li>
   <li>MenuBar、StatusBar、ContextMenu 的条目事件是分级编辑的，需要先在条目上选择事件，再填写 handler。</li>
   <li>同一个 handler 可以被多个控件共享；但参数含义可能不同，需在代码中判断来源。</li>
-  <li>导出 C/C++ 工程时，事件绑定会生成函数骨架；只导出 JSON 时只保留事件字段。</li>
+  <li>事件绑定会写入工程布局与生成物；工程通过工程目录源码与 CMake/构建脚本编译运行，只导出 JSON 时只保留事件字段。</li>
 </ul>
 
 <p>具体操作见 <a href="10-events.html">事件面板</a>；各控件常用事件见后续控件章节和 <a href="appendix-c-events.html">附录 C</a>。</p>
@@ -79,7 +79,7 @@
 
 <table>
 <tr><th>类别</th><th>包含控件</th><th>详细说明</th></tr>
-<tr><td>基础与输入</td><td>Button、Label、CheckBox、EditBox、TextArea、NumericUpDown、ColorPicker、ProgressBar、Slider、ScrollBar</td><td><a href="12-controls-basic.html">13 基础与输入控件</a></td></tr>
+<tr><td>基础与输入</td><td>Button、Label、CheckBox、EditBox、TextArea、CodeEditor、NumericUpDown、ColorPicker、ProgressBar、Slider、ScrollBar</td><td><a href="12-controls-basic.html">13 基础与输入控件</a></td></tr>
 <tr><td>容器与布局</td><td>Panel、WinFrame、Splitter、TabControl</td><td><a href="12-controls-container.html">14 容器与布局控件</a></td></tr>
 <tr><td>列表、树与选择</td><td>ComboBox、ListView、TreeView</td><td><a href="12-controls-list.html">15 列表、树与选择控件</a></td></tr>
 <tr><td>菜单、状态栏与右键菜单/浮层</td><td>MenuBar、StatusBar、ContextMenu、Dialog、Popup、ConfirmPopup</td><td><a href="12-controls-menu.html">16 菜单、状态栏与右键菜单</a></td></tr>
@@ -92,7 +92,7 @@
   <li>在控件树里确认控件位于预期的父容器，而不是画布根或错误的面板。</li>
   <li>确认控件 ID 唯一，事件绑定列表中没有指向旧 ID 的残留。</li>
   <li>用预览检查文字、资源和交互；不要只依赖设计画布。</li>
-  <li>导出后检查生成工程中的控件 ID、事件名和资源路径。</li>
+  <li>构建运行工程后检查控件 ID、事件名和资源路径。</li>
 </ol>
 
 <div class="chapter-nav">

@@ -118,24 +118,24 @@ bool normalizeRelativePath(const std::string& input, std::string& output) {
     return true;
 }
 
-std::string toLowerAscii(std::string text) {
-    for (char& ch : text) {
-        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-    }
-    return text;
-}
-
-bool isSourceExtension(const std::string& rel) {
-    const std::size_t slash = rel.find_last_of('/');
-    const std::size_t nameStart = slash == std::string::npos ? 0 : slash + 1;
-    const std::size_t dot = rel.find_last_of('.');
-    if (dot == std::string::npos || dot <= nameStart) return false;
-    const std::string ext = toLowerAscii(rel.substr(dot));
-    return ext == ".c" || ext == ".cpp" || ext == ".h" || ext == ".hpp";
-}
-
 bool isUnderSourceRoot(const std::string& rel, const std::set<std::string>& roots) {
     for (const std::string& root : roots) {
+        if (root == ".") {
+            if (!rel.empty()) return true;
+            continue;
+        }
+        if (rel.size() > root.size() && rel.compare(0, root.size(), root) == 0 &&
+            rel[root.size()] == '/') {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool isExcludedPath(const std::string& rel, const std::set<std::string>& excludes) {
+    for (const std::string& root : excludes) {
+        if (root.empty()) continue;
+        if (rel == root) return true;
         if (rel.size() > root.size() && rel.compare(0, root.size(), root) == 0 &&
             rel[root.size()] == '/') {
             return true;
@@ -266,10 +266,12 @@ void FileWatcher::Configure(const std::string& projectRoot,
                             const std::vector<std::string>& callbackFiles,
                             const std::vector<std::string>& managedGeneratedFiles,
                             int pollIntervalMs,
-                            int debounceMs) {
+                            int debounceMs,
+                            const std::vector<std::string>& excludeRoots) {
     m_configured = false;
     m_rootNative.clear();
     m_sourceRoots.clear();
+    m_excludedRoots.clear();
     m_callbackFiles.clear();
     m_managedGeneratedFiles.clear();
     m_baseline.clear();
@@ -284,8 +286,16 @@ void FileWatcher::Configure(const std::string& projectRoot,
     m_rootNative = std::move(rootNative);
 
     for (const std::string& item : sourceRoots) {
+        if (item == ".") {
+            m_sourceRoots.insert(".");
+            continue;
+        }
         std::string rel;
         if (normalizeRelativePath(item, rel)) m_sourceRoots.insert(std::move(rel));
+    }
+    for (const std::string& item : excludeRoots) {
+        std::string rel;
+        if (normalizeRelativePath(item, rel)) m_excludedRoots.insert(std::move(rel));
     }
     for (const std::string& item : callbackFiles) {
         std::string rel;
@@ -302,6 +312,7 @@ void FileWatcher::Reset() {
     m_configured = false;
     m_rootNative.clear();
     m_sourceRoots.clear();
+    m_excludedRoots.clear();
     m_callbackFiles.clear();
     m_managedGeneratedFiles.clear();
     m_baseline.clear();
@@ -386,7 +397,7 @@ void FileWatcher::Prime() {
     std::size_t files = 0;
     for (const std::string& root : m_sourceRoots) {
         if (visited >= kMaxScanEntries || files >= kMaxWatchedFiles) break;
-        enumerateDirectory(root, 0, visited, files, candidates);
+        enumerateDirectory(root == "." ? std::string() : root, 0, visited, files, candidates);
     }
     for (const std::string& rel : m_callbackFiles) candidates.insert(rel);
     for (const std::string& rel : m_managedGeneratedFiles) candidates.insert(rel);
@@ -498,7 +509,7 @@ std::string FileWatcher::HashHex(const std::string& bytes) {
 
 unsigned FileWatcher::rolesForPath(const std::string& rel) const {
     unsigned roles = 0;
-    if (isSourceExtension(rel) && isUnderSourceRoot(rel, m_sourceRoots)) {
+    if (isUnderSourceRoot(rel, m_sourceRoots) && !isExcludedPath(rel, m_excludedRoots)) {
         roles |= kFileWatchRoleSource;
     }
     if (m_callbackFiles.find(rel) != m_callbackFiles.end()) roles |= kFileWatchRoleCallback;
@@ -534,10 +545,12 @@ void FileWatcher::enumerateDirectory(const std::string& relDir, int depth,
                 const bool isReparse = (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
                 const std::string childRel = relDir.empty() ? nameUtf8 : relDir + "/" + nameUtf8;
                 if (isDir) {
-                    if (!isReparse && depth < kMaxDirectoryDepth) {
+                    const bool skipDir = nameUtf8 == ".git" || nameUtf8 == ".svn" ||
+                        nameUtf8 == ".hg" || isExcludedPath(childRel, m_excludedRoots);
+                    if (!skipDir && !isReparse && depth < kMaxDirectoryDepth) {
                         enumerateDirectory(childRel, depth + 1, visited, files, out);
                     }
-                } else if (isSourceExtension(childRel)) {
+                } else if (!isExcludedPath(childRel, m_excludedRoots)) {
                     if (out.insert(childRel).second) ++files;
                 }
             }
@@ -554,7 +567,7 @@ bool FileWatcher::scanInternal() {
     std::size_t files = 0;
     for (const std::string& root : m_sourceRoots) {
         if (visited >= kMaxScanEntries || files >= kMaxWatchedFiles) break;
-        enumerateDirectory(root, 0, visited, files, candidates);
+        enumerateDirectory(root == "." ? std::string() : root, 0, visited, files, candidates);
     }
     for (const std::string& rel : m_callbackFiles) candidates.insert(rel);
     for (const std::string& rel : m_managedGeneratedFiles) candidates.insert(rel);

@@ -1,12 +1,15 @@
 ﻿// CodeEditor.h
 // CornerstoneDesigner
 //
-// 阶段 1/2 C/C++ 多文件代码编辑器（设计 21 §8）：
-// 嵌入主界面工作区（画布/文件共享标签栏）+ 左侧边栏工程树 + 多标签 + 单个 TextArea 编辑区。
-// - 仅编辑工程根内 .c/.cpp/.h/.hpp；UTF-8（含可选 BOM）；内存统一 \n，保存还原原 BOM/换行风格；
+// 阶段 1/2/3 C/C++ 多文件代码编辑器（设计 21 §8 / CR20261224001）：
+// 嵌入主界面工作区（画布/文件共享标签栏）+ 左侧边栏工程树 + 多标签 + 原生 code-editor 编辑区。
+// - 工程文件树显示工程根目录树，可打开/编辑工程内 UTF-8 文本文件（.c/.cpp/.h/.hpp/.json/.csd/.txt 等）；
+//   二进制/非 UTF-8/超 2MB 显示错误并保留原状态；保存保留原 BOM/换行风格；
+// - 虚拟文档（原始 JSON/主题 JSON/槽 JSON/组件属性等）：同一工作区标签，不落盘，保存时调用 apply 回调；
 // - 每文件独立 Buffer（text/savedText/dirty/BOM/换行/光标/滚动/diskHash）；
 // - 应用层只读保护（SetReadOnlyPaths）：拦截输入/粘贴/Del/程序化写入与保存；
-// - 非 UTF-8 与大文件（>2MB）拒绝打开；阶段 1/2 不做语法高亮/行号/查找替换/撤销/Tab 缩进；
+// - 非 UTF-8 与大文件（>2MB）拒绝打开；阶段 3 C/C++ 语法高亮（词法 span）、行号 gutter、当前行高亮；
+//   查找替换/撤销重做/Tab 缩进等增强后置；
 // - 不依赖 Project/SourceTools 模块，仅使用现有 C++ Binding/Control/PropertyNames。
 //
 // 生命周期契约：CodeEditor 绑定的 UICornerstone 实例必须晚于 CodeEditor 销毁，
@@ -29,6 +32,15 @@ class UICornerstone;
 }
 
 namespace Designer {
+
+// 代码编辑器显示选项（编辑 → 选项…；designer_settings.json 持久化）
+struct CodeEditorOptions {
+    std::string fontName = "maplemono-nf-cn-regular";
+    int fontSize = 16;
+    int lineHeight = 22;
+    bool showLineNumbers = true;
+    bool currentLineHighlight = true;
+};
 
 class CodeEditor {
 public:
@@ -57,6 +69,9 @@ public:
     void RequestCloseWindow();
     bool IsWindowCloseConfirmOpen() const;
     bool IsTabCloseConfirmOpen() const;               // 文件页签关闭确认（保存并关闭/放弃修改/取消）
+    // 自测入口：等价点击文件页签关闭按钮（打开确认）与确认框“保存并关闭”。
+    void RequestCloseTabForTest(const std::string& relPath) { RequestCloseTab(relPath); }
+    void ConfirmSaveForTest() { OnConfirmSave(); }
     bool ConfirmWindowCloseSave(std::string& err);
     void ConfirmWindowCloseDiscard();
     void CancelWindowClose();
@@ -74,7 +89,7 @@ public:
     std::vector<std::string> PendingExternalFiles() const;
     bool IsExternalChangePromptOpen() const;
     // 全部重新加载：存在文件按原 BOM/换行解码规则更新 text/savedText/基线并清 dirty/externalChanged；
-    // 缺失文件保守标记缺失/陈旧并保留标签（不自动关闭）；解码失败/超 2MB 保留原缓冲并提示失败。
+    // 缺失文件（磁盘已删除）直接关闭对应标签（文件已不存在）；解码失败/超 2MB 保留原缓冲并提示失败。
     void ResolveExternalReloadAll();
     // 保留本地：清 pending，保持本地缓冲与 dirty，externalChanged 保持 true，不更新磁盘基线；
     // 之后 SaveFile 必走保存冲突确认。
@@ -96,6 +111,14 @@ public:
     // 打开工程内文件（相对路径或工程根内绝对路径；文件不存在则新建空缓冲，保存时创建）。
     // focusSymbol 非空时按词边界定位符号并滚动到其所在行（未找到仍打开文件）。
     bool OpenFile(const std::string& relOrAbsPath, const std::string& focusSymbol, std::string& err);
+    // 打开/激活虚拟文档（原始 JSON/主题 JSON/槽 JSON/组件属性等）：同一工作区标签、不落盘；
+    // SaveCurrent/SaveAll/保存快捷键调用 apply(text, err) 应用；失败保留脏状态与标签。
+    bool OpenVirtualDocument(const std::string& key, const std::string& title,
+                             const std::string& text, const std::string& language,
+                             std::function<bool(const std::string&, std::string&)> apply);
+    // 代码编辑显示选项（字体名/字号/行高/行号/当前行高亮）；运行中即时应用到编辑控件并持久化由宿主负责。
+    void SetOptions(const CodeEditorOptions& options);
+    const CodeEditorOptions& Options() const { return m_options; }
     bool SaveCurrent(std::string& err);
     bool SaveAll(std::string& err);
     bool SaveFile(const std::string& relPath, std::string& err);
@@ -104,6 +127,8 @@ public:
 
     int TabCount() const;
     std::vector<std::string> OpenTabs() const;
+    // 全部脏页签显示名（真实文件=相对路径，虚拟文档=标题）；用于退出确认等提示。
+    std::vector<std::string> DirtyTabLabels() const;
     bool HasTab(const std::string& relPath) const;
     bool IsDirty(const std::string& relPath) const;
     std::string TextOf(const std::string& relPath) const;
@@ -117,7 +142,9 @@ public:
     void SetReadOnlyPaths(const std::vector<std::string>& relPaths);
     bool IsReadOnly(const std::string& relPath) const;
 
-    // 重新扫描 sourceRoots/include 下 .c/.cpp/.h/.hpp 文件树。
+    // Tab 显示名（文件=文件名；虚拟文档=标题；不带 dirty *）。
+    std::string TabTitle(const std::string& relPath) const;
+    // 重新扫描工程根目录全部文件（跳过 .git/.svn/.hg 等 VCS 目录）。
     bool RefreshFileTree();
     // 用系统默认程序打开当前文件（ShellExecuteW，失败回退 notepad；打开的是磁盘当前内容，
     // 未保存修改需先保存）。
@@ -127,10 +154,14 @@ public:
 
     // App 每帧可选调用：处理 Ctrl+S / Ctrl+Shift+S（SDL3 动态查询）与状态行光标刷新。
     void Tick(double deltaSeconds);
-    // 拖动标题/空白区移动窗口（App 注入鼠标坐标，约定同 TextEditorDialog::Drag）。
+    // 拖动标题/空白区移动窗口（已嵌入主界面工作区，保留空入口兼容 App 调用）。
     void Drag(float x, float y, bool down);
     // 聚合脏状态变化回调（供窗口标题 "*" 刷新）。
     void SetDirtyNotify(std::function<void()> dirtyNotify);
+    // 状态提示回调（打开失败/保存结果等；宿主同步到可见的全局状态栏）。
+    void SetStatusHintNotify(std::function<void(const std::string&)> statusHintNotify) {
+        m_statusHintNotify = std::move(statusHintNotify);
+    }
 
     // 自测/集成用 UI 访问器。
     Control WorkspaceTabsHandle() const { return m_workspaceTabs; }
@@ -168,6 +199,10 @@ private:
         bool observedExternalValid = false;
         bool observedExternalExists = false;
         std::uint64_t observedExternalHash = 0;
+        bool virtualDoc = false;       // 虚拟文档（不落盘；Save 调用 virtualApply）
+        std::string title;             // 虚拟文档标签标题
+        std::string language;          // 虚拟文档语法语言："json" / "cpp"
+        std::function<bool(const std::string&, std::string&)> virtualApply;
         bool utf8Bom = true;
         bool crlf = false;
         bool crOnly = false;
@@ -194,10 +229,16 @@ private:
     Control EnsureCloseButton(const std::string& rel);
     void OnWorkspaceTabChanged(int index);
     void RefreshTree();
-    void BuildTreeChildren(const std::string& relDir, const std::string& parentNodeId,
-                           int depth, std::size_t& nodeCount);
+    void PopulateTreeDir(const std::string& relDir, const std::string& parentNodeId,
+                         std::size_t& nodeCount);
+    void AddTreePlaceholder(const std::string& relDir, const std::string& parentNodeId,
+                            std::size_t& nodeCount);
     void RefreshEditor();
     void ApplyTextToEditor(const std::string& text);
+    bool SetEditorCursor(Buffer& buf, int desiredCursor);
+    void SetActiveEditorReadOnly();
+    void ApplyOptionsToEditor();
+    void ApplySyntaxHighlight();
     void RefreshTabs();
     void RefreshStatus();
     void RefreshAll();
@@ -260,7 +301,9 @@ private:
     std::vector<Buffer> m_tabs;
     std::string m_activeRel;
     std::unordered_set<std::string> m_readOnlyPaths;
-    std::unordered_set<std::string> m_collapsedDirs;
+    std::unordered_set<std::string> m_expandedDirs;    // 当前展开目录（懒加载状态；根 "."）
+    std::unordered_set<std::string> m_treeLoadedDirs;  // 本次树构建已枚举子节点的目录
+    std::size_t m_treeNodeCount = 0;                   // 本次树构建已挂树节点（含懒加载占位）
     std::string m_statusNote;
     bool m_statusNoteError = false;
     std::string m_statusCache;
@@ -270,6 +313,7 @@ private:
     bool m_syncingWorkspaceTab = false;
     bool m_lastNotifiedDirty = false;
     std::function<void()> m_dirtyNotify;
+    std::function<void(const std::string&)> m_statusHintNotify;
 
     Control m_canvasArea, m_workspaceTabs;
     Control m_tree, m_edit, m_status;
@@ -298,6 +342,8 @@ private:
     Control m_saveConflictOverwriteBtn, m_saveConflictReloadBtn, m_saveConflictCancelBtn;
     std::function<void(const std::string&)> m_fileWrittenNotify;
 
+    int m_syntaxLanguage = -1;   // 最近加载到引擎的样式定义表语言（-1 未加载）
+    CodeEditorOptions m_options;
     float m_lastRootW = 0.0f;
     float m_lastRootH = 0.0f;
     bool m_prevSaveCombo = false;

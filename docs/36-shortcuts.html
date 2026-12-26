@@ -20,7 +20,8 @@
 <tr><th>快捷键</th><th>动作</th><th>说明</th></tr>
 <tr><td><span class="kbd">Ctrl</span>+<span class="kbd">N</span></td><td>新建（菜单标注）</td><td>当前版本以菜单点击为准</td></tr>
 <tr><td><span class="kbd">Ctrl</span>+<span class="kbd">O</span></td><td>打开（菜单标注）</td><td>当前版本以菜单点击为准</td></tr>
-<tr><td><span class="kbd">Ctrl</span>+<span class="kbd">S</span></td><td>保存（菜单标注）</td><td>当前版本以菜单点击为准</td></tr>
+<tr><td><span class="kbd">Ctrl</span>+<span class="kbd">S</span></td><td>保存/应用当前编辑页</td><td>代码编辑器可见时保存当前源码文件或应用虚拟 JSON 文档；其它页面以菜单点击为准</td></tr>
+<tr><td><span class="kbd">Ctrl</span>+<span class="kbd">Shift</span>+<span class="kbd">S</span></td><td>保存/应用全部已修改页签</td><td>代码编辑器可见时保存全部源码文件并应用脏虚拟文档</td></tr>
 <tr><td><span class="kbd">Ctrl</span>+<span class="kbd">Z</span></td><td>撤销</td><td>跨属性/布局操作</td></tr>
 <tr><td><span class="kbd">Ctrl</span>+<span class="kbd">Y</span></td><td>重做</td><td></td></tr>
 <tr><td><span class="kbd">Ctrl</span>+<span class="kbd">J</span></td><td>原始 JSON</td><td>选中控件=该控件；未选中=整布局</td></tr>
@@ -46,7 +47,7 @@
 <table>
 <tr><th>快捷键</th><th>动作</th></tr>
 <tr><td><span class="kbd">F5</span></td><td>打开/关闭预览窗口</td></tr>
-<tr><td><span class="kbd">Esc</span></td><td>关闭部分编辑窗/取消输入（以当前窗口为准）</td></tr>
+<tr><td><span class="kbd">Esc</span></td><td>关闭部分浮层/取消输入（以当前窗口为准）</td></tr>
 </table>
 
 <h2>42.4 菜单动作对照</h2>
@@ -62,13 +63,14 @@
 <tr><td>编辑组件</td><td>编辑 → 编辑组件…</td></tr>
 <tr><td>组件实例属性</td><td>编辑 → 组件实例属性…</td></tr>
 <tr><td>删除组件</td><td>编辑 → 删除组件…</td></tr>
+<tr><td>选项</td><td>编辑 → 选项…</td></tr>
 <tr><td>预览</td><td>视图 → 预览模式</td></tr>
 <tr><td>重新加载设计器主题</td><td>视图 → 重新加载设计器主题</td></tr>
 </table>
 
 <h2>42.5 当前未实现的快捷键</h2>
 
-<p>“编辑”菜单中的复制、粘贴、置前、置后是预留入口，当前版本没有对应行为。菜单中显示的 Ctrl+N/O/S 等文件快捷键当前也以菜单点击为准，不保证全局键盘触发。层级调整请使用控件树右键菜单。状态见 <a href="appendix-g-status.html">附录 G</a>。</p>
+<p>“编辑”菜单中的复制、粘贴、置前、置后是预留入口，当前版本没有对应行为。Ctrl+S / Ctrl+Shift+S 仅在代码编辑器页可见时由编辑器处理；Ctrl+N/O 等文件快捷键仍以菜单点击为准，不保证全局键盘触发。代码编辑器页可见时，主窗口的 F5 / Ctrl+Z / Ctrl+Y / Ctrl+J 不会穿透到画布；代码编辑器自身暂不提供撤销/重做、查找替换和 Tab 缩进（Ctrl+Z / Ctrl+Y 仅在画布页/非编辑器页作用于画布撤销/重做）。层级调整请使用控件树右键菜单。状态见 <a href="appendix-g-status.html">附录 G</a>。</p>
 
 <h2>42.6 效率建议</h2>
 

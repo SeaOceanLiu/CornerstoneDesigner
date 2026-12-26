@@ -20,7 +20,7 @@
 <tr><td><code>SetCallback("click", ...)</code></td><td>代码直接控制某个控件</td><td>控件找到后，任意时刻</td><td>可读取 <code>Event</code> 负载</td></tr>
 </table>
 
-<p>设计器导出的 C++ 工程使用 <code>RegisterAction</code> 把事件名映射到 <code>events.c</code> 中的函数：</p>
+<p>工程生成的事件绑定胶水使用 <code>RegisterAction</code> 把事件名映射到 <code>src/events.c(pp)</code> 中的 handler：</p>
 
 <pre><code>ui->RegisterAction("onSaveClick", [](Control c) {
     onSaveClick(c.Handle(), nullptr);

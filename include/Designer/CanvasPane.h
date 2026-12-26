@@ -43,43 +43,6 @@ class UICornerstone;
 
 namespace Designer {
 
-// F3.5/F4.6：共享文本编辑窗体（JSON / 事件代码）——等宽字体 + 字号滑条 + 放大/还原 +
-// 回车保护（隐藏"回车确认"语义，仅保留内置按钮点击确认 ✗）。顶部附属域可选（头文件包含）。
-class TextEditorDialog {
-public:
-    void Open(UICornerstone::UICornerstone* ui, bool showTop, const std::string& topText,
-              const std::string& bodyText,
-              std::function<bool(const std::string& top, const std::string& body)> onApply,
-              const std::string& signature = std::string());
-    void Drag(float x, float y, bool down);   // 拖动标题区移动编辑器窗口
-    bool IsOpen() const;
-    void Close();
-    void ApplyFontSize(int px);
-    void ToggleExpanded() { m_expanded = !m_expanded; Layout(); }
-    Control DialogHandle() const { return m_dlg; }
-    Control TopHandle() const { return m_top; }
-    Control BodyHandle() const { return m_body; }
-    Control SliderHandle() const { return m_slider; }
-    Control ZoomHandle() const { return m_zoom; }
-    int FontSize() const { return m_fontSize; }
-    bool ApplyFromBody();   // 自测/复用：按当前正文执行应用回调（返回是否成功）
-private:
-    static std::string ReadLong(UIInstance inst, Control& ctl, const char* prop);
-    void EnsureCreated();
-    void Layout();
-    UICornerstone::UICornerstone* m_ui = nullptr;
-    Control m_dlg, m_top, m_body, m_zoom, m_slider, m_label, m_sig;
-    Control m_confirmBtn, m_applyBtn;   // 隐藏内置确认 → 自定义“应用”（失败不关闭 ✗）
-    Control m_statusLabel;              // 应用失败提示（窗口内可见，非模态 ✗）
-    bool m_showTop = false;
-    bool m_expanded = false;
-    int m_fontSize = 16;
-    std::function<bool(const std::string&, const std::string&)> m_onApply;
-    std::string m_lastBody;   // 光标跟随启发式：上次正文（末尾追加/退格 → 滚到底 ✗）
-    bool m_dragging = false;
-    float m_dragOffX = 0.0f, m_dragOffY = 0.0f;
-};
-
 class ThemeVariablesDialog {
 public:
     using ApplyFn = std::function<bool(const nlohmann::json&, std::string&)>;
@@ -504,6 +467,7 @@ public:
     const std::string& ProjectPath() const { return m_projectPath; }
     void SetProjectPath(const std::string& p) { m_projectPath = p; }
     void SetStatusHint(const std::string& text) { setStatusHint(text); }   // 状态栏提示（App 用）
+    const std::string& StatusHintText() const { return m_statusHintText; }   // 最近一次全局状态栏提示（自测用）
     bool SelfTestIo(const std::string& dir);        // auto=2 自测：放置→保存→打开→导出→导入往返
     void SelfTestPlaceSample();                     // auto=3 冒烟：放置少量样例控件（预览窗口测试）
 
@@ -527,6 +491,11 @@ public:
     bool RegenerateProjectArtifacts(std::string& err, bool* conflict = nullptr);
     bool OpenCodeEditor(const std::string& relFile = std::string(),
                         const std::string& symbol = std::string());
+    // 在代码编辑工作区打开/激活虚拟文档（原始 JSON/主题 JSON/槽 JSON/组件属性等，不落盘，保存时 apply）
+    bool OpenEditorVirtualDocument(const std::string& key, const std::string& title,
+                                   const std::string& text, const std::string& language,
+                                   std::function<bool(const std::string&, std::string&)> apply);
+    void SetCodeEditorOptions(const CodeEditorOptions& options);
     void RequestCloseCodeEditor();                    // 返回画布页入口（dirty 确认由 CodeEditor 处理）
     void CloseCodeEditorProject();
     void TickCodeEditor(double deltaSeconds);
@@ -674,8 +643,6 @@ private:
     void showTabDeleteConfirm(const std::string& tabsId, const std::string& pendingText,
                               const std::string& msg);
     Control m_tabDeleteDlg;                                  // 删除页确认对话框（懒建复用）
-    TextEditorDialog m_jsonEditor;
-    TextEditorDialog m_themeEditor;                           // 项目 theme JSON 编辑窗（共享基类）
     ThemeManagerDialog m_themeMgr;
     std::map<std::string, std::string> m_tooltipCallbacks;   // 控件 id → Tooltip handler（随工程 metadata 保存）
 
@@ -697,7 +664,6 @@ private:
     bool m_slotDlgPropHide = false;   // 属性编辑主动隐藏对话框：忽略 close 回调
     bool m_slotDlgDragging = false;
     float m_slotDlgDragOffX = 0.0f, m_slotDlgDragOffY = 0.0f;
-    TextEditorDialog m_slotJsonEditor;
     void buildSlotTargets(ControlModel& m);
     nlohmann::json* resolveSlotTarget(ControlModel& m, const SlotTargetInfo& t);
     nlohmann::json slotTargetTemplate(const SlotTargetInfo& t);
@@ -756,7 +722,6 @@ private:
     Control rebindSlotPropGhost();
     void refreshSlotPropUi();
 
-    TextEditorDialog m_handlerCodeEditor;                   // F4.6：事件代码编辑窗（共享基类；legacy）
     Control m_tabDeleteLabel;
     std::string m_pendingTabsId;                             // 待确认的 tabs 编辑（id/文本）
     std::string m_pendingTabsText;
@@ -989,7 +954,7 @@ private:
     bool m_hasProject = false;
     ProjectManifest m_project;
     nlohmann::json m_callbackEntries = nlohmann::json::object();
-    CodeEditor m_codeEditor;              // 工程多文件代码编辑器（原 TextEditorDialog 改名 m_handlerCodeEditor）
+    CodeEditor m_codeEditor;              // 工程多文件/虚拟文档代码编辑器
     bool m_openingProject = false;
     bool m_codeEditorProjectOpen = false;
     FileWatcher m_fileWatcher;            // 阶段 2：工程源码/显式回调/受管生成物轮询监视
@@ -1013,6 +978,8 @@ private:
     std::vector<std::string> collectWatcherManagedGeneratedFiles() const;
     void updateWatcherCallbackFiles();
     void notifyHostSourceWrite(const std::string& rel);
+    // 设计器自身写工程布局/清单/生成物后同步 watcher 基线与已打开编辑器缓冲（根 "." 全量监控下避免误报外部变更）
+    void notifyProjectFileSelfWrite(const std::string& absOrRelPath);
     void handleProjectExternalChanges(const std::vector<FileChange>& changes);
     void refreshProjectCallbackValidity();
     void clearProjectState();
@@ -1074,7 +1041,6 @@ private:
     std::unordered_map<std::string, Control> m_ghostFallback; // C4：缺模板时的占位标签
     bool m_ghostBuilding = false;         // C4：幽灵构建中（抑制树同步 ✗）
     std::string m_compEditSaved;          // C2：进入组件编辑前的主工程快照（JSON）
-    TextEditorDialog m_compPropsEditor;   // C2：组件 props 声明编辑器（共享窗 ✗）
     Control m_compBarParts;               // CR20261211003：组件 parts 声明按钮
     Control m_compPartsDlg;               // 可视化 parts 声明
     Control m_compPartsChild;
@@ -1132,6 +1098,7 @@ private:
     Control m_canvasArea;
     Control m_canvasToolbar;        // 主布局 canvasToolbar（编辑页激活时隐藏）
     bool m_workspaceCanvasActive = true;   // 工作区当前页=画布（false=代码编辑页）
+    std::string m_statusHintText;          // 最近一次状态栏 statusHint 文本（供自测/诊断）
     std::unique_ptr<UICornerstone::UICornerstone> m_viewport;   // 子视口（承载纸面/网格/被设计内容）
     Control m_grid;                                             // 网格瓦片 Image（子视口内）
 

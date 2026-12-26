@@ -12,7 +12,7 @@
     ]],
     ["设计界面", [
       ["05-project-files.html", "6 工程与文件"],
-      ["06-toolbox.html", "7 工具箱与放置"],
+      ["06-toolbox.html", "7 工具箱与控件放置"],
       ["07-canvas.html", "8 画布编辑"],
       ["08-tree.html", "9 控件树"],
       ["09-properties.html", "10 属性面板"],

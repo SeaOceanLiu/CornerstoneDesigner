@@ -2,7 +2,7 @@
 // CornerstoneDesigner
 //
 // 轮询文件监视模块（设计 21 阶段 2 S2-T1）：
-// - 监控工程 sourceRoots 递归下的 .c/.cpp/.h/.hpp 与显式回调/受管生成文件
+// - 监控工程根目录（"."）或指定源码根递归下全部文件（跳过 VCS 与构建输出）与显式回调/受管生成文件
 // - 每路径记录原始字节 FNV-1a 64 hash、size 与高精度 mtime 基线
 // - size/mtime 变化后读内容 hash 确认；同 hash 仅更新基线不产生事件
 // - pending 按路径相对基线合并，静默 debounceMs 后由 Tick 输出；
@@ -45,12 +45,14 @@ public:
     FileWatcher& operator=(const FileWatcher&) = delete;
 
     // 配置监视范围；非法/越界路径忽略。Configure 不扫描，需调用 Prime 建立基线。
+    // sourceRoots 支持 "." 表示工程根目录；excludeRoots 下文件/目录不纳入监视。
     void Configure(const std::string& projectRoot,
                    const std::vector<std::string>& sourceRoots,
                    const std::vector<std::string>& callbackFiles,
                    const std::vector<std::string>& managedGeneratedFiles,
                    int pollIntervalMs = kDefaultPollIntervalMs,
-                   int debounceMs = kDefaultDebounceMs);
+                   int debounceMs = kDefaultDebounceMs,
+                   const std::vector<std::string>& excludeRoots = {});
     void Reset();
     bool IsConfigured() const;
     // 更新显式文件列表；新增且已存在的文件立即记录基线，避免误报 Created。
@@ -97,6 +99,7 @@ private:
     bool m_configured = false;
     std::wstring m_rootNative;
     std::set<std::string> m_sourceRoots;
+    std::set<std::string> m_excludedRoots;
     std::set<std::string> m_callbackFiles;
     std::set<std::string> m_managedGeneratedFiles;
     std::map<std::string, BaselineEntry> m_baseline;

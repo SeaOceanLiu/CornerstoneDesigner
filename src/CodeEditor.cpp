@@ -1,14 +1,14 @@
 ﻿// CodeEditor.cpp
 // CornerstoneDesigner
 //
-// 阶段 1/2 多文件代码编辑器实现（设计 21 §8）。
-// TextArea 能力边界（引擎评审 Q4）：word-wrap=false / auto-scroll=false；无 undo/行号/高亮；
-// setText 不触发 text-changed；只读由应用层拦截（引擎 read-only 的 Del 缺口由 text-changed 回滚兜底）；
-// 跳转用 setSelection(off,off) + 逻辑行号（无换行时等价 getCursorLayoutLine）+ scroll-y。
+// 阶段 1/2/3 多文件代码编辑器实现（设计 21 §8 / CR20261224001）。
+// 显示后端：引擎 code-editor 控件（固定不换行、行号 gutter、当前行高亮、按字节区间 token 样式）；
+// 设计器负责 C/C++ 词法分析与样式 span 提交、文件缓冲/编码/只读/外部监控。
 
 #define NOMINMAX
 #include "Designer/CodeEditor.h"
 
+#include "Designer/CodeSyntax.h"
 #include "Designer/DialogStyle.h"
 #include "Event.h"
 #include "PropertyNames.h"
@@ -41,15 +41,23 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr std::size_t kTreeMaxNodes = 4000;
-constexpr int kTreeMaxDepth = 12;
+constexpr std::size_t kTreeMaxNodes = 20000;
+constexpr int kTreeMaxDepth = 24;
+
+std::size_t TreeDirDepth(const std::string& relDir) {
+    if (relDir.empty() || relDir == ".") return 0;
+    std::size_t depth = 1;
+    for (char c : relDir) {
+        if (c == '/' || c == '\\') ++depth;
+    }
+    return depth;
+}
 
 // 嵌入主界面工作区：中央工作区使用 TabControl（main_layout.json workspaceTabs），
 // 索引 0 为画布页，其余为源码文件页（trailingControl 关闭按钮）；画布工具栏 anchorOffset top=40。
 constexpr float kWorkspaceBarH = 40.0f;
 constexpr float kStatusHeight = 24.0f;
-constexpr int kEditorFontSize = 16;
-constexpr int kEditorLineHeight = 22;
+constexpr const char* kVirtualDocPrefix = "virtual://";
 
 // 阶段 2 外部变更 / 保存冲突确认框布局
 constexpr float kPromptDialogW = 580.0f;
@@ -87,6 +95,16 @@ const UIColor kColAccent{0x3B, 0x73, 0xD1, 0xFF};
 const UIColor kColSelected{0x2A, 0x4A, 0x7A, 0xFF};
 const UIColor kColHover{0x2D, 0x34, 0x40, 0xFF};
 const UIColor kColError{0xFF, 0x90, 0x90, 0xFF};
+const UIColor kColCurrentLine{0x21, 0x2B, 0x3A, 0xFF};
+const UIColor kColGutterBg{0x1B, 0x1F, 0x27, 0xFF};
+const UIColor kColGutterText{0x9A, 0xA7, 0xB8, 0xFF};
+const UIColor kColGutterBorder{0x3C, 0x46, 0x55, 0xFF};
+constexpr float kEditorMarginX = 8.0f;
+constexpr float kEditorMarginY = 6.0f;
+constexpr float kEditorScrollbarThickness = 12.0f;
+constexpr float kDefaultGutterMinWidth = 48.0f;
+constexpr float kDefaultGutterPadding = 8.0f;
+constexpr float kDefaultGutterBorderWidth = 1.0f;
 
 // 对话框文本按列宽预换行（Label 仅按 \n 分行、不自动换行）。
 std::string WrapDialogText(const std::string& text, std::size_t width) {
@@ -115,8 +133,7 @@ std::string WrapDialogText(const std::string& text, std::size_t width) {
     return out;
 }
 
-const char* const kNoFileStatus = u8"未打开文件 · 纯文本模式（阶段 1/2 无语法高亮/行号/撤销）";
-const char* const kEditorPlaceholder = u8"从左侧文件树选择文件打开（支持 .c/.cpp/.h/.hpp）";
+const char* const kNoFileStatus = u8"未打开文件 · C/C++ 语法高亮 · 行号";
 
 #ifdef _WIN32
 std::wstring Utf8ToWide(const std::string& s) {
@@ -293,14 +310,12 @@ std::string FileNameOf(const std::string& rel) {
     return pos == std::string::npos ? rel : rel.substr(pos + 1);
 }
 
-bool IsAllowedSourceExtName(const std::string& name) {
-    const std::size_t dot = name.find_last_of('.');
-    if (dot == std::string::npos) return false;
-    std::string ext = name.substr(dot);
-    for (char& c : ext) {
-        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
-    }
-    return ext == ".c" || ext == ".cpp" || ext == ".h" || ext == ".hpp";
+bool IsVirtualRel(const std::string& rel) {
+    return rel.rfind(kVirtualDocPrefix, 0) == 0;
+}
+
+bool IsIgnoredTreeDirName(const std::string& name) {
+    return name == ".git" || name == ".svn" || name == ".hg";
 }
 
 bool IsValidUtf8(const std::string& s) {
@@ -737,7 +752,9 @@ bool CodeEditor::Open(UICornerstone::UICornerstone* ui, const std::string& proje
         err = "无法创建代码编辑器界面（UI 实例无效或缺少工作区/工程树/控件创建失败）";
         return false;
     }
-    m_collapsedDirs.clear();
+    m_expandedDirs.clear();
+    m_treeLoadedDirs.clear();
+    m_treeNodeCount = 0;
     m_statusNote.clear();
     m_statusNoteError = false;
     m_lastStatusCursor = -1;
@@ -773,7 +790,6 @@ void CodeEditor::CloseProject() {
         }
         if (m_edit.IsValid()) {
             m_updatingUi = true;
-            m_edit.SetString(PropertyNames::kPlaceholder, kEditorPlaceholder);
             ApplyTextToEditor(std::string());
             m_edit.SetBool(PropertyNames::kReadOnly, true);
             m_edit.SetInt(PropertyNames::kScrollX, 0);
@@ -810,7 +826,7 @@ void CodeEditor::ApplyPageVisibility() {
 }
 
 void CodeEditor::Show() {
-    if (!m_projectOpened || !m_uiReady) return;
+    if (!m_uiReady) return;
     const int active = ActiveIndex();
     if (active < 0) {
         // 没有文件页签时没有可展示的编辑页（保留画布页）
@@ -843,7 +859,7 @@ void CodeEditor::Hide() {
 }
 
 bool CodeEditor::IsOpen() const {
-    return m_uiReady && m_projectOpened && m_pageActive;
+    return m_uiReady && m_pageActive;
 }
 
 void CodeEditor::ResetUiHandles() {
@@ -878,6 +894,7 @@ void CodeEditor::ResetUiHandles() {
     ClearSaveConflictState();
     m_uiReady = false;
     m_callbacksBound = false;
+    m_syntaxLanguage = -1;
 }
 
 void CodeEditor::ClearProjectData() {
@@ -886,7 +903,9 @@ void CodeEditor::ClearProjectData() {
     m_rootAbs.clear();
     m_sourceRoots.clear();
     m_readOnlyPaths.clear();
-    m_collapsedDirs.clear();
+    m_expandedDirs.clear();
+    m_treeLoadedDirs.clear();
+    m_treeNodeCount = 0;
     m_statusNote.clear();
     m_statusNoteError = false;
     m_confirmRel.clear();
@@ -919,7 +938,7 @@ bool CodeEditor::EnsureUi() {
         return false;
     }
 
-    m_edit = m_ui->CreateTextArea(0.0f, 0.0f, 800.0f, 500.0f);
+    m_edit = m_ui->CreateCodeEditor(0.0f, 0.0f, 800.0f, 500.0f);
     m_status = m_ui->CreateLabel("", 16.0f, 0.0f, 0.0f, 600.0f, kStatusHeight);
     DialogStyle::styleLabel(m_status);
     DialogStyle::styleInput(m_tree);
@@ -939,19 +958,35 @@ bool CodeEditor::EnsureUi() {
     m_tree.SetColor(PropertyNames::kTreeHover, kColHover);
     m_tree.SetColor(PropertyNames::kTreeSelected, kColSelected);
 
-    m_edit.SetString(PropertyNames::kFont, PropertyNames::kFontMapleMonoNFCNRegular);
-    m_edit.SetInt(PropertyNames::kFontSize, kEditorFontSize);
-    m_edit.SetInt(PropertyNames::kLineHeight, kEditorLineHeight);
-    m_edit.SetBool(PropertyNames::kWordWrap, false);
-    m_edit.SetBool(PropertyNames::kAutoScroll, false);
-    m_edit.SetFloat(PropertyNames::kScrollbarThickness, 12.0f);
-    m_edit.SetContentPadding(8.0f, 6.0f, 8.0f, 6.0f);
+    m_edit.SetString(PropertyNames::kFont, m_options.fontName.c_str());
+    m_edit.SetInt(PropertyNames::kFontSize, m_options.fontSize);
+    m_edit.SetInt(PropertyNames::kLineHeight, m_options.lineHeight);
+    m_edit.SetFloat(PropertyNames::kScrollbarThickness, kEditorScrollbarThickness);
+    m_edit.SetFloat(PropertyNames::kMarginLeft, kEditorMarginX);
+    m_edit.SetFloat(PropertyNames::kMarginTop, kEditorMarginY);
+    m_edit.SetFloat(PropertyNames::kMarginRight, kEditorMarginX);
+    m_edit.SetFloat(PropertyNames::kMarginBottom, kEditorMarginY);
     m_edit.SetColor(PropertyNames::kBackground, kColField);
     m_edit.SetColor(PropertyNames::kText, kColText);
     m_edit.SetColor(PropertyNames::kBorder, kColLine);
     m_edit.SetBool(PropertyNames::kBorderVisible, true);
-    m_edit.SetString(PropertyNames::kPlaceholder, kEditorPlaceholder);
+    m_edit.SetBool(PropertyNames::kShowLineNumbers, true);
+    m_edit.SetBool(PropertyNames::kCurrentLineHighlight, true);
+    m_edit.SetFloat(PropertyNames::kGutterWidth, 0.0f);
+    m_edit.SetFloat(PropertyNames::kGutterMinWidth, kDefaultGutterMinWidth);
+    m_edit.SetFloat(PropertyNames::kGutterPadding, kDefaultGutterPadding);
+    m_edit.SetFloat(PropertyNames::kGutterBorderWidth, kDefaultGutterBorderWidth);
+    m_edit.SetColor(PropertyNames::kGutterBackground, kColGutterBg);
+    m_edit.SetColor(PropertyNames::kGutterTextColor, kColGutterText);
+    m_edit.SetColor(PropertyNames::kGutterBorderColor, kColGutterBorder);
+    m_edit.SetColor(PropertyNames::kCurrentLineBackground, kColCurrentLine);
+    m_edit.SetColor(PropertyNames::kSelectionBackground, kColSelected);
     m_edit.SetBool(PropertyNames::kReadOnly, true);
+    m_ui->ClearThemeOverrides(m_edit);
+    ApplyOptionsToEditor();
+    m_syntaxLanguage = (int)CodeSyntax::Language::Cpp;
+    if (!m_ui->CodeEditorLoadStyleDefs(m_edit, CodeSyntax::CppDarkStyleDefsJson()))
+        std::printf("[CodeEditor] code-editor style definitions load failed\n");
 
     m_uiReady = true;
     m_pageActive = false;
@@ -1128,6 +1163,9 @@ void CodeEditor::Layout() {
         m_edit.SetRect(8.0f, editY, std::max(80.0f, W - 16.0f), editH);
     if (m_status.IsValid())
         m_status.SetRect(12.0f, statusY, std::max(40.0f, W - 24.0f), kStatusHeight);
+    // 引擎 Label::setRect() 会 recreate() 并 setVisible(true)；布局后同步页面可见性，
+    // 避免隐藏页（画布页/无工程）的状态行在 resize/重排后透出。
+    ApplyPageVisibility();
 }
 
 void CodeEditor::Drag(float x, float y, bool down) {
@@ -1140,7 +1178,7 @@ void CodeEditor::Drag(float x, float y, bool down) {
 // ───────────────────────── 文件树 ─────────────────────────
 
 void CodeEditor::RefreshTree() {
-    if (!m_ui || !m_tree.IsValid()) return;
+    if (!m_ui || !m_tree.IsValid() || m_rootAbs.empty()) return;
     struct SyncGuard {
         bool& flag;
         ~SyncGuard() { flag = false; }
@@ -1148,30 +1186,42 @@ void CodeEditor::RefreshTree() {
     m_syncingTree = true;
     try {
         m_ui->TreeViewClearItems(m_tree);
+        m_treeLoadedDirs.clear();
         std::size_t nodeCount = 0;
         const fs::path rootAbs = PathFromUtf8(m_rootAbs);
-        for (const auto& rootRel : m_sourceRoots) {
-            if (nodeCount >= kTreeMaxNodes) break;
-            const fs::path dirAbs = (rootRel == ".") ? rootAbs : (rootAbs / PathFromUtf8(rootRel));
-            std::error_code ec;
-            if (!fs::is_directory(IoPath(dirAbs), ec) || ec) continue;
-            const std::string nodeId = "dir:" + rootRel;
-            std::string label = (rootRel == ".") ? PathToUtf8(rootAbs.filename()) : rootRel;
-            if (label.empty()) label = ".";
-            const bool expanded = m_collapsedDirs.count(rootRel) == 0;
-            if (m_ui->TreeViewAddNode(m_tree, "", nodeId, label, expanded)) {
-                ++nodeCount;
-                BuildTreeChildren(rootRel, nodeId, 1, nodeCount);
-            }
+        std::string label = PathToUtf8(rootAbs.filename());
+        if (label.empty()) label = u8"工程";
+        // 懒加载：初始根目录也保持收起（仅挂一个占位子节点以显示展开箭头）；
+        // 刷新（watcher）时保留用户此前展开过的目录，但只枚举展开路径上的直接子节点。
+        const bool expanded = m_expandedDirs.count(".") != 0;
+        if (m_ui->TreeViewAddNode(m_tree, "", "dir:.", label, expanded)) {
+            ++nodeCount;
+            if (expanded) PopulateTreeDir(".", "dir:.", nodeCount);
+            else AddTreePlaceholder(".", "dir:.", nodeCount);
         }
+        m_treeNodeCount = nodeCount;
     } catch (...) {
         // 文件系统/内存异常不得穿过引擎事件回调；由 SyncGuard 复位 m_syncingTree
+        m_treeNodeCount = 0;
     }
 }
 
-void CodeEditor::BuildTreeChildren(const std::string& relDir, const std::string& parentNodeId,
-                                   int depth, std::size_t& nodeCount) {
-    if (!m_ui || !m_tree.IsValid() || depth > kTreeMaxDepth || nodeCount >= kTreeMaxNodes) return;
+void CodeEditor::AddTreePlaceholder(const std::string& relDir, const std::string& parentNodeId,
+                                    std::size_t& nodeCount) {
+    if (!m_ui || !m_tree.IsValid() || nodeCount >= kTreeMaxNodes) return;
+    if (m_ui->TreeViewAddNode(m_tree, parentNodeId, "lazy:" + relDir, u8"…", false)) {
+        ++nodeCount;
+        // 引擎 TreeView::addChild 会强制展开父节点；占位挂入后立即折叠回未展开态。
+        m_ui->TreeViewCollapseNode(m_tree, parentNodeId);
+    }
+}
+
+void CodeEditor::PopulateTreeDir(const std::string& relDir, const std::string& parentNodeId,
+                                 std::size_t& nodeCount) {
+    if (!m_ui || !m_tree.IsValid() || nodeCount >= kTreeMaxNodes) return;
+    const std::size_t depth = TreeDirDepth(relDir);
+    if (depth >= static_cast<std::size_t>(kTreeMaxDepth)) return;
+    m_treeLoadedDirs.insert(relDir);
     const fs::path rootAbs = PathFromUtf8(m_rootAbs);
     const fs::path dirAbs = (relDir == ".") ? rootAbs : (rootAbs / PathFromUtf8(relDir));
     std::error_code ec;
@@ -1194,8 +1244,8 @@ void CodeEditor::BuildTreeChildren(const std::string& relDir, const std::string&
         const std::string name = PathToUtf8(fs::path(de.path().filename()));
         if (name.empty()) continue;
         if (fs::is_directory(st)) {
-            entries.push_back(Entry{name, true, false});
-        } else if (fs::is_regular_file(st) && IsAllowedSourceExtName(name)) {
+            if (!IsIgnoredTreeDirName(name)) entries.push_back(Entry{name, true, false});
+        } else if (fs::is_regular_file(st)) {
             entries.push_back(Entry{name, false, true});
         }
     }
@@ -1206,15 +1256,19 @@ void CodeEditor::BuildTreeChildren(const std::string& relDir, const std::string&
         for (char& c : lb) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
         return la < lb;
     });
+    const std::size_t childDepth = depth + 1;
     for (const auto& en : entries) {
         if (nodeCount >= kTreeMaxNodes) break;
         const std::string childRel = (relDir == "." || relDir.empty()) ? en.name : (relDir + "/" + en.name);
         if (en.dir) {
             const std::string nodeId = "dir:" + childRel;
-            const bool expanded = m_collapsedDirs.count(childRel) == 0;
+            const bool expanded = m_expandedDirs.count(childRel) != 0;
             if (m_ui->TreeViewAddNode(m_tree, parentNodeId, nodeId, en.name, expanded)) {
                 ++nodeCount;
-                BuildTreeChildren(childRel, nodeId, depth + 1, nodeCount);
+                if (childDepth < static_cast<std::size_t>(kTreeMaxDepth)) {
+                    if (expanded) PopulateTreeDir(childRel, nodeId, nodeCount);
+                    else AddTreePlaceholder(childRel, nodeId, nodeCount);
+                }
             }
         } else if (en.file) {
             const std::string nodeId = "file:" + childRel;
@@ -1242,7 +1296,7 @@ void CodeEditor::OnTreeSelect(const std::string& nodeId) {
             Show();   // 左侧工程树点选文件 → 在工作区激活编辑页
         }
     }
-    // 目录选择不修改 m_collapsedDirs：展开/折叠状态仅由 TreeView expand/collapse 回调维护，
+    // 目录选择不修改展开状态：展开/折叠状态仅由 TreeView expand/collapse 回调维护，
     // 避免选中折叠目录后状态与树实际展开态不一致。
 }
 
@@ -1250,8 +1304,24 @@ void CodeEditor::OnTreeFolderState(const std::string& nodeId, bool expanded) {
     if (m_syncingTree) return;
     if (nodeId.rfind("dir:", 0) != 0) return;
     const std::string rel = nodeId.substr(4);
-    if (expanded) m_collapsedDirs.erase(rel);
-    else m_collapsedDirs.insert(rel);
+    if (!expanded) {
+        m_expandedDirs.erase(rel);
+        return;
+    }
+    m_expandedDirs.insert(rel);
+    if (m_treeLoadedDirs.count(rel) != 0) return;   // 已懒加载（折叠后再次展开/占位已摘除）
+    if (!m_ui || !m_tree.IsValid()) return;
+    m_syncingTree = true;
+    try {
+        // 引擎 expandNode 要求节点已有子节点：先摘掉占位子节点，再加载该目录直接子节点。
+        if (m_ui->TreeViewRemoveNode(m_tree, "lazy:" + rel)) {
+            if (m_treeNodeCount > 0) --m_treeNodeCount;
+        }
+        PopulateTreeDir(rel, nodeId, m_treeNodeCount);
+    } catch (...) {
+        // 异常不得穿过引擎事件回调
+    }
+    m_syncingTree = false;
 }
 
 // ───────────────────────── 标签 / 编辑区 / 状态栏 ─────────────────────────
@@ -1265,6 +1335,12 @@ int CodeEditor::ActiveIndex() const {
 }
 
 int CodeEditor::FindTab(const std::string& relOrAbs) const {
+    if (IsVirtualRel(relOrAbs)) {
+        for (std::size_t i = 0; i < m_tabs.size(); ++i) {
+            if (SameRelKey(m_tabs[i].rel, relOrAbs)) return (int)i;
+        }
+        return -1;
+    }
     if (!m_projectOpened || m_rootAbs.empty()) return -1;
     std::string rel, abs, err;
     if (!NormalizePath(relOrAbs, true, rel, abs, err)) return -1;
@@ -1276,6 +1352,7 @@ int CodeEditor::FindTab(const std::string& relOrAbs) const {
 
 bool CodeEditor::NormalizePath(const std::string& relOrAbs, bool requireSourceExt,
                                std::string& outRel, std::string& outAbs, std::string& err) const {
+    (void)requireSourceExt;   // 保留签名兼容；工程文件树/编辑器现支持工程内全部文本文件
     if (!m_projectOpened || m_rootAbs.empty()) {
         err = "尚未打开代码编辑器工程";
         return false;
@@ -1284,10 +1361,6 @@ bool CodeEditor::NormalizePath(const std::string& relOrAbs, bool requireSourceEx
     fs::path abs;
     std::string rel;
     if (!ResolveUnderRoot(rootAbs, relOrAbs, false, rel, abs, err)) return false;
-    if (requireSourceExt && !IsAllowedSourceExtName(FileNameOf(rel))) {
-        err = "仅支持工程内 .c/.cpp/.h/.hpp 文件：" + relOrAbs;
-        return false;
-    }
     outRel = rel;
     outAbs = PathToUtf8(abs);
     return true;
@@ -1311,12 +1384,81 @@ void CodeEditor::SaveActiveCursor() {
     b.scrollY = m_edit.GetInt(PropertyNames::kScrollY);
 }
 
+void CodeEditor::ApplySyntaxHighlight() {
+    if (!m_uiReady || !m_ui || !m_edit.IsValid()) return;
+    const int idx = ActiveIndex();
+    if (idx < 0) {
+        m_ui->CodeEditorSetStyleSpans(m_edit, {});
+        return;
+    }
+    const Buffer& buf = m_tabs[(std::size_t)idx];
+    CodeSyntax::Language lang = CodeSyntax::LanguageForPath(buf.rel);
+    if (buf.virtualDoc) {
+        lang = (buf.language == "json") ? CodeSyntax::Language::Json : CodeSyntax::Language::Cpp;
+    }
+    if ((int)lang != m_syntaxLanguage) {
+        if (!m_ui->CodeEditorLoadStyleDefs(m_edit, CodeSyntax::StyleDefsJson(lang))) {
+            std::printf("[CodeEditor] code-editor style definitions load failed\n");
+            m_ui->CodeEditorSetStyleSpans(m_edit, {});
+            return;
+        }
+        m_syntaxLanguage = (int)lang;
+    }
+    const std::vector<CodeSyntax::HighlightSpan> highlighted =
+        CodeSyntax::Highlight(lang, buf.text);
+    std::vector<CodeEditorStyleSpan> spans;
+    spans.reserve(highlighted.size());
+    for (const auto& h : highlighted) {
+        CodeEditorStyleSpan s;
+        s.start = h.start;
+        s.end = h.end;
+        s.styleName = h.styleName;
+        s.foreground = kColText;
+        spans.push_back(std::move(s));
+    }
+    m_ui->CodeEditorSetStyleSpans(m_edit, spans);
+}
+
+void CodeEditor::ApplyOptionsToEditor() {
+    if (!m_ui || !m_edit.IsValid()) return;
+    m_updatingUi = true;
+    if (!m_options.fontName.empty()) m_edit.SetString(PropertyNames::kFont, m_options.fontName.c_str());
+    m_edit.SetInt(PropertyNames::kFontSize, m_options.fontSize);
+    m_edit.SetInt(PropertyNames::kLineHeight, m_options.lineHeight);
+    m_edit.SetBool(PropertyNames::kShowLineNumbers, m_options.showLineNumbers);
+    m_edit.SetBool(PropertyNames::kCurrentLineHighlight, m_options.currentLineHighlight);
+    m_updatingUi = false;
+}
+
+void CodeEditor::SetOptions(const CodeEditorOptions& options) {
+    m_options = options;
+    if (m_options.fontName.empty()) m_options.fontName = "maplemono-nf-cn-regular";
+    if (m_options.fontSize < 8) m_options.fontSize = 8;
+    if (m_options.fontSize > 72) m_options.fontSize = 72;
+    if (m_options.lineHeight < m_options.fontSize) m_options.lineHeight = m_options.fontSize;
+    ApplyOptionsToEditor();
+}
+
 void CodeEditor::ApplyTextToEditor(const std::string& text) {
     if (!m_edit.IsValid()) return;
     m_edit.SetString(PropertyNames::kTextContent, text);
-    // TextArea 的 setText 隐藏了非虚 EditBox::setText：属性通道 SetString 只改文本，
-    // 行缓存/滚动条要等下一帧 update 才重建；setWordWrap(false) 会立即 rebuildLines（恒 false）。
-    m_edit.SetBool(PropertyNames::kWordWrap, false);
+    ApplySyntaxHighlight();
+}
+
+void CodeEditor::SetActiveEditorReadOnly() {
+    if (!m_uiReady || !m_ui || !m_edit.IsValid()) return;
+    const int idx = ActiveIndex();
+    const bool ro = idx < 0 || IsReadOnlyRel(m_tabs[(std::size_t)idx].rel);
+    m_edit.SetBool(PropertyNames::kReadOnly, ro);
+}
+
+bool CodeEditor::SetEditorCursor(Buffer& buf, int desiredCursor) {
+    if (!m_ui || !m_edit.IsValid()) return false;
+    const int cur = std::clamp(desiredCursor, 0, (int)buf.text.size());
+    buf.cursor = cur;
+    m_ui->EditBoxSetSelection(m_edit, cur, cur);
+    m_edit.SetBool(PropertyNames::kReadOnly, IsReadOnlyRel(buf.rel));
+    return true;
 }
 
 void CodeEditor::RefreshEditor() {
@@ -1324,7 +1466,6 @@ void CodeEditor::RefreshEditor() {
     const int idx = ActiveIndex();
     m_updatingUi = true;
     if (idx < 0) {
-        m_edit.SetString(PropertyNames::kPlaceholder, kEditorPlaceholder);
         ApplyTextToEditor(std::string());
         m_edit.SetBool(PropertyNames::kReadOnly, true);
         m_edit.SetInt(PropertyNames::kScrollX, 0);
@@ -1332,11 +1473,10 @@ void CodeEditor::RefreshEditor() {
         m_lastStatusCursor = -1;
     } else {
         Buffer& b = m_tabs[(std::size_t)idx];
-        m_edit.SetString(PropertyNames::kPlaceholder, "");
         m_edit.SetBool(PropertyNames::kReadOnly, IsReadOnlyRel(b.rel));
         ApplyTextToEditor(b.text);
         const int cur = std::clamp(b.cursor, 0, (int)b.text.size());
-        m_ui->EditBoxSetSelection(m_edit, cur, cur);
+        SetEditorCursor(b, cur);
         m_edit.SetInt(PropertyNames::kScrollX, b.scrollX);
         m_edit.SetInt(PropertyNames::kScrollY, b.scrollY);
         b.cursor = cur;
@@ -1391,7 +1531,8 @@ void CodeEditor::RefreshTabs() {
     for (std::size_t i = 0; i < n; ++i) {
         const int tabIdx = (int)i + 1;
         const Buffer& buf = m_tabs[i];
-        setTitle(tabIdx, FileNameOf(buf.rel) + (buf.dirty ? " *" : ""));
+        const std::string title = buf.virtualDoc ? buf.title : FileNameOf(buf.rel);
+        setTitle(tabIdx, title + (buf.dirty ? " *" : ""));
         Control btn = EnsureCloseButton(buf.rel);
         if (!btn.IsValid()) continue;
         const bool attached = (std::size_t)tabIdx < m_syncedTabCloseRels.size() &&
@@ -1449,6 +1590,9 @@ void CodeEditor::RefreshStatus() {
     if (m_status.IsValid()) {
         m_status.SetString(PropertyNames::kCaption, m_statusCache);
         m_status.SetColor(PropertyNames::kText, m_statusNoteError ? kColError : kColMuted);
+        // 引擎 Label::setCaption 会 recreate() 并 setVisible(true)；隐藏页（画布页/无工程）改状态文本后
+        // 必须恢复隐藏，避免状态行在画布页透出。
+        if (!IsOpen()) m_status.SetBool(PropertyNames::kVisible, false);
     }
 }
 
@@ -1456,6 +1600,7 @@ void CodeEditor::SetStatusNote(const std::string& note, bool error) {
     m_statusNote = note;
     m_statusNoteError = error;
     RefreshStatus();
+    if (m_statusHintNotify && !note.empty()) m_statusHintNotify(note);
 }
 
 std::string CodeEditor::ComposeStatus() const {
@@ -1467,21 +1612,91 @@ std::string CodeEditor::ComposeStatus() const {
         const Buffer& b = m_tabs[(std::size_t)idx];
         int line = 1, col = 1;
         LineColOf(b.text, b.cursor, line, col);
-        s = b.rel;
-        s += u8"  |  UTF-8";
-        if (b.utf8Bom) s += u8" BOM";
-        s += b.crOnly ? u8" CR" : (b.crlf ? u8" CRLF" : u8" LF");
-        s += b.dirty ? u8"  |  未保存 *" : u8"  |  已保存";
-        if (b.externalChanged) s += u8"  |  外部已变更";
-        if (b.externalMissing) s += u8"  |  磁盘缺失";
-        if (IsReadOnlyRel(b.rel)) s += u8"  |  只读";
-        s += u8"  |  行 " + std::to_string(line) + u8" 列 " + std::to_string(col);
+        if (b.virtualDoc) {
+            s = b.title.empty() ? b.rel : b.title;
+            s += u8"  |  虚拟文档";
+            s += b.dirty ? u8"  |  未保存 *" : u8"  |  已应用";
+            s += u8"  |  行 " + std::to_string(line) + u8" 列 " + std::to_string(col);
+        } else {
+            s = b.rel;
+            s += u8"  |  UTF-8";
+            if (b.utf8Bom) s += u8" BOM";
+            s += b.crOnly ? u8" CR" : (b.crlf ? u8" CRLF" : u8" LF");
+            s += b.dirty ? u8"  |  未保存 *" : u8"  |  已保存";
+            if (b.externalChanged) s += u8"  |  外部已变更";
+            if (b.externalMissing) s += u8"  |  磁盘缺失";
+            if (IsReadOnlyRel(b.rel)) s += u8"  |  只读";
+            s += u8"  |  行 " + std::to_string(line) + u8" 列 " + std::to_string(col);
+        }
     }
     if (!m_statusNote.empty()) s += u8"  |  " + m_statusNote;
     return s;
 }
 
 // ───────────────────────── 文件操作 API ─────────────────────────
+
+bool CodeEditor::OpenVirtualDocument(const std::string& key, const std::string& title,
+                                     const std::string& text, const std::string& language,
+                                     std::function<bool(const std::string&, std::string&)> apply) {
+    if (!m_ui) return false;
+    if (!m_uiReady) {
+        if (!EnsureUi()) return false;
+    } else if (!m_callbacksBound) {
+        AttachCallbacks();
+    }
+    const std::string vkey = IsVirtualRel(key) ? key : (std::string(kVirtualDocPrefix) + key);
+    const std::string normalized = NormalizeNewlines(text, true);
+    const int prevActive = ActiveIndex();
+    const int existing = FindTab(vkey);
+    if (existing >= 0) {
+        Buffer& b = m_tabs[(std::size_t)existing];
+        if (existing != prevActive) SaveActiveCursor();
+        bool reloadDisplay = false;
+        if (!b.dirty) {
+            b.title = title;
+            b.language = language;
+            b.text = normalized;
+            b.savedText = normalized;
+            b.virtualApply = std::move(apply);
+            b.cursor = std::clamp(b.cursor, 0, (int)normalized.size());
+            b.scrollX = 0;
+            b.scrollY = 0;
+            reloadDisplay = true;
+        } else if (apply && !b.virtualApply) {
+            b.virtualApply = std::move(apply);
+        }
+        m_activeRel = b.rel;
+        m_statusNote.clear();
+        m_statusNoteError = false;
+        RefreshTabs();
+        if (existing != prevActive || reloadDisplay) RefreshEditor();
+        RefreshStatus();
+        Show();
+        return true;
+    }
+    SaveActiveCursor();
+    Buffer buf;
+    buf.rel = vkey;
+    buf.virtualDoc = true;
+    buf.title = title;
+    buf.language = language;
+    buf.text = normalized;
+    buf.savedText = normalized;
+    buf.virtualApply = std::move(apply);
+    buf.utf8Bom = false;
+    buf.diskExists = false;
+    buf.dirty = false;
+    m_tabs.push_back(std::move(buf));
+    m_activeRel = m_tabs.back().rel;
+    m_statusNote.clear();
+    m_statusNoteError = false;
+    RefreshTabs();
+    RefreshEditor();
+    RefreshStatus();
+    NotifyDirty();
+    Show();
+    return true;
+}
 
 bool CodeEditor::OpenFile(const std::string& relOrAbsPath, const std::string& focusSymbol, std::string& err) {
     err.clear();
@@ -1544,6 +1759,35 @@ bool CodeEditor::OpenFile(const std::string& relOrAbsPath, const std::string& fo
 
 bool CodeEditor::SaveFile(const std::string& relPath, std::string& err) {
     err.clear();
+    if (IsVirtualRel(relPath)) {
+        const int idx = FindTab(relPath);
+        if (idx < 0) {
+            err = u8"文档未在编辑器中打开：" + relPath;
+            return false;
+        }
+        const std::string key = m_tabs[(std::size_t)idx].rel;
+        const std::string text = m_tabs[(std::size_t)idx].text;
+        auto apply = m_tabs[(std::size_t)idx].virtualApply;
+        if (!apply) {
+            err = u8"该虚拟文档不支持应用：" + key;
+            return false;
+        }
+        std::string aerr;
+        if (!apply(text, aerr)) {
+            err = aerr.empty() ? u8"应用失败，请检查内容格式" : aerr;
+            return false;
+        }
+        const int idx2 = FindTab(key);
+        if (idx2 >= 0) {
+            Buffer& cur = m_tabs[(std::size_t)idx2];
+            cur.savedText = text;
+            cur.dirty = false;
+        }
+        RefreshTabs();
+        RefreshStatus();
+        NotifyDirty();
+        return true;
+    }
     if (!m_projectOpened) {
         err = u8"尚未打开工程";
         return false;
@@ -1607,8 +1851,8 @@ bool CodeEditor::SaveFile(const std::string& relPath, std::string& err) {
 
 bool CodeEditor::SaveCurrent(std::string& err) {
     err.clear();
-    if (!m_projectOpened || !m_uiReady) {
-        err = "尚未打开代码编辑器工程";
+    if (!m_uiReady) {
+        err = "代码编辑器未就绪";
         return false;
     }
     const int idx = ActiveIndex();
@@ -1622,8 +1866,8 @@ bool CodeEditor::SaveCurrent(std::string& err) {
 
 bool CodeEditor::SaveAll(std::string& err) {
     err.clear();
-    if (!m_projectOpened || !m_uiReady) {
-        err = u8"尚未打开代码编辑器工程";
+    if (!m_uiReady) {
+        err = u8"代码编辑器未就绪";
         return false;
     }
     if (!m_saveConflictRel.empty()) {
@@ -1658,12 +1902,17 @@ bool CodeEditor::SaveAll(std::string& err) {
 
 bool CodeEditor::CloseTab(const std::string& relPath, bool force, std::string& err) {
     err.clear();
-    if (!m_projectOpened) {
-        err = "尚未打开工程";
-        return false;
+    std::string rel;
+    if (IsVirtualRel(relPath)) {
+        rel = relPath;
+    } else {
+        if (!m_projectOpened) {
+            err = "尚未打开工程";
+            return false;
+        }
+        std::string abs;
+        if (!NormalizePath(relPath, true, rel, abs, err)) return false;
     }
-    std::string rel, abs;
-    if (!NormalizePath(relPath, true, rel, abs, err)) return false;
     const int idx = FindTab(rel);
     if (idx < 0) {
         err = "标签未打开：" + rel;
@@ -1688,6 +1937,14 @@ bool CodeEditor::CloseTab(const std::string& relPath, bool force, std::string& e
     m_activeRel = newActive;
     // 清理已关闭标签的外部变更 pending / 保存冲突状态
     RemovePendingExternal(closingRel);
+    // 若正在为被关闭页签显示“保存并关闭”确认（保存冲突期间被隐藏后恢复路径），
+    // 关闭该页签时必须同步清除确认状态，避免恢复出已关闭页签的陈旧确认框。
+    if (!m_confirmCloseWindow && !m_confirmRel.empty() &&
+        SameRelKey(m_confirmRel, closingRel)) {
+        m_confirmRel.clear();
+        if (m_confirmDlg.IsValid() && m_confirmDlg.GetBool(PropertyNames::kVisible))
+            m_confirmDlg.SetBool(PropertyNames::kVisible, false);
+    }
     if (!m_saveConflictRel.empty() && SameRelKey(m_saveConflictRel, closingRel)) {
         ClearSaveConflictState();
         RestoreSuppressedConfirm();
@@ -1713,7 +1970,17 @@ int CodeEditor::TabCount() const {
 std::vector<std::string> CodeEditor::OpenTabs() const {
     std::vector<std::string> out;
     out.reserve(m_tabs.size());
-    for (const auto& b : m_tabs) out.push_back(b.rel);
+    for (const auto& b : m_tabs)
+        if (!b.virtualDoc) out.push_back(b.rel);
+    return out;
+}
+
+std::vector<std::string> CodeEditor::DirtyTabLabels() const {
+    std::vector<std::string> out;
+    for (const auto& b : m_tabs) {
+        if (!b.dirty) continue;
+        out.push_back(b.virtualDoc ? b.title : b.rel);
+    }
     return out;
 }
 
@@ -1726,16 +1993,20 @@ bool CodeEditor::IsDirty(const std::string& relPath) const {
     return idx >= 0 && m_tabs[(std::size_t)idx].dirty;
 }
 
+std::string CodeEditor::TabTitle(const std::string& relPath) const {
+    const int idx = FindTab(relPath);
+    if (idx < 0) return std::string();
+    const Buffer& b = m_tabs[(std::size_t)idx];
+    return b.virtualDoc ? b.title : FileNameOf(b.rel);
+}
+
 std::string CodeEditor::TextOf(const std::string& relPath) const {
     const int idx = FindTab(relPath);
     return idx >= 0 ? m_tabs[(std::size_t)idx].text : std::string();
 }
 
 bool CodeEditor::SetText(const std::string& relPath, const std::string& text) {
-    if (!m_projectOpened) return false;
-    std::string rel, abs, err;
-    if (!NormalizePath(relPath, true, rel, abs, err)) return false;
-    const int idx = FindTab(rel);
+    const int idx = FindTab(relPath);
     if (idx < 0) return false;
     Buffer& b = m_tabs[(std::size_t)idx];
     if (IsReadOnlyRel(b.rel)) return false;
@@ -1753,7 +2024,7 @@ bool CodeEditor::SetText(const std::string& relPath, const std::string& text) {
     if (ActiveIndex() == idx && m_uiReady && m_ui && m_edit.IsValid()) {
         m_updatingUi = true;
         ApplyTextToEditor(b.text);
-        m_ui->EditBoxSetSelection(m_edit, cur, cur);
+        SetEditorCursor(b, cur);
         m_edit.SetInt(PropertyNames::kScrollX, b.scrollX);
         m_edit.SetInt(PropertyNames::kScrollY, b.scrollY);
         m_updatingUi = false;
@@ -1766,7 +2037,7 @@ bool CodeEditor::SetText(const std::string& relPath, const std::string& text) {
 }
 
 bool CodeEditor::SetActive(const std::string& relPath) {
-    if (!m_projectOpened || !m_uiReady) return false;
+    if (!m_uiReady) return false;
     const int idx = FindTab(relPath);
     if (idx < 0) return false;
     if (ActiveIndex() == idx) return true;
@@ -1796,10 +2067,8 @@ void CodeEditor::SetReadOnlyPaths(const std::vector<std::string>& relPaths) {
         if (NormalizePath(p, true, rel, abs, err)) m_readOnlyPaths.insert(rel);
     }
     if (m_uiReady && m_ui && m_edit.IsValid()) {
-        const int idx = ActiveIndex();
-        const bool ro = (idx >= 0) ? IsReadOnlyRel(m_tabs[(std::size_t)idx].rel) : true;
         m_updatingUi = true;
-        m_edit.SetBool(PropertyNames::kReadOnly, ro);
+        SetActiveEditorReadOnly();
         m_updatingUi = false;
     }
     RefreshStatus();
@@ -1866,13 +2135,14 @@ bool CodeEditor::ApplySymbolFocus(Buffer& buf, const std::string& symbol) {
         return false;
     }
     const int cur = std::clamp(offset, 0, (int)buf.text.size());
-    m_ui->EditBoxSetSelection(m_edit, cur, cur);
+    SetEditorCursor(buf, cur);
     int line = 1, col = 1;
     LineColOf(buf.text, cur, line, col);
     const UIRect er = m_edit.GetRect();
-    const int viewH = std::max(kEditorLineHeight, (int)er.h - 12);
-    const int visibleLines = std::max(1, viewH / kEditorLineHeight);
-    int target = (line - 1) * kEditorLineHeight - (visibleLines / 3) * kEditorLineHeight;
+    const int lineH = std::max(1, m_options.lineHeight);
+    const int viewH = std::max(lineH, (int)er.h - 12);
+    const int visibleLines = std::max(1, viewH / lineH);
+    int target = (line - 1) * lineH - (visibleLines / 3) * lineH;
     if (target < 0) target = 0;
     buf.cursor = cur;
     buf.scrollX = 0;
@@ -1898,7 +2168,7 @@ void CodeEditor::RollbackActiveEditor(Buffer& buf, const std::string& message) {
     buf.cursor = cur;
     m_updatingUi = true;
     ApplyTextToEditor(buf.text);
-    m_ui->EditBoxSetSelection(m_edit, cur, cur);
+    SetEditorCursor(buf, cur);
     m_edit.SetInt(PropertyNames::kScrollX, keepX);
     m_edit.SetInt(PropertyNames::kScrollY, keepY);
     m_updatingUi = false;
@@ -1939,12 +2209,14 @@ void CodeEditor::OnTextChanged(const std::string& raw) {
             const int cur = std::clamp(mappedCursor, 0, (int)b.text.size());
             m_updatingUi = true;
             ApplyTextToEditor(b.text);
-            m_ui->EditBoxSetSelection(m_edit, cur, cur);
+            SetEditorCursor(b, cur);
             m_edit.SetInt(PropertyNames::kScrollX, sx);
             m_edit.SetInt(PropertyNames::kScrollY, sy);
             m_updatingUi = false;
             b.cursor = cur;
             m_lastStatusCursor = cur;
+        } else {
+            ApplySyntaxHighlight();
         }
         return;
     }
@@ -1958,10 +2230,12 @@ void CodeEditor::OnTextChanged(const std::string& raw) {
         const int sy = m_edit.GetInt(PropertyNames::kScrollY);
         m_updatingUi = true;
         ApplyTextToEditor(b.text);
-        m_ui->EditBoxSetSelection(m_edit, b.cursor, b.cursor);
+        SetEditorCursor(b, b.cursor);
         m_edit.SetInt(PropertyNames::kScrollX, sx);
         m_edit.SetInt(PropertyNames::kScrollY, sy);
         m_updatingUi = false;
+    } else {
+        ApplySyntaxHighlight();
     }
     b.scrollX = m_edit.GetInt(PropertyNames::kScrollX);
     b.scrollY = m_edit.GetInt(PropertyNames::kScrollY);
@@ -2086,8 +2360,9 @@ void CodeEditor::ShowCloseConfirm(const std::string& rel) {
     if (m_confirmSaveBtn.IsValid()) m_confirmSaveBtn.SetString(PropertyNames::kCaption, u8"保存并关闭");
     if (m_confirmDiscardBtn.IsValid()) m_confirmDiscardBtn.SetString(PropertyNames::kCaption, u8"放弃修改");
     if (m_confirmLabel.IsValid()) {
+        const std::string shown = TabTitle(rel).empty() ? rel : TabTitle(rel);
         m_confirmLabel.SetString(PropertyNames::kCaption,
-            WrapDialogText(u8"文件 " + rel + u8" 有未保存修改。\n请选择：保存后关闭 / 放弃修改 / 取消。", 28));
+            WrapDialogText(u8"文件 " + shown + u8" 有未保存修改。\n请选择：保存后关闭 / 放弃修改 / 取消。", 28));
     }
     m_confirmDlg.SetEnum(PropertyNames::kCenteredMode, PropertyNames::kCentered);
     m_confirmDlg.SetBool(PropertyNames::kVisible, true);
@@ -2110,7 +2385,7 @@ void CodeEditor::ShowWindowCloseConfirm() {
         if (!b.dirty) continue;
         ++dirtyCount;
         if (!names.empty()) names += u8"、";
-        names += FileNameOf(b.rel);
+        names += b.virtualDoc ? b.title : FileNameOf(b.rel);
         if (names.size() > 180) { names += u8"…"; break; }
     }
     if (m_confirmSaveBtn.IsValid()) m_confirmSaveBtn.SetString(PropertyNames::kCaption, u8"全部保存并关闭");
@@ -2161,7 +2436,7 @@ void CodeEditor::RevertAllDirtyBuffers() {
 }
 
 void CodeEditor::RequestCloseWindow() {
-    if (!m_projectOpened || !m_uiReady || !IsOpen()) return;
+    if (!m_uiReady || !IsOpen()) return;
     if (!AnyDirty()) {
         Hide();
         return;
@@ -2325,7 +2600,7 @@ CodeEditor::ReloadResult CodeEditor::ReloadBufferFromDisk(Buffer& buf, std::stri
         return nowExists ? ReloadResult::Failed : ReloadResult::Missing;
     }
     if (!exists) {
-        // 缺失文件保守处理：保留原缓冲/脏状态与基线，仅标记缺失/陈旧，不自动关闭标签
+        // 缺失文件：保留原缓冲/脏状态并标记缺失/陈旧；调用方（全部重新加载/冲突重载）据此关闭标签。
         buf.externalChanged = true;
         buf.externalMissing = true;
         err = u8"文件在磁盘上不存在，已保留当前缓冲并标记缺失：" + buf.rel;
@@ -2398,7 +2673,24 @@ void CodeEditor::RestoreSuppressedConfirm() {
     if (!m_confirmSuppressedByConflict) return;
     m_confirmSuppressedByConflict = false;
     if (!m_uiReady || !IsOpen()) return;
-    if (!m_confirmCloseWindow && m_confirmRel.empty()) return;
+    if (m_confirmCloseWindow) {
+        // 窗口关闭确认：冲突解决后若已无脏页签则取消确认，否则刷新列表/计数后恢复（不恢复已关闭/已保存项）
+        if (!AnyDirty()) {
+            CloseConfirm();
+            return;
+        }
+        ShowWindowCloseConfirm();
+        return;
+    }
+    if (m_confirmRel.empty()) return;
+    const int idx = FindTabByRel(m_confirmRel);
+    if (idx < 0 || !m_tabs[(std::size_t)idx].dirty) {
+        // 目标页签已关闭或保存/重载后已变干净：清除陈旧关闭确认状态
+        m_confirmRel.clear();
+        if (m_confirmDlg.IsValid() && m_confirmDlg.GetBool(PropertyNames::kVisible))
+            m_confirmDlg.SetBool(PropertyNames::kVisible, false);
+        return;
+    }
     if (!m_confirmDlg.IsValid()) return;
     m_confirmDlg.SetEnum(PropertyNames::kCenteredMode, PropertyNames::kCentered);
     if (!m_confirmDlg.GetBool(PropertyNames::kPopupVisible)) {
@@ -2593,7 +2885,7 @@ void CodeEditor::RefreshExternalPromptText() {
         s += u8"\n注意：以下文件有本地未保存修改，选择“全部重新加载”将放弃本地修改：\n  "
             + dirtyNames + "\n";
     }
-    s += u8"\n请选择：全部重新加载（使用磁盘内容） / 保留本地（标记外部已变更，保存时将提示冲突）。";
+    s += u8"\n请选择：全部重新加载（使用磁盘内容；已删除的文件将关闭对应页签） / 保留本地（标记外部已变更，保存时将提示冲突）。";
     m_externalLabel.SetString(PropertyNames::kCaption, WrapDialogText(s, 32));
 }
 
@@ -2794,7 +3086,7 @@ void CodeEditor::ResolveExternalReloadAll() {
     if (m_uiReady && m_ui) SaveActiveCursor();
     const std::vector<std::string> pending = m_pendingExternal;
     int reloaded = 0;
-    int missing = 0;
+    int closedMissing = 0;
     std::vector<std::string> failures;
     bool clearedConflict = false;
     for (const auto& rel : pending) {
@@ -2814,7 +3106,10 @@ void CodeEditor::ResolveExternalReloadAll() {
                 clearedConflict = true;
             }
         } else if (r == ReloadResult::Missing) {
-            ++missing;
+            // 文件已从磁盘删除：重新加载即关闭对应页签（放弃已不存在的文件缓冲）
+            std::string cerr;
+            if (CloseTab(rel, true, cerr)) ++closedMissing;
+            else failures.push_back(rel + u8": " + (cerr.empty() ? std::string(u8"关闭已删除文件页签失败") : cerr));
         } else {
             failures.push_back(rel + u8": " + (e.empty() ? std::string(u8"重新加载失败") : e));
         }
@@ -2827,11 +3122,11 @@ void CodeEditor::ResolveExternalReloadAll() {
     RefreshStatus();
     NotifyDirty();
     std::string note;
-    if (failures.empty() && missing == 0) {
+    if (failures.empty() && closedMissing == 0) {
         note = u8"已全部重新加载外部变更文件（" + std::to_string(reloaded) + u8" 个）";
     } else {
         note = u8"已重新加载 " + std::to_string(reloaded) + u8" 个文件";
-        if (missing > 0) note += u8"，缺失保留缓冲 " + std::to_string(missing) + u8" 个";
+        if (closedMissing > 0) note += u8"，已关闭已删除文件页签 " + std::to_string(closedMissing) + u8" 个";
         if (!failures.empty()) {
             note += u8"，失败 " + std::to_string(failures.size()) + u8" 个：";
             for (std::size_t i = 0; i < failures.size() && i < kMaxFailureDetailCount; ++i) {
@@ -2840,7 +3135,7 @@ void CodeEditor::ResolveExternalReloadAll() {
             }
         }
     }
-    SetStatusNote(note, !failures.empty() || missing > 0);
+    SetStatusNote(note, !failures.empty());
     if (clearedConflict) RestoreSuppressedConfirm();
     if (IsOpen()) UpdatePromptDialogs(); else HidePromptDialogs();
 }
@@ -2960,11 +3255,24 @@ bool CodeEditor::ConfirmReloadConflict(std::string& err) {
     const ReloadResult r = ReloadBufferFromDisk(b, rerr);
     if (r != ReloadResult::Loaded) {
         if (r == ReloadResult::Missing) {
-            // 缺失保守处理：保留缓冲/脏状态与标签，标记缺失；保留冲突框供覆盖保存或取消
-            err = rerr.empty() ? (u8"文件在磁盘上不存在，无法重新加载：" + rel) : rerr;
-        } else {
-            err = u8"重新加载失败：" + (rerr.empty() ? std::string(u8"磁盘内容无法读取或解码") : rerr);
+            // 文件已在磁盘删除：选择“重新加载”即关闭对应页签并清除保存冲突
+            std::string cerr;
+            const bool closed = CloseTab(rel, true, cerr);
+            ClearSaveConflictState();
+            RefreshTabs();
+            if (m_uiReady) RefreshEditor();
+            RefreshStatus();
+            NotifyDirty();
+            AfterSaveConflictCleared();
+            if (closed) {
+                SetStatusNote(u8"文件已在磁盘上删除，已关闭对应页签：" + rel, false);
+                return true;
+            }
+            err = cerr.empty() ? (u8"文件已删除，关闭页签失败：" + rel) : cerr;
+            SetStatusNote(err, true);
+            return false;
         }
+        err = u8"重新加载失败：" + (rerr.empty() ? std::string(u8"磁盘内容无法读取或解码") : rerr);
         m_saveConflictLastError = err;
         m_saveConflictPromptDirty = true;
         RefreshTabs();
@@ -3122,7 +3430,18 @@ void CodeEditor::Tick(double deltaSeconds) {
         (std::fabs(area.w - m_lastRootW) > 0.5f || std::fabs(area.h - m_lastRootH) > 0.5f)) {
         Layout();
     }
+    // 主题重应用（resize/主题重载）会把 Button 的 border-visible 恢复为 true（SetBool 不进入主题显式表），
+    // 关闭按钮每帧绘制前恢复无边框。
+    for (auto& kv : m_tabCloseButtons) {
+        if (kv.second.IsValid() && kv.second.GetBool(PropertyNames::kBorderVisible))
+            kv.second.SetBool(PropertyNames::kBorderVisible, false);
+    }
     if (!IsOpen()) {
+        // 引擎 Label/控件 setRect/setCaption 可能 recreate() 置 visible=true；隐藏页每帧兜底恢复。
+        if (m_edit.IsValid() && m_edit.GetBool(PropertyNames::kVisible))
+            m_edit.SetBool(PropertyNames::kVisible, false);
+        if (m_status.IsValid() && m_status.GetBool(PropertyNames::kVisible))
+            m_status.SetBool(PropertyNames::kVisible, false);
         m_prevSaveCombo = false;
         return;
     }
@@ -3132,10 +3451,10 @@ void CodeEditor::Tick(double deltaSeconds) {
         const int idx = ActiveIndex();
         if (idx >= 0) {
             Buffer& b = m_tabs[(std::size_t)idx];
-            const int cur = m_ui->EditBoxGetCursorPosition(m_edit);
-            if (cur >= 0) b.cursor = std::clamp(cur, 0, (int)b.text.size());
             b.scrollX = m_edit.GetInt(PropertyNames::kScrollX);
             b.scrollY = m_edit.GetInt(PropertyNames::kScrollY);
+            const int cur = m_ui->EditBoxGetCursorPosition(m_edit);
+            if (cur >= 0) b.cursor = std::clamp(cur, 0, (int)b.text.size());
             if (b.cursor != m_lastStatusCursor) {
                 m_lastStatusCursor = b.cursor;
                 RefreshStatus();

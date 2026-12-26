@@ -771,6 +771,18 @@ void App::loadSettings() {
     if (!j.is_object()) return;
     m_lastFileDir = j.value("lastFileDir", std::string());
     m_lastFolderDir = j.value("lastFolderDir", std::string());
+    if (j.contains("codeEditor") && j["codeEditor"].is_object()) {
+        const nlohmann::json& eo = j["codeEditor"];
+        if (eo.contains("font") && eo["font"].is_string()) m_codeEditorOptions.fontName = eo["font"].get<std::string>();
+        if (eo.contains("fontSize") && eo["fontSize"].is_number_integer())
+            m_codeEditorOptions.fontSize = eo["fontSize"].get<int>();
+        if (eo.contains("lineHeight") && eo["lineHeight"].is_number_integer())
+            m_codeEditorOptions.lineHeight = eo["lineHeight"].get<int>();
+        if (eo.contains("showLineNumbers") && eo["showLineNumbers"].is_boolean())
+            m_codeEditorOptions.showLineNumbers = eo["showLineNumbers"].get<bool>();
+        if (eo.contains("currentLineHighlight") && eo["currentLineHighlight"].is_boolean())
+            m_codeEditorOptions.currentLineHighlight = eo["currentLineHighlight"].get<bool>();
+    }
     m_recentFiles.clear();
     for (const auto& p : j.value("recentFiles", std::vector<std::string>{})) {
         if (m_recentFiles.size() >= 10) break;
@@ -791,6 +803,13 @@ void App::saveSettings() const {
     j["lastFileDir"] = m_lastFileDir;
     j["lastFolderDir"] = m_lastFolderDir;
     j["recentFiles"] = m_recentFiles;   // F5.4 最近文件（≤10）
+    j["codeEditor"] = {
+        { "font", m_codeEditorOptions.fontName },
+        { "fontSize", m_codeEditorOptions.fontSize },
+        { "lineHeight", m_codeEditorOptions.lineHeight },
+        { "showLineNumbers", m_codeEditorOptions.showLineNumbers },
+        { "currentLineHighlight", m_codeEditorOptions.currentLineHighlight }
+    };
     std::ofstream f(std::filesystem::u8path(exeRelative(kSettingsFileName)), std::ios::binary);
     if (f) f << j.dump(2);
 }
@@ -924,14 +943,14 @@ void App::registerActions() {
     const char* actions[] = {
         "onMenuNew", "onMenuOpen", "onMenuSave", "onMenuSaveAs",
         "onMenuConvertProject", "onMenuCodeEditor",
-        "onMenuImportJson", "onMenuExportJson", "onMenuExportCode", "onMenuExportCpp",
+        "onMenuImportJson", "onMenuExportJson",
         "onMenuExportReport", "onMenuExit",
         "onMenuUndo", "onMenuRedo", "onMenuCopy", "onMenuPaste", "onMenuDelete",
         "onMenuSlots",
         "onMenuEditJson", "onMenuTheme", "onMenuThemeJson",
         "onMenuThemeLight", "onMenuThemeDark", "onMenuThemeLoad",
         "onMenuCreateComponent", "onMenuEditComponent",
-        "onMenuInstanceProps", "onMenuDeleteComponent",
+        "onMenuInstanceProps", "onMenuDeleteComponent", "onMenuOptions",
         "onMenuFront", "onMenuBack", "onMenuMoveUp", "onMenuMoveDown",
         "onMenuZoom25", "onMenuZoom50", "onMenuZoom75", "onMenuZoom100",
         "onMenuZoom150", "onMenuZoom200",
@@ -1071,12 +1090,8 @@ void App::registerActions() {
         } else if (std::string(name) == "onMenuCodeEditor") {
             m_ui->RegisterAction(name, guard([this](Control) {
                 if (!m_canvas) return;
-                if (!m_canvas->IsProjectMode()) {
-                    m_canvas->SetStatusHint(u8"请先打开或创建工程（.cdproj）再使用代码编辑器");
-                    return;
-                }
                 if (m_canvas->IsCodeEditorOpen()) m_canvas->RequestCloseCodeEditor();
-                else m_canvas->OpenCodeEditor();
+                else m_canvas->OpenCodeEditor();   // 无工程且无虚拟文档时给出提示
             }));
         } else if (std::string(name) == "onMenuImportJson") {
             m_ui->RegisterAction(name, guard([this, fileDialog](Control) {
@@ -1089,40 +1104,6 @@ void App::registerActions() {
                 if (!m_canvas) return;
                 const std::string p = fileDialog(true, kJsonFilter, L"json", L"导出 JSON 布局");
                 if (!p.empty()) m_canvas->ExportLayout(p);
-            }));
-        } else if (std::string(name) == "onMenuExportCode") {
-            // F4.4/F7.2/F7.3：选目录 → 可编译 C 项目（裸 C ABI 宿主 + 构建脚本 + 运行时）
-            m_ui->RegisterAction(name, guard([this](Control) {
-                if (!m_canvas) return;
-                if (m_canvas->IsProjectMode()) {
-                    m_canvas->SetStatusHint(
-                        u8"工程模式暂不支持旧单文件导出；请使用工程目录 CMake 构建（阶段 4 将按工程类型导出/构建）");
-                    std::printf("[App] project mode: legacy C single-file export blocked\n");
-                    return;
-                }
-                const std::string cdir = pickFolderDialog(L"选择 C 项目导出目录", m_lastFolderDir);
-                if (!cdir.empty()) {
-                    m_lastFolderDir = cdir;
-                    saveSettings();
-                    m_canvas->ExportCode(cdir);
-                }
-            }));
-        } else if (std::string(name) == "onMenuExportCpp") {
-            // F7.4：选目录 → 可编译 C++ 项目（C++ Binding 宿主 + binding 包 + 构建脚本）
-            m_ui->RegisterAction(name, guard([this](Control) {
-                if (!m_canvas) return;
-                if (m_canvas->IsProjectMode()) {
-                    m_canvas->SetStatusHint(
-                        u8"工程模式暂不支持旧单文件导出；请使用工程目录 CMake 构建（阶段 4 将按工程类型导出/构建）");
-                    std::printf("[App] project mode: legacy C++ single-file export blocked\n");
-                    return;
-                }
-                const std::string cdir = pickFolderDialog(L"选择 C++ 项目导出目录", m_lastFolderDir);
-                if (!cdir.empty()) {
-                    m_lastFolderDir = cdir;
-                    saveSettings();
-                    m_canvas->ExportCodeCpp(cdir);
-                }
             }));
         } else if (std::string(name) == "onMenuExportReport") {
             // F7.3：选目录 → report.md + screenshot.png（截图走预览实例——纯净无设计器界面/网格/选中框）
@@ -1158,6 +1139,8 @@ void App::registerActions() {
             m_ui->RegisterAction(name, guard([this](Control) {
                 if (m_canvas) m_canvas->DeleteSelectedComponent();
             }));
+        } else if (std::string(name) == "onMenuOptions") {
+            m_ui->RegisterAction(name, guard([this](Control) { openOptionsDialog(); }));
         } else if (std::string(name) == "onMenuInstanceProps") {
             m_ui->RegisterAction(name, guard([this](Control) {
                 if (m_canvas) m_canvas->ShowInstancePropsDialog();
@@ -1229,6 +1212,7 @@ void App::setupCanvas() {
         return;
     }
     m_canvas->SetShareDir(exeDirPath());   // F7.3：导出宿主工程分发件来源（exe/sdk、DLL、assets）
+    m_canvas->SetCodeEditorOptions(m_codeEditorOptions);   // 启动加载的代码编辑显示选项
     // 拖放光标：工具拖放中 → 十字（懒创建缓存）；结束恢复系统缺省
     m_canvas->SetDragCursorFn([this](bool on) {
         if (!m_sdl.setCursor) return;
@@ -1489,6 +1473,124 @@ void App::openCanvasSizeDialog() {
     m_canvasSizeDlg.SetBool(PropertyNames::kVisible, 1);
 }
 
+void App::openOptionsDialog() {
+    if (!m_ui || !m_canvas) return;
+    static const char* const kFontLabels[] = {
+        u8"MapleMono NF CN Regular（等宽）", u8"HarmonyOS Sans SC Regular",
+        u8"HarmonyOS Sans SC Thin", u8"Quando Regular", u8"Asul Bold", u8"Muyao Softbrush"
+    };
+    static const char* const kFontValues[] = {
+        "maplemono-nf-cn-regular", "harmonyos-sans-sc-regular", "harmonyos-sans-sc-thin",
+        "quando-regular", "asul-bold", "muyao-softbrush"
+    };
+    static const int kSizes[] = { 12, 14, 16, 18, 20, 24 };
+    static const int kLineHeights[] = { 18, 20, 22, 24, 26, 28 };
+    constexpr int kFontCount = (int)(sizeof(kFontValues) / sizeof(kFontValues[0]));
+    constexpr int kSizeCount = (int)(sizeof(kSizes) / sizeof(kSizes[0]));
+    constexpr int kLineCount = (int)(sizeof(kLineHeights) / sizeof(kLineHeights[0]));
+    if (!m_optionsDlg.IsValid()) {
+        m_optionsDlg = m_ui->CreateDialog(u8"确定", u8"取消", 0, 0, 560, 300);
+        if (!m_optionsDlg.IsValid()) return;
+        DialogStyle::styleDialogChrome(m_ui.get(), m_optionsDlg);
+        Control title = m_ui->CreateLabel(u8"代码编辑选项", 18.0f, 24, 16, 240, 30);
+        Control lbFont = m_ui->CreateLabel(u8"字体名", 16.0f, 24, 58, 90, 28);
+        m_optFontCombo = m_ui->CreateComboBox(128, 56, 380, 30);
+        Control lbSize = m_ui->CreateLabel(u8"字号", 16.0f, 24, 98, 90, 28);
+        m_optSizeCombo = m_ui->CreateComboBox(128, 96, 160, 30);
+        Control lbLine = m_ui->CreateLabel(u8"行高", 16.0f, 24, 138, 90, 28);
+        m_optLineHeightCombo = m_ui->CreateComboBox(128, 136, 160, 30);
+        Control lbStyle = m_ui->CreateLabel(u8"样式", 16.0f, 24, 180, 90, 28);
+        m_optShowLineNumbers = m_ui->CreateCheckBox(u8"显示行号", 128, 178, 170, 28);
+        m_optCurrentLineHighlight = m_ui->CreateCheckBox(u8"当前行高亮", 316, 178, 190, 28);
+        DialogStyle::styleLabel(title, 18);
+        DialogStyle::styleLabel(lbFont);
+        DialogStyle::styleLabel(lbSize);
+        DialogStyle::styleLabel(lbLine);
+        DialogStyle::styleLabel(lbStyle);
+        DialogStyle::styleInput(m_optFontCombo);
+        DialogStyle::styleInput(m_optSizeCombo);
+        DialogStyle::styleInput(m_optLineHeightCombo);
+        DialogStyle::styleInput(m_optShowLineNumbers);
+        DialogStyle::styleInput(m_optCurrentLineHighlight);
+        m_optionsDlg.AddChild(title);
+        m_optionsDlg.AddChild(lbFont);
+        m_optionsDlg.AddChild(m_optFontCombo);
+        m_optionsDlg.AddChild(lbSize);
+        m_optionsDlg.AddChild(m_optSizeCombo);
+        m_optionsDlg.AddChild(lbLine);
+        m_optionsDlg.AddChild(m_optLineHeightCombo);
+        m_optionsDlg.AddChild(lbStyle);
+        m_optionsDlg.AddChild(m_optShowLineNumbers);
+        m_optionsDlg.AddChild(m_optCurrentLineHighlight);
+        if (!title.IsValid() || !lbFont.IsValid() || !m_optFontCombo.IsValid() ||
+            !lbSize.IsValid() || !m_optSizeCombo.IsValid() || !lbLine.IsValid() ||
+            !m_optLineHeightCombo.IsValid() || !lbStyle.IsValid() ||
+            !m_optShowLineNumbers.IsValid() || !m_optCurrentLineHighlight.IsValid()) {
+            m_optionsDlg = Control();
+            m_optFontCombo = Control();
+            m_optSizeCombo = Control();
+            m_optLineHeightCombo = Control();
+            m_optShowLineNumbers = Control();
+            m_optCurrentLineHighlight = Control();
+            return;
+        }
+        for (int i = 0; i < kFontCount; ++i)
+            m_ui->ComboBoxAddItem(m_optFontCombo, kFontLabels[i], kFontValues[i]);
+        for (int i = 0; i < kSizeCount; ++i)
+            m_ui->ComboBoxAddItem(m_optSizeCombo, std::to_string(kSizes[i]), std::to_string(kSizes[i]));
+        for (int i = 0; i < kLineCount; ++i)
+            m_ui->ComboBoxAddItem(m_optLineHeightCombo, std::to_string(kLineHeights[i]),
+                                  std::to_string(kLineHeights[i]));
+        m_optionsDlg.SetCallback(PropertyNames::kEventClose,
+                                 [this, kFontCount, kSizeCount, kLineCount](const Event& e) {
+            if (e.GetCloseResult() != 1 || !m_canvas) return;
+            const int fi = std::clamp(m_optFontCombo.GetInt(PropertyNames::kSelectedIndex), 0, kFontCount - 1);
+            const int si = std::clamp(m_optSizeCombo.GetInt(PropertyNames::kSelectedIndex), 0, kSizeCount - 1);
+            const int li = std::clamp(m_optLineHeightCombo.GetInt(PropertyNames::kSelectedIndex), 0, kLineCount - 1);
+            m_codeEditorOptions.fontName = kFontValues[fi];
+            m_codeEditorOptions.fontSize = kSizes[si];
+            m_codeEditorOptions.lineHeight = kLineHeights[li] > m_codeEditorOptions.fontSize
+                ? kLineHeights[li] : m_codeEditorOptions.fontSize;
+            m_codeEditorOptions.showLineNumbers =
+                m_optShowLineNumbers.GetBool(PropertyNames::kChecked) != 0;
+            m_codeEditorOptions.currentLineHighlight =
+                m_optCurrentLineHighlight.GetBool(PropertyNames::kChecked) != 0;
+            m_canvas->SetCodeEditorOptions(m_codeEditorOptions);
+            saveSettings();
+            m_canvas->SetStatusHint(u8"已更新代码编辑选项");
+            std::printf("[App] code editor options: font=%s size=%d line=%d lineNumbers=%d currentLine=%d\n",
+                        m_codeEditorOptions.fontName.c_str(), m_codeEditorOptions.fontSize,
+                        m_codeEditorOptions.lineHeight, (int)m_codeEditorOptions.showLineNumbers,
+                        (int)m_codeEditorOptions.currentLineHighlight);
+        });
+        m_optionsDlg.SetBool(PropertyNames::kVisible, 0);
+    }
+    int fi = 0;
+    for (int i = 0; i < kFontCount; ++i)
+        if (m_codeEditorOptions.fontName == kFontValues[i]) { fi = i; break; }
+    int si = 2, best = 1 << 30;
+    for (int i = 0; i < kSizeCount; ++i)
+        if (std::abs(kSizes[i] - m_codeEditorOptions.fontSize) < best) {
+            best = std::abs(kSizes[i] - m_codeEditorOptions.fontSize);
+            si = i;
+        }
+    int li = 2;
+    best = 1 << 30;
+    for (int i = 0; i < kLineCount; ++i)
+        if (std::abs(kLineHeights[i] - m_codeEditorOptions.lineHeight) < best) {
+            best = std::abs(kLineHeights[i] - m_codeEditorOptions.lineHeight);
+            li = i;
+        }
+    m_optFontCombo.SetInt(PropertyNames::kSelectedIndex, fi);
+    m_optSizeCombo.SetInt(PropertyNames::kSelectedIndex, si);
+    m_optLineHeightCombo.SetInt(PropertyNames::kSelectedIndex, li);
+    m_optShowLineNumbers.SetBool(PropertyNames::kChecked, m_codeEditorOptions.showLineNumbers);
+    m_optCurrentLineHighlight.SetBool(PropertyNames::kChecked, m_codeEditorOptions.currentLineHighlight);
+    m_optionsDlg.SetEnum(PropertyNames::kCenteredMode, PropertyNames::kCentered);
+    m_optionsDlg.SetBool(PropertyNames::kVisible, 0);
+    m_optionsDlg.SetBool(PropertyNames::kVisible, 1);
+}
+
 // 设计 21 阶段 1：工程对话框（新建 C/C++ 工程 / 旧 .csd 转换 / 工程另存为）
 bool App::confirmDiscardSourceChanges(const char* action) {
     if (!m_canvas || !m_canvas->HasUnsavedSourceChanges()) return true;
@@ -1599,12 +1701,10 @@ void App::refreshExitConfirmText() {
     if (!m_exitConfirmLabel.IsValid() || !m_canvas) return;
     std::string s = u8"以下源文件有未保存的修改，退出前请选择：\n";
     int dirtyCount = 0;
-    const std::vector<std::string> tabs = m_canvas->CodeEditorWindow().OpenTabs();
-    for (const auto& rel : tabs) {
-        if (m_canvas->CodeEditorWindow().IsDirty(rel)) {
-            s += u8"  " + rel + "\n";
-            ++dirtyCount;
-        }
+    const std::vector<std::string> labels = m_canvas->CodeEditorWindow().DirtyTabLabels();
+    for (const auto& label : labels) {
+        s += u8"  " + label + "\n";
+        ++dirtyCount;
     }
     if (dirtyCount == 0) s += u8"  （无）\n";
     s += u8"\n保存全部并退出：写入所有已修改文件并退出。\n"
@@ -2931,16 +3031,13 @@ void App::autoProbeTick(int frame, bool deadlineReached) {
         return;
     }
     case AP_A4_HOTKEY_ROUTE_JSON_VERIFY: {
-        float cx = 0.0f, cy = 0.0f;
-        probePopupCenter(*this, cx, cy, m_ui.get());
-        const bool rawOpen = m_ui && m_ui->IsPointInVisiblePopup(cx, cy);
+        // 2026-12-25：原始 JSON 改为工作区代码编辑器虚拟文档（不再弹独立编辑窗）
+        const std::string rawKey = "virtual://raw-json/layout";
+        const bool rawOpen = m_canvas && m_canvas->IsCodeEditorOpen() &&
+                             m_canvas->CodeEditorWindow().HasTab(rawKey);
         const bool ok = autoProbeExpect(rawOpen, "hotkey-route-ctrlj-raw-json-opened",
-                                        "Ctrl+J did not open raw JSON dialog after editor hidden");
+                                        "Ctrl+J did not open raw JSON virtual doc after editor hidden");
         m_sdl.clearSyntheticKeys();
-        if (m_ui) {
-            m_ui->PushKey(kProbeKeyEscape, 0, true);
-            m_ui->PushKey(kProbeKeyEscape, 0, false);
-        }
         m_autoProbeHotkeyRouteOk = m_autoProbeHotkeyRouteOk && ok;
         if (!ok) {
             std::printf("[AUTO4] hotkey-gating editor-open=%d route-recovery=0 -> FAIL\n",
@@ -2949,22 +3046,23 @@ void App::autoProbeTick(int frame, bool deadlineReached) {
             autoProbeAbort("hotkey route Ctrl+J failed");
             return;
         }
+        std::string jerr;
+        if (m_canvas) m_canvas->CodeEditorWindow().CloseTab(rawKey, true, jerr);
         m_autoProbeWait = 0;
         m_autoProbeState = AP_A4_HOTKEY_ROUTE_JSON_CLOSE_WAIT;
         return;
     }
     case AP_A4_HOTKEY_ROUTE_JSON_CLOSE_WAIT: {
-        float cx = 0.0f, cy = 0.0f;
-        probePopupCenter(*this, cx, cy, m_ui.get());
-        if (m_ui && m_ui->IsPointInVisiblePopup(cx, cy)) {
-            // ESC 经注入队列 → ProcessEvents → Update 事件循环分帧生效，按帧等待关闭
+        const std::string rawKey = "virtual://raw-json/layout";
+        if (m_canvas && m_canvas->CodeEditorWindow().HasTab(rawKey)) {
+            // 虚拟文档标签关闭随事件更新，按帧等待关闭
             if (++m_autoProbeWait > kAutoProbeDialogWaitFrames) {
                 autoProbeExpect(false, "hotkey-route-ctrlj-raw-json-closed",
-                                "ESC did not close raw JSON dialog");
+                                "raw JSON virtual tab did not close");
                 std::printf("[AUTO4] hotkey-gating editor-open=%d route-recovery=0 -> FAIL\n",
                             m_autoProbeHotkeyOpenOk ? 1 : 0);
                 std::fflush(stdout);
-                autoProbeAbort("raw JSON dialog did not close");
+                autoProbeAbort("raw JSON virtual tab did not close");
             }
             return;
         }
@@ -3976,6 +4074,43 @@ int App::run(int autoSeconds) {
                     std::memcpy(ue.data, &df, sizeof(df));
                     m_ui->PushEvent(ue);
                 }
+                // 代码编辑显示选项：codeEditor 设置读写往返（恢复原设置文件）
+                {
+                    const std::string sp = exeRelative(kSettingsFileName);
+                    std::string orig;
+                    const bool hadOrig = appReadFileBytes(sp, orig);
+                    const CodeEditorOptions before = m_codeEditorOptions;
+                    const std::string savedLastFile = m_lastFileDir;
+                    const std::string savedLastFolder = m_lastFolderDir;
+                    const std::vector<std::string> savedRecent = m_recentFiles;
+                    CodeEditorOptions probe;
+                    probe.fontName = "harmonyos-sans-sc-regular";
+                    probe.fontSize = 18;
+                    probe.lineHeight = 24;
+                    probe.showLineNumbers = false;
+                    probe.currentLineHighlight = false;
+                    m_codeEditorOptions = probe;
+                    saveSettings();
+                    m_codeEditorOptions = CodeEditorOptions{};
+                    loadSettings();
+                    const bool roundOk =
+                        m_codeEditorOptions.fontName == probe.fontName &&
+                        m_codeEditorOptions.fontSize == probe.fontSize &&
+                        m_codeEditorOptions.lineHeight == probe.lineHeight &&
+                        m_codeEditorOptions.showLineNumbers == probe.showLineNumbers &&
+                        m_codeEditorOptions.currentLineHighlight == probe.currentLineHighlight;
+                    m_codeEditorOptions = before;
+                    m_lastFileDir = savedLastFile;
+                    m_lastFolderDir = savedLastFolder;
+                    m_recentFiles = savedRecent;
+                    if (hadOrig) appWriteFileBytes(sp, orig);
+                    else {
+                        std::error_code rec;
+                        std::filesystem::remove(appFsPath(sp), rec);
+                    }
+                    std::printf("[AUTO1] code-editor options roundtrip=%d -> %s\n",
+                                roundOk ? 1 : 0, roundOk ? "OPTIONS-OK" : "OPTIONS-FAIL");
+                }
             }
         }
         if (autoMode && autoSeconds == 1 && frame == 40 && m_canvas) {
@@ -4058,7 +4193,9 @@ int App::run(int autoSeconds) {
                 m_canvas->IsCodeEditorOpen() ||
                 (m_exitConfirmDlg.IsValid() &&
                  m_exitConfirmDlg.GetBool(PropertyNames::kPopupVisible)) ||
-                (m_projDlg.IsValid() && m_projDlg.GetBool(PropertyNames::kPopupVisible)));
+                (m_projDlg.IsValid() && m_projDlg.GetBool(PropertyNames::kPopupVisible)) ||
+                (m_optionsDlg.IsValid() &&
+                 m_optionsDlg.GetBool(PropertyNames::kPopupVisible)));
             m_canvas->TickCodeEditor(delta);
             resumeExitConfirmIfSuspended();
             m_canvas->TickInput();                    // 画布交互（放置/选中/拖动）
@@ -4129,6 +4266,12 @@ void App::shutdown() {
     m_exitConfirmSaveBtn = Control();
     m_exitConfirmDiscardBtn = Control();
     m_exitConfirmCancelBtn = Control();
+    m_optionsDlg = Control();
+    m_optFontCombo = Control();
+    m_optSizeCombo = Control();
+    m_optLineHeightCombo = Control();
+    m_optShowLineNumbers = Control();
+    m_optCurrentLineHighlight = Control();
     if (m_ui) m_ui->Shutdown();
 }
 

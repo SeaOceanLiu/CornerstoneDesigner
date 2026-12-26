@@ -1,16 +1,18 @@
 ﻿# 控件视觉与交互测试参考
 
-适用控件：工具箱 26 个标准控件（基础控件、容器、列表/树、高级控件）。
+适用控件：工具箱 27 个标准控件（基础控件、容器、列表/树、高级控件；2026-12-25 新增 CodeEditor）。
+
+> 说明（2026-12-25）：旧版独立 C/C++ 工程导出菜单已废弃并从界面移除，以下历史用例标题/“导出工程”字样中的 handler 代码现均在工程目录 `src/events.c(pp)` / `src/main.c(pp)` 中编写，并通过 `CMakeLists.txt` / `build_debug.bat` / `build_release.bat` 构建运行；`g_inst`/`g_ui` 由工程模板提供，不再调用旧导出入口。
 
 测试分三层：
 
 1. **设计期**：工具箱放置、属性面板、层级/裁剪、保存重开。
 2. **预览**：`F5` 独立预览窗口，验证运行时绘制与原生交互；绑定事件会打印 `[Events]` 日志。
-3. **导出**：导出 C/C++ 工程，验证自定义 handler、弹窗打开/关闭、事件结果。
+3. **构建运行**：通过工程目录 `CMakeLists.txt` / `build_*.bat` 构建运行，验证自定义 handler、弹窗打开/关闭、事件结果（旧用户手册/菜单已不再提供独立 C/C++ 工程导出入口；`ExportCode*` 仅保留内部历史/自动化接口）。
 
-> 设计画布会对 `ContextMenu`、`WinFrame`、`Dialog`、`Popup` 等使用编辑态强制显示；不能只凭画布可见判断运行时行为。预览/导出以模型 `visible` 为准。
+> 设计画布会对 `ContextMenu`、`WinFrame`、`Dialog`、`Popup` 等使用编辑态强制显示；不能只凭画布可见判断运行时行为。预览/工程运行以模型 `visible` 为准。
 >
-> 代码示例中的 `ui` / `inst` 不是全局变量：设计器导出 C 工程生成 `UIInstance g_inst`（C ABI），导出 C++ 工程生成 `UICornerstone::UICornerstone* g_ui`（Binding）；二者都由 `main` 创建实例后赋值。自写 C++ Binding 宿主才需要 lambda 捕获实例。以下代码块只展示 handler 主体/关键片段，公共 include 与 `main` 初始化由导出工程提供。
+> 代码示例中的 `ui` / `inst` 不是全局变量：工程模板在 `src/events.c(pp)` 中定义 `UIInstance g_inst`（C ABI）/ `UICornerstone::UICornerstone* g_ui`（Binding），二者都由 `main` 创建实例后赋值。自写 C++ Binding 宿主才需要 lambda 捕获实例。以下代码块只展示 handler 主体/关键片段，公共 include 与 `main` 初始化由工程模板提供。
 
 ## 控件索引
 
@@ -42,6 +44,7 @@
 | 24 | MenuBar | `menu-bar` |
 | 25 | StatusBar | `status-bar` |
 | 26 | Animation | `animation` |
+| — | CodeEditor（见 §29.8/§29.9） | `code-editor` |
 | 27 | 组件实例与嵌套组件部件 | component instance（ComponentPart v4 + 根/Panel part + 11 类叶 part 扩展 + 运行期重放，已实施） |
 | 28 | 通用回归清单 | — |
 
@@ -3384,17 +3387,17 @@ N8 运行期重放细分（CR20261213002 / design/18）：
 - [ ] 隐藏代码编辑器期间第三方外部修改：隐藏时不弹模态；重新显示后提示重载/保留，不得用旧缓冲静默覆盖新内容；保存前 hash 校验兜底。
 - [ ] 设计器自身写源码（新增绑定追加默认桩、删除绑定删除默认桩、撤销/重做恢复或删除桩）：干净代码编辑器缓冲（可见或隐藏）静默自动同步磁盘内容，不弹“外部变更”提示、不置 pending/externalChanged；watcher 基线同步无自触发；有未保存本地修改时不覆盖本地缓冲，走外部变更/保存冲突保护。
 - [ ] 未打开文件外部删除函数/改签名：状态栏/日志提示回调入口 broken（不自动迁移、不强制模态），保存/重建被阻断；恢复后 broken 清除。
-- [ ] 文件外部删除/新建/中文路径/多文件同时变化：缺失文件保守保留标签/缓冲并标记，新建后文件树刷新；多文件合并为一个提示。
+- [ ] 文件外部删除/新建/中文路径/多文件同时变化：磁盘删除已打开文件后选择“全部重新加载”会直接关闭对应标签（不再保留已不存在文件的标签）；选择“保留本地”则保持本地缓冲并标记外部已变更，之后保存冲突确认中选择“重新加载”也会关闭该标签；新建后文件树刷新；多文件合并为一个提示。
 - [ ] 受管生成文件（非 `build/generated` 默认输出）被外部修改：立即标记 `ownership=user`、解除只读、停止自动覆盖；`build/generated` 仍由生成/保存时 guard 冲突检测保护。
 
 ### 29.4 多文件代码编辑器（纯文本阶段 2）
 
 - [ ] 同时打开/切换/编辑/保存工程内多个 `.c/.cpp/.h/.hpp`：独立缓冲、脏状态、BOM/CRLF/CR 规范化与保存还原、只读/受管保护（含 Del 缺口应用层拦截）、大文件 >2MB 拒绝。
-- [ ] 文件树/多标签/“打开文件…”/事件面板“代码”跳转定位回调/外部编辑器打开；关闭标签/返回画布 dirty 确认（保存/放弃/取消）。
+- [ ] 文件树/多标签/“打开文件…”/事件面板“代码”跳转定位回调/外部编辑器打开；关闭标签/返回画布 dirty 确认（保存/放弃/取消）。工程树懒加载初始全部收起，展开目录时按需加载直接子节点（占位子节点保证箭头，已加载目录折叠再展开不重复，watcher 刷新保留展开路径）。
 - [ ] 主界面集成工作区：左侧边栏“工程/工具/控件/资源”页签含工程树（打开工程自动刷新节点）；中央使用引擎 `TabControl`（`workspaceTabs`，高 40px），“画布”为索引 0，源码文件为独立页签（dirty `*`），每个文件页签通过引擎原生 `trailingControl`（`TabSetTabTrailingControl` + `TabSetTabTrailingInteractive=true`）在尾部放置关闭按钮（不再使用宿主覆盖层/标题全角空格预留；按钮从 bench 摘除后挂槽，关闭/重排/重开时按索引重挂；点击关闭按钮不误切页签；按钮无边框、normal 背景与所在页签一致、hover/pressed 可见、`×` 为 caption 字形 14 号）；多文件页签总宽超出工作区时引擎显示 5px 内缘悬浮滚动条（CR20261223003：Top 下缘/Bottom 上缘/Left 右缘/Right 左缘直角矩形，默认隐藏，悬停整个页签条/滚轮/拖动显示、拖动移出保持、离开/取消隐藏；隐藏不改 5px 命中带/优先级），点页签/键盘/程序化/增删/关闭/重排/resize 自动 ensure-visible 当前页签，手动滚动可暂时滚出当前页，关闭末页后尾槽重挂且当前页完整可见；`.csd`/导出导入递归保留 `tabs[].trailingControl`，派生布局重复 id 校验覆盖该槽；脏文件关闭弹“保存并关闭 / 放弃修改 / 取消”确认；关闭当前页签自动切相邻页/画布；中央不放置保存/全部保存/关闭标签/外部打开/刷新文件树/返回画布等源文件按钮；真实点击页签切换画布/编辑页、编辑区文本输入通过主界面事件路由；编辑页激活时画布工具栏/组件条/滚动条隐藏且画布子视口不渲染；owner 弹窗（退出确认等）ESC/键盘仍可用。
 - [ ] 页签视觉/颜色键（CR20261223003）：选中页签不再绘制 3px 指示条，由 `tab-selected-background` + `selected-text` 区分，选中同时 hover 仍保持选中态；设计器暗色主题拆分为 `--ds-tab-hover:#2F3644` / `--ds-tab-selected:#3D4C63`（常态 `#252B35` < 悬停 < 选中，三者像素明确不同；`tab-control:hover` 不覆盖回旧同色），主界面文件页签关闭按钮 normal 背景随激活/常态页签同步；属性面板行使用 `tab-scrollbar-thumb-color`/“滚动条滑块色”（`kTabScrollbarThumbColor`），旧 `tab-indicator-color` 不存在于活跃设计器/引擎交付面（历史记录/迁移脚本仅保留追溯），旧 `.csd` 一次性脚本清理且设计器运行时不兼容/不迁移旧色。
 - [ ] 焦点环输入来源（CR20261223002 默认口径）：`show-focus-ring=true` 且 `focus-ring-always-visible=false`（默认）时鼠标/指针点击聚焦不显示焦点环，键盘 Tab/Shift+Tab/方向键等导航显示，键盘聚焦后再鼠标点击隐藏；`show-focus-ring=false` 永不显示；显式 `focus-ring-always-visible=true` 恢复鼠标/键盘均常显（运行期属性切换即时生效；旧布局依赖旧常显需显式设置 true）。
-- [ ] 无语法高亮/行号/查找替换/撤销重做/Tab 缩进（阶段 3 引擎 `code-editor` CR 范围）；Ctrl+S / Ctrl+Shift+S 保存；编辑器可见时主窗口 F5/Ctrl+Z/Y/J 不穿透画布。
+- [ ] 阶段 3 已切换原生 `code-editor`（语法高亮/行号 gutter/当前行，见 §29.8）；查找替换/撤销重做/Tab 缩进/自动缩进/括号匹配后置，不在首批范围；Ctrl+S / Ctrl+Shift+S 保存；编辑器可见时主窗口 F5/Ctrl+Z/Y/J 不穿透画布。
 - [ ] 代码编辑器打开时窗口标题未保存 `*` 正确；工程切换/打开/新建/转换/另存/拖入前未保存源码确认；退出时未保存源码确认。
 
 ### 29.5 主窗口/OS 退出确认
@@ -3425,5 +3428,39 @@ build\sdl3\Debug\CornerstoneDesigner.exe --startup-hidden auto=5
 build\sdl3\Debug\CornerstoneDesigner.exe --startup-hidden auto=6
 ```
 
-- 预期：`auto=2` `[SELFTEST-IO] pass=1279 fail=0`（阶段 2 基线 1220 + CR20261220001 新增 3 项 + 视觉验收修复新增 21 项 + 事件面板删除重绑修复新增 3 项 + 主界面工作区集成与 TabControl 页签化新增 21 项 + CR20261223001/CR20261223002 原生 trailingControl/多文件溢出与重复 id 校验新增 6 项 + CR20261223003 颜色键/主题三态新增 3 项 + 属性面板置顶 id 行新增 2 项；保留 B2 退出夹具）；`auto=4` 66/0、`auto=5` 19/0、`auto=6` 47/0；Project 探针 `pass=129 fail=0`；Debug/Release 均零警告构建、auto=1/3 回归通过、clean smoke/strict 通过。
+- 预期：`auto=2` `[SELFTEST-IO] pass=1367 fail=0`（阶段 2 基线 1220 + CR20261220001 新增 3 项 + 视觉验收修复新增 21 项 + 事件面板删除重绑修复新增 3 项 + 主界面工作区集成与 TabControl 页签化新增 21 项 + CR20261223001/CR20261223002 原生 trailingControl/多文件溢出与重复 id 校验新增 6 项 + CR20261223003 颜色键/主题三态新增 3 项 + 属性面板置顶 id 行新增 2 项 + CR20261224001 原生 `code-editor` 属性/主题/语法高亮像素/`SetText` 重提新增 7 项 + CR20261224002 响应式主题刷新 1 项 + JSON 编辑器原生类型/JSON 颜色/主题刷新 3 项 + 2026-12-25 代码编辑工作区 6 项改进新增 31 项 + 首轮独立检视返修新增 5 项（隐藏态 Tick 重排/矩形恢复状态行保持隐藏 2 项、树选二进制文件错误同步全局状态栏 1 项、树夹具检查 2 项）+ 第二轮文档检视返修新增 2 项（CodeEditor 事件面板列出并绑定 `onTextChanged`）+ 第五轮代码检视返修新增 9 项（工程保存自写同步 watcher/已打开布局与清单干净页签 4 项；页签关闭确认被保存冲突抑制后删除文件重载不复活陈旧确认框 5 项）+ 第六轮代码检视返修新增 21 项（生成物冲突分支自写同步与夹具恢复 7 项；关闭确认冲突解决后覆盖保存/存在文件重新加载/窗口关闭确认无陈旧恢复 14 项） + 2026-12-25 视觉验收 3 项修复（工程树懒加载净 +2；大文件打开/内容/延迟/关闭 +4） + 2026-12-26 CR20261225001 引擎修复集成（大文件断言改为可编辑打开/`RevealSymbol`/切页签光标恢复/全选清选/关闭，净 +3）；1290→**1367**；保留 B2 退出夹具）；`auto=4` 66/0、`auto=5` 19/0、`auto=6` 47/0；Project 探针 `pass=129 fail=0`；Debug/Release 均零警告构建、auto=1（含 `OPTIONS-OK`）/3 回归通过、clean smoke/strict 通过。
 - 发布打包：`build_scripts\make_release.bat` 产物 `release/` 须包含 `tools/validate_layout.exe`、`tools/PropertyNames.h`、`tools/schema/*` 与 `schema/part-types.schema.json`；脱离源码树运行 `CornerstoneDesigner.exe auto=2` 与 `tools/validate_layout.exe --strict main_layout.json` 通过。
+
+### 29.8 阶段 3 语法高亮与原生 code-editor（CR20261224001）
+
+- [ ] 代码编辑区为引擎原生 `code-editor`（`EditAreaHandle().GetType()=="code-editor"`）：固定不换行、无 placeholder/word-wrap/auto-scroll；字体 `maplemono-nf-cn-regular` 16、`line-height=22`、滚动条厚 12；内部边距 8/6（`margin-left/top/right/bottom`）；显式 `show-line-numbers=true`/`current-line-highlight=true`、gutter `width=0/min=48/padding=8/border-width=1`；暗色背景 `#171B22`/文字 `#DCE5F2`/边框 `#3C4655`、gutter 背景 `#1B1F27`/文字 `#9AA7B8`/边线 `#3C4655`、当前行 `#212B3A`、选区 `#2A4A7A`；`layouts/designer_theme.json` 的 `code-editor` 选择器映射同一套暗色值。
+- [ ] 可加载样式定义 JSON v1（`CodeSyntax::CppDarkStyleDefsJson`）：`version=1`/`name=cpp-dark`、8 个命名样式（`comment`/`preprocessor`/`string`/`char`/`keyword`/`type`/`function`/`number`）仅 foreground；`EnsureUi` 调用 `CodeEditorLoadStyleDefs` 成功；缺失/移除定义时命名 span 回退 `foreground` 基础文字色 `#DCE5F2`。
+- [ ] C/C++ 词法分析器（`CodeSyntax::HighlightCpp`）：输出有序、不重叠、UTF-8 字节偏移 span（注释/预处理/字符串/字符/关键字/类型/函数名/数字）；覆盖反斜杠续行预处理、跨行块注释后的行首预处理（含注释后同一行 `#`）、普通/带前缀/原始字符串转义、数字进制/分隔符/浮点、UTF-8 中文/emoji、非法/未闭合输入不越界。
+- [ ] 文本路径：`ApplyTextToEditor`（打开/切换/`SetText`/外部重载/只读回滚）后重提整份 span；`text-changed` 输入路径在引擎清空 span 后重提；无文件/关闭工程清空 span；样式提交失败不改变文本/选区/光标/滚动/只读。
+- [ ] 自动像素回归（`auto=2`）：`src/main.c` 捕获 `code-editor` 的背景/正文/gutter 与 7 类 token 颜色均出现（comment/preproc/keyword/type/function/number/string），gutter 背景与行号文字出现；`SetText` 追加注释后高亮重新出现且恢复原文后 clean；`RefreshResponsiveTheme` 主题重应用后语法 span 与缓冲文本仍保持（CR20261224002 引擎修复后无需清理规避）。
+- [ ] 窗口 resize 行为（CR20261224002）：resize 主窗口（或触发主题响应式重应用）不得使 `code-editor` 语法着色退化为单色，且不得把键盘编辑后的文本回退到上次程序设置值；引擎已按方案 A 修复（`recordExplicitString` 排除 `kTextContent`、`captureExplicitFromJson` 移顶层 `text`、`replayExplicit` 非颜色跳过；DLL `53e68bd0…`，三后端专项 107/107、全量回归 119 OK/0 FAILED），设计器已移除正文 `text-content` 清理规避（不再在 resize/主题重载前调用 `PrepareThemeReapply`/`ClearThemeOverrides`；`Temp/codeeditor_probe` 无清理下 `ApplyTheme`/真实 `SetWindowSize`/二次 resize 像素通过），仅保留 `CodeEditor::Tick` 恢复关闭按钮无边框；`auto=2` 响应式主题刷新/JSON 编辑器主题刷新断言不执行清理仍保持文本与 span。
+- [ ] JSON 语法着色（虚拟文档）：原始 JSON（布局/控件）、主题 JSON、槽 JSON、组件实例属性、组件属性 JSON 均在中央工作区代码编辑器页签中打开并按 JSON/JSONC 着色（键 `#9CDCFE`/字符串 `#CE9178`/数字 `#B5CEA8`/字面量 `true|false|null` `#569CD6`/标点 `#9AA7B8`/注释 `#6A9955`）；保存（Ctrl+S）调用对应应用回调，失败时保留脏状态与输入；legacy handler 代码虚拟页签按 C/C++ 着色；主题重应用后 JSON 高亮与文本保持；不再使用独立 `TextEditorDialog` 编辑窗。
+- [ ] 词法边界（`Temp/codesyntax_probe.cpp` 57/0）：JSON 键/字符串转义、数字（负号/小数/指数）、`true/false/null`、标点、`//` 与 `/* */` 注释、UTF-8 键/值、键与冒号间换行、未闭合字符串/注释不越界；`LanguageForPath` 识别 `.json/.jsonc/.csd/.cdproj`。
+- [ ] 保留范围：多标签/独立缓冲/脏标/保存/外部变更/保存冲突/只读/受管/IME 文本提交/缩放/主界面工作区 TabControl 原生关闭槽；撤销重做、Tab 缩进、自动缩进、括号匹配、查找替换按确认范围后置。
+- [ ] 大文本选区/光标快速路径（CR20261225001 已闭环）：引擎交付方案 A（DLL `23b9588f…`；`EditBox::updateTextOffset` 虚化 + `CodeEditor` 空覆写），设计器检视通过（`Temp/CR20261225001_引擎代码检视意见.md`）并移除 `CanRestoreEditorCursor` 预算、`m_cursorDeferred*`/`ClearDeferredCursorState`/`IsDeferredCursorFor`/`TryResolveDeferredCursor` 及延迟只读/状态提示；`SetEditorCursor` 直接 `EditBoxSetSelection`，大文件打开、切页签、`RevealSymbol`、`Ctrl+A`/全选、清选区均快速且不改文本/span/滚动/焦点、不触发 `text-changed`；用户手册 §6.5 与 `appendix-g` 已移除大文件提示和 `Ctrl+A` 限制；`auto=2` 大 JSON 断言升级为可编辑打开 + `RevealSymbol` + 切页签光标恢复 + 全选/清选区 + 关闭（计数净 +3）。
+- [ ] 引擎代码检视记录：`Temp/CR20261224001_引擎代码检视意见.md`（通过，无阻塞项）；非阻塞观察：`CodeEditor::ceDrawGutter` gutter 背景/边线按 drawRect 全高绘制，未裁剪到 `[margin.top, textBottom]`，仅影响上下 margin 区像素，不影响功能/联调。
+
+### 29.9 工程文件全量编辑 / 工作区虚拟文档 / 显示选项 / CodeEditor 工具项（2026-12-25）
+
+- [ ] 工程文件树以根目录 `dir:.` 为根展示工程下全部目录/文件（跳过 `.git/.svn/.hg`，上限 20000 节点/24 层）；任意 UTF-8 文本文件（`.c/.cpp/.h/.hpp/.json/.jsonc/.csd/.cdproj/.md/.txt/CMakeLists.txt` 等）可点击打开/编辑/保存；二进制、非 UTF-8、超 2MB 文件打开失败并在状态栏提示且不破坏当前状态；受管生成文件仍只读/可接管；树节点展开/选中与标签标题一致（文件=文件名，虚拟文档=标题）。
+- [ ] 外部监控覆盖工程根目录全部文件（跳过 VCS 与 `build.outputDir` 构建输出，仍监控显式回调/受管生成物）；外部新建/删除后文件树自动刷新。
+- [ ] 磁盘删除已打开文件：状态栏/提示合并；选择“全部重新加载”关闭对应标签；选择“保留本地”保留缓冲并标记外部变更，后续保存冲突确认选择“重新加载”同样关闭标签（无残留脏标签/保存冲突状态）。
+- [ ] 虚拟文档统一走中央工作区 `CodeEditor` 标签（不落盘）：原始 JSON（整布局 `virtual://raw-json/layout` / 选中控件 `virtual://raw-json/control/<id>`）、主题 JSON（`virtual://theme-json`）、槽 JSON（`virtual://slot-json/...`）、组件实例属性（`virtual://instance-props/<id>`）、组件属性（`virtual://component-props/<name>`）、旧 `.csd` 事件/Tooltip 代码（`virtual://handler-code/<handler>`）；代码编辑页可见时 Ctrl+S/Ctrl+Shift+S 或关闭脏虚拟页签选择“保存并关闭”调用 apply 回调（`文件 → 保存` 仅保存工程布局/清单与生成物）；JSON 语法错误/缺少回调体标记等失败时保持页签打开与脏标记，状态栏/全局提示显示错误；原始 JSON/主题 JSON/组件实例属性等模型入口应用成功后清脏并按原逻辑进入撤销栈（组件属性声明等入口按既有规则）；同一 key 重复打开复用页签（干净时刷新文本/标题/语言并限幅光标、滚动归零，脏时保留用户输入）；脏虚拟页签关闭仍提示保存/放弃/取消；虚拟页签不进入 `OpenTabs()`/源文件撤销快照，但 `SaveAll` 会对脏虚拟文档执行 apply；无工程/旧 `.csd` 模式同样可用。
+- [ ] 已移除 `CanvasPane` 内 `TextEditorDialog` 类与成员；组件属性/实例属性/原始 JSON/主题 JSON/槽编辑/旧回调编辑入口不再弹出独立编辑窗（槽编辑会先隐藏槽配置窗再打开虚拟页签）；`ThemeVariablesDialog`/`ThemeManagerDialog` 保持存在。
+- [ ] 隐藏侧状态行/编辑区稳定：工程打开后处于画布页时，窗口 resize/主题重排/`Layout()`/`Tick()` 后编辑区与状态行仍保持隐藏（引擎 `Label::setCaption`/`setRect` 的 recreate 可能置 visible=true，已在 RefreshStatus/Layout/Tick 兜底）。
+- [ ] 画布页点击工程树中二进制/非 UTF-8/超 2MB 文件：不打开标签，错误提示同步到可见全局状态栏（`SetStatusHintNotify`）；CodeEditor 事件面板列出 `onTextChanged` 且可绑定（`kEventSpecs` 含 `code-editor`）；全量文件树、2MB 上限、删除重载关 Tab、选项与工具树 CodeEditor 断言见本节 auto=2 断言记录。
+- [ ] `App::refreshExitConfirmText` 退出确认列出脏虚拟文档标题（`DirtyTabLabels()`），`App::shutdown` 释放选项弹窗句柄；FileWatcher 根 `.` 枚举排除目录时不得跳过 `FindNextFileW`。
+- [ ] 根 `.` 全量监控下设计器自身写工程文件（`SaveProject` 布局、`SaveProjectDocument` 清单、`RegenerateProjectArtifacts` 生成物/清单/回滚、受管生成物接管保存清单）必须 `NotifySelfWrite` + `NotifyHostWrite`：已打开的干净布局/清单页签静默同步，不误报外部变更/保存冲突；直接编辑 `ui/main.csd`/`.cdproj` 文本不反写画布模型，`文件 → 保存` 以当前画布模型覆盖并在脏页签走冲突保护（手册 §6.5 已说明）。
+- [ ] 页签关闭确认（保存并关闭）进入保存冲突被抑制后，若磁盘文件已删除并在冲突框选择“重新加载”：关闭页签同时清除对应关闭确认状态，不得恢复指向已关闭页签的陈旧确认框（`CloseTab` 清理 `m_confirmRel`；auto=2 新增断言）。同类路径：冲突框“覆盖保存”或磁盘仍存在时“重新加载”后页签仍打开且已干净，`RestoreSuppressedConfirm` 必须校验页签存在且 dirty，否则清确认；窗口关闭确认恢复前校验 `AnyDirty()`，已无脏页签则 `CloseConfirm()`，仍有脏页签则 `ShowWindowCloseConfirm()` 刷新列表/计数。
+- [ ] `RegenerateProjectArtifacts` 生成物冲突分支改用 `takeoverGeneratedFile` 标记 ownership=user（不写空内容覆盖，规避预检后删除 TOCTOU），并在冲突处理收尾 `notifyProjectFileSelfWrite(manifestPath)`：watcher 无误报、已打开清单干净页签同步磁盘；auto=2 覆盖冲突分支自写同步与夹具恢复。
+- [ ] 编辑菜单新增“选项…”（`miOptions`）：对话框提供字体名（6 个引擎字体）、字号 12/14/16/18/20/24、行高 18/20/22/24/26/28（不小于字号）、显示行号、当前行高亮；确定后即时应用到共享编辑控件（真实文件与虚拟文档一致），并持久化到 `designer_settings.json` 的 `codeEditor`（`font`/`fontSize`/`lineHeight`/`showLineNumbers`/`currentLineHighlight`）；再次打开对话框回显当前值；取消不改动。
+- [ ] 工具箱基础控件组新增“代码编辑 CodeEditor”（`tCode`，图标 `assets/gen/icons/code-editor.svg`）；搜索 `CodeEditor` 可定位并选中工具树节点；双击/拖拽可放置为 `code-editor` 控件并随布局序列化/导出/导入；`layouts/main_layout.json` 与构建产物 `gen/icons/code-editor.svg` 同步。
+- [ ] 自动断言（`auto=2`）：删除重载/保留重载关闭标签；全文件树文件选择与保存；主题 JSON 虚拟文档非法/合法保存应用；组件实例/组件属性虚拟文档；旧 Tooltip 回调虚拟文档与导出；选项菜单项/工具箱 CodeEditor 定位/放置/导出；`CodeEditor::SetOptions` 即时应用与默认恢复。
+- [ ] 工程树懒加载（2026-12-25 视觉验收）：初始仅根 `dir:.` 收起（带占位子节点，深层节点不提前挂树/不可见）；展开根只懒加载直接子目录/文件，展开 `dir:src` 后才出现 `file:src/events.c`；watcher 刷新后展开态保留/重新展开可见新文件；`auto=2` 3 项懒加载断言。
+- [ ] 用户手册与菜单收口（2026-12-25）：文件菜单不再提供“导出为可编译 C/C++ 项目”（`App` action 同步移除），用户手册不再出现对应导出入口/章节/教程/表格/示例，仅保留导出 JSON/导出项目报告与工程目录 CMake/构建脚本构建；`docs/27-export.html`、`02/05/10/12/32/34/38/appendix-*` 同步，`release/docs` 与 `docs` 一致。
+- [ ] 大文件打开回归（2026-12-25 视觉验收，2026-12-26 引擎修复后更新）：2524 行大 JSON 打开不阻塞、内容一致、编辑区可立即编辑（非只读、无“定位光标”提示）；`RevealSymbol("item_1250")` 定位光标/滚动/状态；切到 `src/events.c` 再切回光标恢复；`EditBoxSelectAll`/`ClearSelection` 快速路径；关闭页签正常；`auto=2` 大文件断言共 7 项（夹具/树刷新/打开/RevealSymbol/切页签/全选清选/关闭）。

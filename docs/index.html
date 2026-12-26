@@ -28,18 +28,18 @@
 
 <h1>1 使用手册</h1>
 
-<p><strong>CornerstoneDesigner</strong> 是一个可视化 UI 设计器：在画布上放置控件、编辑属性、绑定事件、组织组件和主题，然后通过预览确认效果，最终导出 UICornerstone 可用的 JSON 布局或可编译的 C / C++ 工程。</p>
+<p><strong>CornerstoneDesigner</strong> 是一个可视化 UI 设计器：在画布上放置控件、编辑属性、绑定事件、组织组件和主题，然后通过预览确认效果，最终导出 UICornerstone 可用的 JSON 布局，或直接通过工程目录构建运行。</p>
 
 <p>本手册讲“<strong>怎么用</strong>”。功能为什么这样设计、内部模块如何实现，请阅读仓库 <code>design/</code> 下的设计文档。</p>
 
 <div class="shot">
   <img src="assets/screenshots/01-main-annotated.png" alt="CornerstoneDesigner 主界面">
-  <div class="cap">图 1-1 主界面：启动后的默认状态</div>
+  <div class="cap">图 1-1 主界面：启动后的默认状态（历史截图示意；当前左侧四页签，工具页签含 CodeEditor 工具项，中央含工作区页签栏）</div>
 </div>
 
 <div class="legend">
   <div><span class="n">1</span><strong>菜单栏</strong>：文件、编辑、视图、帮助</div>
-  <div><span class="n">2</span><strong>工具箱</strong>：工具箱 / 控件树 / 资源三个页签</div>
+  <div><span class="n">2</span><strong>侧边栏</strong>：工程 / 工具 / 控件 / 资源四个页签（打开工程后工程页签自动填充文件树）</div>
   <div><span class="n">3</span><strong>画布工具栏</strong>：缩放、画布尺寸、网格、吸附、状态、对齐、预览</div>
   <div><span class="n">4</span><strong>画布</strong>：放置、选择、移动、缩放控件</div>
   <div><span class="n">5</span><strong>属性面板</strong>：编辑当前选中控件</div>
@@ -80,7 +80,7 @@
     <h3>设计界面</h3>
     <ul>
       <li><a href="05-project-files.html">6 工程与文件</a></li>
-      <li><a href="06-toolbox.html">7 工具箱与放置</a></li>
+      <li><a href="06-toolbox.html">7 工具箱与控件放置</a></li>
       <li><a href="07-canvas.html">8 画布编辑</a></li>
       <li><a href="08-tree.html">9 控件树</a></li>
       <li><a href="09-properties.html">10 属性面板</a></li>

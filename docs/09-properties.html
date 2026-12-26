@@ -18,7 +18,7 @@
 
 <div class="shot">
   <img src="assets/screenshots/02-workspace.png" alt="属性面板">
-  <div class="cap">图 10-1 选中组件实例时的属性面板</div>
+  <div class="cap">图 10-1 选中组件实例时的属性面板（历史截图示意；当前左侧为工程/工具/控件/资源四页签，中央含工作区页签栏）</div>
 </div>
 
 <h2>10.1 未选中控件时</h2>
@@ -97,7 +97,7 @@
 
 <p><strong>提示文本（悬停 / tooltip）</strong>：所有可放置控件都提供“提示文本（悬停）”单行字段（原始 JSON 键 <code>tooltip</code>）。非空时，鼠标悬停显示该文本（与文本是否截断无关）；留空时回退引擎的“截断自动提示”。子控件/内部条目（树行、列表单元格、页签、状态栏段、菜单项等）的提示优先于容器显式提示；提示浮层不参与布局、命中与焦点。</p>
 
-<p>提示浮层的<strong>外观只能通过主题</strong>调整（引擎没有逐控件/实例级样式 API；实例级只有开关、延迟、最大宽度）：类 <code>label.tooltip</code>，可配置背景、文字色、边框、圆角、内边距、字体与字号。项目主题（<span class="menu-path">编辑 → 主题…</span> 或 <span class="menu-path">编辑 → 主题 JSON…</span>）作用于预览和导出的运行界面（设计画布不套用项目主题），界面操作步骤见 <a href="19-theme-declarations.html">主题：声明 → 19.7 用主题管理器配置 Tooltip</a>；设计器自身的提示使用 <code>layouts/designer_theme.json</code> 中的同名规则（<span class="menu-path">视图 → 重新加载设计器主题</span> 生效）。最小配置示例：</p>
+<p>提示浮层的<strong>外观只能通过主题</strong>调整（引擎没有逐控件/实例级样式 API；实例级只有开关、延迟、最大宽度）：类 <code>label.tooltip</code>，可配置背景、文字色、边框、圆角、内边距、字体与字号。项目主题（<span class="menu-path">编辑 → 主题…</span> 或 <span class="menu-path">编辑 → 主题 JSON…</span>）作用于预览和工程运行的界面（设计画布不套用项目主题），界面操作步骤见 <a href="19-theme-declarations.html">主题：声明 → 19.7 用主题管理器配置 Tooltip</a>；设计器自身的提示使用 <code>layouts/designer_theme.json</code> 中的同名规则（<span class="menu-path">视图 → 重新加载设计器主题</span> 生效）。最小配置示例：</p>
 
 <pre><code>{ "selector": "label.tooltip", "declarations": {
     "background": "#2D3440", "text-color": "#DCE5F2",
@@ -158,8 +158,8 @@
   <li>打开 <strong>编辑 → 槽控件…</strong>。对话框只列出当前宿主真正可用的目标与槽位，例如“树节点 · leadingControl”“列表行 · leadingControl”“页签 · leadingControl”。</li>
   <li>先在“槽位类型”选择 <code>leadingControl</code>（Tree 还可选 <code>editorControl</code>，ListView 还可选 <code>cellControls</code>），再在“新建类型”选择控件类型；<code>cellControls</code> 需在“行/列(0起)”指定行列。点击统一的 <strong>新建/替换槽…</strong> 创建/替换并进入属性面板；已有槽直接点击 <strong>修改属性…</strong>。槽对话框会收起，右侧属性面板显示槽控件的完整 schema 字段（类型/标题/可见启用/颜色/字体/阴影/尺寸/枚举等），直接编辑；槽位相关参数（tree leading 的 leadingGap、tree editor 的 editorWidth/Gap/Align/RowHeight、menu/context 的 leadingGap、list cell 的 layout）在动态区顶部“槽位参数”组中编辑；无额外参数的槽位会显示“当前槽位无额外布局参数”。</li>
   <li>ListView 单元格槽：在“槽位类型”选择 <code>cellControls</code>，指定“行/列(0起)”（两个数字框与“新建类型”下拉同宽），点击同一个 <strong>新建/替换槽…</strong> 即可添加/替换该单元格的 <code>cellControls</code>；已有单元格也可从目标下拉直接选择后点 <strong>修改属性…</strong>；选择 <code>cellControls</code> 并指定行列后，“修改属性…/编辑 JSON…/清空槽”都会按该行列的单元格定位。目标标签固定为 <code>[列] c0 · leadingControl</code>、<code>[行] r0 · leadingControl</code>、<code>[单元格] r0/c0 · cellControls</code>；行/列编号均为 0 起，标签不显示旧宿主行 id。新建行 id 统一为 <code>r0</code>、<code>r1</code>…，打开旧布局时已有 id 原样保留；这些都是宿主行 id，不是槽 id。</li>
-  <li>槽控件事件：属性面板编辑槽控件时，切到右侧 <strong>“事件”</strong> 页即可像普通控件一样选择事件、填写 handler、绑定/解绑；handler 代码仍可点“代码”编辑。切换控件/槽目标时 handler 输入框会自动清空并给出新对象建议名，不会沿用上一个对象的 handler。导出的 <code>events.c/events.h/main.c</code> 会包含槽控件事件。</li>
-  <li>点击画布或控件树结束属性编辑并回到宿主；改动会写入宿主槽 JSON、进入撤销栈并立即刷新画布。需要切换槽控件类型或编辑表单未覆盖的高级键时，重新打开配置窗使用 <strong>编辑 JSON…</strong>。</li>
+  <li>槽控件事件：属性面板编辑槽控件时，切到右侧 <strong>“事件”</strong> 页即可像普通控件一样选择事件、填写 handler、绑定/解绑；handler 代码仍可点“代码”编辑。切换控件/槽目标时 handler 输入框会自动清空并给出新对象建议名，不会沿用上一个对象的 handler。工程源码的 <code>events.c(pp)</code>/<code>main.c(pp)</code> 与事件绑定胶水会包含槽控件事件。</li>
+  <li>点击画布或控件树结束属性编辑并回到宿主；改动会写入宿主槽 JSON、进入撤销栈并立即刷新画布。需要切换槽控件类型或编辑表单未覆盖的高级键时，重新打开配置窗使用 <strong>编辑 JSON…</strong>（在中央代码编辑器页签中编辑，<span class="kbd">Ctrl</span>+<span class="kbd">S</span> 应用）。</li>
   <li>点击 <strong>清空槽</strong> 删除当前目标的槽；点击 <strong>关闭</strong> 退出。应用后会立即刷新设计画布，槽控件随宿主即时显示；menu-bar 条目槽在展开菜单时可见，context-menu 条目槽直接显示在菜单画布上。</li>
 </ol>
 
@@ -173,7 +173,7 @@
 
 <p>槽控件 JSON 使用普通控件字段：<code>type</code> 必填，可带 <code>id</code>、<code>events</code>、<code>scale</code> 等；<code>rect</code> 由宿主忽略并自适应。声明式槽在 Tab/Status 上挂树接收事件/焦点，命中槽会抑制页签切换/段点击；旧 <code>icon</code> 属 legacy 行为。ListView 旧列/行 <code>icon</code> 在导出时迁移为 <code>leadingControl</code> 图片。</p>
 
-<p class="note">属性面板编辑时槽控件是临时属性对象，不进入控件树/导出；结束编辑后自动回写宿主槽 JSON。属性分组默认收起；展开“背景色/边框色/字体及阴影”等分组时才会创建对应动态行并刷新取色器 swatch。槽控件事件的 handler/代码与普通控件共用事件链路；槽控件类型本身与部分未覆盖的嵌套/资源键仍可通过“编辑 JSON…”设置。设计画布直接绘制 tree/list/tab/status/menu-bar/context-menu 槽控件的 ghost 预览；画布 ghost 仅用于视觉预览，完整交互/事件行为以“预览”为准。</p>
+<p class="note">属性面板编辑时槽控件是临时属性对象，不进入控件树/导出 JSON；结束编辑后自动回写宿主槽 JSON。属性分组默认收起；展开“背景色/边框色/字体及阴影”等分组时才会创建对应动态行并刷新取色器 swatch。槽控件事件的 handler/代码与普通控件共用事件链路；槽控件类型本身与部分未覆盖的嵌套/资源键仍可通过“编辑 JSON…”设置。设计画布直接绘制 tree/list/tab/status/menu-bar/context-menu 槽控件的 ghost 预览；画布 ghost 仅用于视觉预览，完整交互/事件行为以“预览”为准。</p>
 
 <div class="chapter-nav">
   <a href="08-tree.html">← 上一章：9 控件树</a>

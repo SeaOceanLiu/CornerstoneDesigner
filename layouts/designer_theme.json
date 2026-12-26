@@ -34,6 +34,12 @@
         "background": "var(--ds-field)", "text-color": "var(--ds-text)",
         "border-color": "var(--ds-line)", "border-visible": true, "border-radius": 5,
         "content-padding": "6 8" } },
+    { "selector": "code-editor", "declarations": {
+        "background": "var(--ds-field)", "text-color": "var(--ds-text)",
+        "border-color": "var(--ds-line)", "border-visible": true, "border-radius": 5,
+        "gutter-background": "var(--ds-bg)", "gutter-text-color": "var(--ds-muted)",
+        "gutter-border-color": "var(--ds-line)", "current-line-background": "#212B3A",
+        "selection-background": "#2A4A7A" } },
     { "selector": "combo-box", "declarations": {
         "background": "var(--ds-panel-alt)", "text-color": "var(--ds-text)",
         "border-color": "var(--ds-line)", "border-visible": true, "border-radius": 5 } },

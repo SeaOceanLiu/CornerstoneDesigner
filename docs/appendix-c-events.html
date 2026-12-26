@@ -22,7 +22,7 @@
 <tr><th>事件键</th><th>适用控件</th><th>说明</th></tr>
 <tr><td><code>onClick</code></td><td>Button、可点击 Label、菜单项</td><td>点击</td></tr>
 <tr><td><code>onCheckChanged</code></td><td>CheckBox</td><td>勾选状态变化</td></tr>
-<tr><td><code>onTextChanged</code></td><td>EditBox、TextArea</td><td>文本变化</td></tr>
+<tr><td><code>onTextChanged</code></td><td>EditBox、TextArea、CodeEditor</td><td>文本变化</td></tr>
 <tr><td><code>onEnter</code></td><td>EditBox、TextArea</td><td>回车</td></tr>
 <tr><td><code>onValueChanged</code></td><td>ProgressBar、Slider、NumericUpDown</td><td>数值变化</td></tr>
 <tr><td><code>onSelectionChanged</code></td><td>ComboBox、ListView</td><td>选中项变化</td></tr>
@@ -54,7 +54,7 @@
 实例事件：
   events: { "_comp_confirm": "onDialogConfirm" }</code></pre>
 
-<p>导出时生成 <code>onDialogConfirm</code>，不会生成 <code>_comp_confirm</code> 的函数体。</p>
+<p>生成事件绑定时只生成 <code>onDialogConfirm</code>，不会生成 <code>_comp_confirm</code> 的函数体。</p>
 
 <h2>C.3 handler 命名规则</h2>
 
@@ -71,8 +71,8 @@
   <li>控件是否处于 enabled 状态。</li>
   <li>事件类型是否被该控件支持。</li>
   <li>绑定是否在正确的控件上（组件实例 vs 模板控件）。</li>
-  <li>预览/导出工程中是否注册了 handler。</li>
-  <li>导出 <code>events.c</code> 中函数体是否为空骨架。</li>
+  <li>预览/工程运行中是否注册了 handler。</li>
+  <li>工程 <code>src/events.c(pp)</code> 中函数体是否为空骨架。</li>
   <li>运行时控制台是否报告未注册 action 或加载失败。</li>
 </ol>
 

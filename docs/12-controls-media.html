@@ -14,7 +14,7 @@
 
 <h1>17 图片、动画与绘制</h1>
 
-<p>这类控件依赖资源文件或绘制参数，属性面板之外还要检查资源提供者和路径。正式交付前建议在预览中确认资源能正常加载，再导出工程。</p>
+<p>这类控件依赖资源文件或绘制参数，属性面板之外还要检查资源提供者和路径。正式交付前建议在预览中确认资源能正常加载，再保存并构建运行工程。</p>
 
 <div class="shot">
   <img src="assets/screenshots/10-media-preview.png" alt="Image、Animation 和 Shape 示例">
@@ -49,10 +49,10 @@
 
 <table>
 <tr><th>现象</th><th>检查</th></tr>
-<tr><td>图片空白</td><td>提供者名称、相对路径、大小写、文件是否随导出包复制</td></tr>
+<tr><td>图片空白</td><td>提供者名称、相对路径、大小写、工程运行目录中是否存在对应资源文件</td></tr>
 <tr><td>图片变形</td><td>控件宽高比、缩放方式；不要同时依赖拉伸和固定尺寸</td></tr>
 <tr><td>图片被裁切</td><td>父 Panel 的 clip-children、控件 rect 或源矩形</td></tr>
-<tr><td>导出后路径失效</td><td>导出目录的资源结构；绝对路径只在当前机器有效</td></tr>
+<tr><td>运行后路径失效</td><td>运行目录的资源结构；绝对路径只在当前机器有效</td></tr>
 </table>
 
 <h2>17.2 动画 Animation</h2>
@@ -67,7 +67,7 @@
   <li>把动画目录加入资源提供者（例如 <code>demo</code>）。</li>
   <li>放置 Animation，在动画路径属性中填写 JSONC 路径。</li>
   <li>设置是否自动播放、是否循环；需要外部控制时保持 playing 关闭。</li>
-  <li>在预览中观察帧变化和控件尺寸；导出后检查动画资源是否随包复制。</li>
+  <li>在预览中观察帧变化和控件尺寸；工程构建运行后检查运行目录中的动画资源是否完整。</li>
 </ol>
 
 <h3>17.2.2 常用属性</h3>
@@ -88,7 +88,7 @@
 <tr><td><code>onAnimationEnded</code>（引擎 <code>animation-ended</code>）</td><td>非循环播放到最后一帧后触发一次；循环播放不触发</td><td>Binding <code>Event::GetAnimationEndedId()</code>；C ABI <code>data.intVal</code> 为动画 id</td></tr>
 </table>
 
-<p>设计器事件页已可选择 <code>onAnimationEnded</code>，预览通过 <code>SetCallback("animation-ended", ...)</code> 可触发。导出工程的 <code>events.onAnimationEnded</code> 已由 <code>LayoutParser::parseAnimation</code> 绑定（CR20261209001 已交付），可直接验证导出 handler。</p>
+<p>设计器事件页已可选择 <code>onAnimationEnded</code>，预览通过 <code>SetCallback("animation-ended", ...)</code> 可触发。工程布局中的 <code>events.onAnimationEnded</code> 已由 <code>LayoutParser::parseAnimation</code> 绑定（CR20261209001 已交付），构建运行工程后可直接验证事件 handler。</p>
 
 <div class="warn">路径指向的是 JSONC 描述文件，不是图片文件本身。若动画只显示第一帧或空白，先检查 JSONC 中的 src 图片路径是否能从同一资源提供者解析。</div>
 
@@ -142,7 +142,7 @@
   <li>所有修改立即写回引擎并进入撤销栈；添加/删除图元后列表自动重建。</li>
 </ul>
 
-<p>保存到布局 JSON 时仍是标准的 <code>primitives</code> 数组（便于导出/版本管理）：</p>
+<p>保存到布局 JSON 时仍是标准的 <code>primitives</code> 数组（便于导出 JSON/版本管理）：</p>
 
 <pre><code>"primitives": [
   { "shape": "round-rect", "rect": [10, 50, 130, 75], "radius": 6, "fill": "#34D399" },
@@ -191,12 +191,12 @@
   <li>大量点集或复杂图形优先使用图片/SVG，避免在 Designer 中维护长点集。</li>
 </ul>
 
-<h2>17.4 资源提供者与导出</h2>
+<h2>17.4 资源提供者与运行</h2>
 
 <ul>
   <li>资源提供者只保存“名称 → 目录”的映射，不会自动把文件复制到工程目录。</li>
   <li>资源引用使用 <code>provider:名称/路径</code>，名称和路径区分大小写。</li>
-  <li>导出工程时检查生成目录中的资源结构和路径；缺失资源通常表现为空白或回退图形。</li>
+  <li>构建运行工程后检查运行目录中的资源结构和路径；缺失资源通常表现为空白或回退图形。</li>
   <li>修改资源目录后，重新打开预览并检查所有引用该资源的控件。</li>
 </ul>
 
@@ -210,7 +210,7 @@
   <li>Shape 的 radius 只在 round-rect 生效、ring-width 只在 circle/ellipse 生效、points 只在 polyline/polygon 生效。</li>
   <li>使用多图元时，确认“多图元”分组中每个图元的形状、矩形、颜色和点集都正确；逐个删除可回到单图元模式。</li>
   <li>Shape 的 box-shadow 是否按包围盒显示；圆形/多边形不要误期望轮廓发光。</li>
-  <li>预览通过后再导出，并在导出目录中再运行一次。</li>
+  <li>预览通过后再保存并构建运行工程，确认资源在运行目录中正常加载。</li>
 </ol>
 
 <div class="chapter-nav">

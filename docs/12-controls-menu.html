@@ -60,7 +60,7 @@
   <li>在属性面板的 menus 行填写上面的层级文本，先用“文件/编辑/帮助”三个菜单验证格式。</li>
   <li>切换到事件页签，展开菜单项树，选择具体菜单项并添加点击事件。</li>
   <li>预览菜单展开，检查快捷键、分隔符和子菜单层级。</li>
-  <li>导出后点击菜单项，确认对应 action 执行。</li>
+  <li>保存工程并构建运行后点击菜单项，确认对应 action 执行。</li>
 </ol>
 
 <div class="warn">事件绑定按菜单路径/索引保存。插入、删除或重排菜单项后，原事件路径可能失效；设计器会提示丢弃数量，请重新检查事件树。</div>
@@ -142,7 +142,7 @@
 <p><strong>标准加载导出与兼容（CR20261211005）</strong>：</p>
 <ul>
   <li>普通控件目标在保存/导出布局时写入目标控件节点的 <code>"context-menu-id": "&lt;ContextMenu id&gt;"</code>；该键仅用于标准布局加载（JSON-only，不是运行时属性键），引擎在全部控件创建后延迟绑定，目标与菜单创建顺序无关，同一菜单允许手写多目标引用。</li>
-  <li>“目标控件 id”选择画布根时没有控件 JSON 节点可承载字段，继续保存在 <code>.csd metadata.contextMenuTargets</code>，预览与导出宿主代码使用 <code>SetPtr("context-menu", ...)</code> 兼容绑定。</li>
+  <li>“目标控件 id”选择画布根时没有控件 JSON 节点可承载字段，继续保存在 <code>.csd metadata.contextMenuTargets</code>，预览与运行时宿主代码使用 <code>SetPtr("context-menu", ...)</code> 兼容绑定。</li>
   <li>打开旧工程时，旧 metadata 中的普通目标会自动迁移为目标控件的 <code>context-menu-id</code> 字段；再次保存后 metadata 只保留画布根兼容项。属性面板不会显示裸的 <code>context-menu-id</code> 通用行，统一通过选中 ContextMenu 的“目标控件 id”行管理。</li>
   <li>属性面板中一个目标控件只保存一个 <code>context-menu-id</code>：给同一目标改选其它菜单或改选其它目标时，会同步清理旧字段与旧绑定。若需要“同一菜单由多个目标共享”，可在导出的布局 JSON 中给多个目标节点手写同一个 <code>menu id</code>；导入/保存/预览/导出会保留所有手写目标（设计器属性行只显示其中一个）。</li>
   <li>目标控件改名/删除、菜单改名/删除会同步更新或清理字段与绑定；组件模板内局部菜单引用、组件实例节点仅解析全局 id 等边界见引擎手册 4.7.4.2。</li>
@@ -157,7 +157,7 @@
 <tr><td>可见性</td><td>设计画布上的菜单只用于编辑；运行时由右键触发显示</td></tr>
 </table>
 
-<div class="warn">如果右键没有弹出菜单，按顺序检查：目标 ID 是否存在且可见/启用、ContextMenu 是否绑定了目标、菜单 items 是否为空、当前是在预览/导出运行而非设计画布、引擎版本是否支持该目标类型。</div>
+<div class="warn">如果右键没有弹出菜单，按顺序检查：目标 ID 是否存在且可见/启用、ContextMenu 是否绑定了目标、菜单 items 是否为空、当前是在预览/工程运行而非设计画布、引擎版本是否支持该目标类型。</div>
 
 <div class="note">已知运行态问题：首次弹出可能被普通控件遮挡、第二次恢复正常，属引擎 CR20261202001；关闭再开可验证后续 Z 序，待引擎修复后复测首次置顶。</div>
 
@@ -173,7 +173,7 @@
 <ul>
   <li>浮层通常会遮挡下层控件；设计时确认父容器和 z 顺序。</li>
   <li>弹窗内容可以在设计器中编辑，但运行时的打开/关闭通常由按钮事件或代码控制。</li>
-  <li>Dialog 的确认/取消结果与普通点击事件不同，导出后检查宿主注册的 handler。</li>
+  <li>Dialog 的确认/取消结果与普通点击事件不同，构建运行后检查宿主注册的 handler。</li>
   <li>预览时先用一个按钮触发显示，再检查关闭后下层交互是否恢复。</li>
 </ul>
 
@@ -186,7 +186,7 @@
 <tr><td>ConfirmPopup</td><td><code>onConfirm</code> / <code>onClose</code></td><td><code>confirm</code> / <code>close</code></td><td>确认 / 关闭</td></tr>
 </table>
 
-<p>导出时事件页绑定会写入 <code>layout.json</code> 的 <code>events.onConfirm</code> / <code>onCancel</code> / <code>onClose</code>，并生成对应 handler；handler 的 <code>ctl</code> 是触发的弹窗控件。</p>
+<p>保存/导出 JSON 时事件页绑定会写入 <code>layout.json</code> 的 <code>events.onConfirm</code> / <code>onCancel</code> / <code>onClose</code>；工程源码中的对应 handler 由事件绑定同步维护，handler 的 <code>ctl</code> 是触发的弹窗控件。</p>
 
 <h3>16.4.2 设计器属性与代码显示</h3>
 
@@ -194,26 +194,26 @@
   <li>Dialog 动态区新增“确认按钮文本”“取消按钮文本”“显示确认按钮”“按钮顺序”；修改会写回模型并立即更新设计画布。</li>
   <li>“按钮顺序”（<code>button-order</code>）可选 <code>cancel-confirm</code>（默认，取消左 / 确认右）或 <code>confirm-cancel</code>（确认左 / 取消右，Windows/KDE 风格）；仅在两个按钮都未显式设置 rect 时生效，默认保持旧工程外观。</li>
   <li>ConfirmPopup 使用“确认按钮文本”和“显示确认按钮”，没有取消按钮行，也没有“按钮顺序”行。</li>
-  <li>设计画布会对 Popup 族使用编辑态常显；预览/导出按模型 <code>visible</code>。属性面板“可见”现在回填模型值，可在预览前切换。</li>
-  <li>导出运行：根级 Dialog/Popup/ConfirmPopup 写入 <code>layout.json</code> 的顶层 <code>dialogs</code> 数组，关闭后实例保留，可再次打开；不要把它们手工放回 <code>controls</code>（CR20261211001）。</li>
+  <li>设计画布会对 Popup 族使用编辑态常显；预览/运行按模型 <code>visible</code>。属性面板“可见”现在回填模型值，可在预览前切换。</li>
+  <li>运行布局：根级 Dialog/Popup/ConfirmPopup 写入 <code>layout.json</code> 的顶层 <code>dialogs</code> 数组，关闭后实例保留，可再次打开；不要把它们手工放回 <code>controls</code>（CR20261211001）。</li>
   <li>需要由代码打开时，C++ Binding 使用 <code>FindControl</code> + <code>SetBool(kVisible, true)</code>；C ABI 使用 <code>UICornerstone_FindControl</code> + <code>UICornerstone_SetBool(..., "visible", 1)</code>。</li>
 </ul>
 
-<pre><code>// 导出 C 工程 events.c（g_inst 由 main 赋值）
+<pre><code>// 工程 src/events.c（g_inst 由 main 创建实例后赋值）
 void onBtnOpenDialog_Click(UIControlHandle ctl, void* user) {
     (void)ctl; (void)user;
     UIControlHandle dlg = UICornerstone_FindControl(g_inst, "dlgTest");
     if (dlg) UICornerstone_SetBool(g_inst, dlg, "visible", 1);
 }
 
-// 导出 C++ 工程 events.cpp（g_ui 由 main 赋值）
+// 工程 src/events.cpp（g_ui 由 main 创建实例后赋值）
 void onBtnOpenDialog_Click(UIControlHandle ctl, void* user) {
     (void)ctl; (void)user;
     auto dlg = g_ui->FindControl("dlgTest");
     if (dlg.IsValid()) dlg.SetBool(PropertyNames::kVisible, true);
 }</code></pre>
 
-<div class="note">导出工程的事件注册由设计器生成，用户只需实现事件文件里的 handler：C 工程生成 <code>events.c</code> + <code>UIInstance g_inst</code>（C ABI）；C++ 工程生成 <code>events.cpp</code> + <code>UICornerstone::UICornerstone* g_ui</code>（Binding，只链接 Binding，不要调用 C ABI <code>UICornerstone_FindControl</code>，否则会 LNK2019）。两者都由 <code>main</code> 创建实例后自动赋值，无需修改注册代码。</div>
+<div class="note">工程模板在 <code>src/events.c(pp)</code> 中定义 <code>g_inst</code> / <code>g_ui</code>，<code>main</code> 创建实例后赋值；事件绑定与生成胶水由设计器写入布局和 <code>build/generated/</code>，用户只需在工程源码中实现 handler：C 工程使用 <code>events.c</code> + <code>UIInstance g_inst</code>（C ABI）；C++ 工程使用 <code>events.cpp</code> + <code>UICornerstone::UICornerstone* g_ui</code>（Binding，只链接 Binding，不要调用 C ABI <code>UICornerstone_FindControl</code>，否则会 LNK2019）。</div>
 
 <h2>16.5 复合控件自检</h2>
 
@@ -221,7 +221,7 @@ void onBtnOpenDialog_Click(UIControlHandle ctl, void* user) {
   <li>条目数量、标题、快捷键和分隔符在属性面板中是否一致。</li>
   <li>事件树中的条目路径是否与最终显示顺序一致。</li>
   <li>预览中实际点击条目，确认执行的是目标 handler。</li>
-  <li>导出工程后检查条目 action 和 handler 名称。</li>
+  <li>构建运行工程后检查条目 action 和 handler 名称。</li>
 </ol>
 
 <div class="chapter-nav">

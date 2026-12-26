@@ -14,99 +14,143 @@
 
 <h1>6 工程与文件</h1>
 
-<h2>6.1 新建工程</h2>
+<p>本章是工程模式的专题说明：从新建/打开 C/C++ 工程、理解工程目录，到在工程文件树与代码编辑器中编辑源码、布局 JSON、配置文件和事件代码。旧版单文件 <code>.csd</code> 仍可打开、编辑并转换为工程。</p>
 
-<p>选择 <span class="menu-path">文件 → 新建</span>。设计器会清空画布、组件定义、事件代码和主题，恢复默认画布尺寸，并清除当前工程路径。</p>
+<h2>6.1 工程模式（<code>.cdproj</code>）与旧 <code>.csd</code></h2>
 
-<div class="warn">新建前如果有未保存修改，请先保存。当前版本不会自动提示保存。</div>
+<table>
+<tr><th>形态</th><th>入口</th><th>说明</th></tr>
+<tr><td>工程模式（推荐）</td><td><code>&lt;name&gt;.cdproj</code></td><td>清单文件描述语言、布局路径、源码根、构建输出与生成物；布局在 <code>ui/main.csd</code>，用户源码在 <code>src/</code>，支持工程文件树、多标签代码编辑、事件回调源码和工程目录 CMake/构建脚本构建。</td></tr>
+<tr><td>旧单文件</td><td><code>*.csd</code></td><td>兼容可打开；布局与 <code>metadata.handlers</code> 保存在同一个 <code>.csd</code>。可通过 <span class="menu-path">文件 → 转换为 C/C++ 工程…</span> 迁移。</td></tr>
+</table>
 
-<h2>6.2 打开工程</h2>
+<h2>6.2 新建 C/C++ 工程</h2>
 
-<p>选择 <span class="menu-path">文件 → 打开</span>，在文件对话框中选择 <code>.csd</code> 工程。也可以：</p>
+<p>选择 <span class="menu-path">文件 → 新建</span>，在工程对话框中填写工程名、父目录并选择 <strong>C</strong> 或 <strong>C++</strong> 类型。设计器会在父目录创建同名工程目录，包含：</p>
 
 <ul>
-  <li>把 <code>.csd</code> 或 <code>.json</code> 文件从资源管理器拖入设计器窗口。</li>
-  <li>从 <span class="menu-path">文件 → 最近文件</span> 选择最近工程。</li>
-  <li>启动时通过命令行把文件路径作为参数传入。</li>
+  <li><code>&lt;name&gt;.cdproj</code> 工程清单；</li>
+  <li><code>ui/main.csd</code> 布局文件（含一个最小起始控件）；</li>
+  <li><code>src/main.c(pp)</code> 与 <code>src/events.c(pp)</code> 用户源码；</li>
+  <li><code>CMakeLists.txt</code>、<code>build_debug.bat</code>、<code>build_release.bat</code> 构建脚本；</li>
+  <li><code>sdk/</code> 发布绑定与核心头/运行时、<code>assets/</code> 默认字体与资源。</li>
 </ul>
 
-<p>打开成功后，窗口标题显示项目文件名，状态栏提示“已打开”；失败时保留当前工程并在状态栏或控制台给出错误。</p>
+<p>新建前如有未保存的源文件修改，设计器会先提示放弃确认；新建成功后窗口标题显示工程名，左侧“工程”页签自动填充工程文件树。</p>
 
-<h2>6.3 保存与另存为</h2>
+<h2>6.3 打开、最近文件、拖入与命令行</h2>
+
+<ul>
+  <li><span class="menu-path">文件 → 打开</span>：选择 <code>.cdproj</code> 打开工程模式；选择旧 <code>.csd</code> 按旧单文件模式打开。导入运行/布局 JSON 请使用 <span class="menu-path">文件 → 导入 JSON</span>，或把 <code>.json</code> 从资源管理器拖入窗口。</li>
+  <li><span class="menu-path">文件 → 最近文件</span>：最多保留 10 个最近工程，不存在的路径在启动/打开时自动清理；记录保存在 <code>designer_settings.json</code>。</li>
+  <li>从资源管理器拖入 <code>.cdproj</code> / <code>.csd</code> / <code>.json</code> 分别按工程 / 旧版布局 / 导入 JSON 处理。</li>
+  <li>命令行参数可传工程/布局路径：<code>CornerstoneDesigner.exe "D:\Projects\Demo\Demo.cdproj"</code>。</li>
+</ul>
+
+<h2>6.4 保存与工程另存为</h2>
 
 <table>
 <tr><th>操作</th><th>菜单位置</th><th>说明</th></tr>
-<tr><td>保存</td><td>文件 → 保存</td><td>已有路径直接保存；无路径时弹出保存对话框</td></tr>
-<tr><td>另存为</td><td>文件 → 另存为</td><td>选择新路径，不影响原文件</td></tr>
+<tr><td>保存工程</td><td>文件 → 保存</td><td>写回工程布局与清单，并刷新生成物（如事件绑定胶水）；遇生成物冲突时先提示，不静默覆盖用户修改。</td></tr>
+<tr><td>工程另存为</td><td>文件 → 另存为</td><td>复制工程到新目录/新名称，保留原工程不变。</td></tr>
+<tr><td>源码保存</td><td>代码编辑器中 <span class="kbd">Ctrl</span>+<span class="kbd">S</span> / <span class="kbd">Ctrl</span>+<span class="kbd">Shift</span>+<span class="kbd">S</span></td><td>保存当前/全部打开文件；虚拟文档（原始 JSON、主题 JSON、组件属性等）执行“应用”。</td></tr>
 </table>
 
-<p>保存成功后未保存标记 <code>*</code> 消失；保存失败时先检查目标目录是否存在、文件是否被占用、路径是否过长。</p>
+<p>保存成功后工程布局/清单的未保存状态清除；窗口标题 <code>*</code> 在“工程布局/清单有未保存修改”或“代码编辑器有未保存源文件/虚拟文档”时显示，二者都保存/应用后才消失（仅布局/清单修改且编辑器无脏源文件/虚拟文档时，<span class="menu-path">文件 → 保存</span> 后标题 <code>*</code> 即消失）；页签 <code>*</code> 仅对应各自源文件/虚拟文档。保存失败时先检查目标目录是否存在、文件是否被占用、路径是否过长。<span class="menu-path">文件 → 保存</span> 只保存工程布局/清单并刷新生成物，不会保存代码编辑器里未保存的源文件或应用脏虚拟文档（请用编辑器 <span class="kbd">Ctrl</span>+<span class="kbd">S</span> / <span class="kbd">Ctrl</span>+<span class="kbd">Shift</span>+<span class="kbd">S</span>）。生成胶水位于 <code>build/generated/</code>，默认只由设计器刷新；若用户修改了它，设计器会在保存/重新生成校验生成物时提示冲突，不静默覆盖用户修改。</p>
 
-<h2>6.4 最近文件</h2>
+<h2>6.5 工程文件树与代码编辑</h2>
 
-<p><span class="menu-path">文件 → 最近文件</span> 最多保留 10 个项目，最近使用的排在最前。列表会压缩显示超长路径，但点击时仍使用完整路径。</p>
+<p>工程模式左侧“工程”页签显示<strong>工程根目录</strong>下的目录树，包括工程清单、<code>ui/</code> 布局、<code>src/</code> 源码、<code>README</code>/<code>CMakeLists.txt</code> 等全部文件（跳过 <code>.git</code> 等版本控制目录）。目录初始收起；点击目录箭头展开时按需加载该目录的直接子节点。点击文件即可在中央共享工作区打开代码编辑页签。</p>
 
 <ul>
-  <li>不存在的路径会在启动或打开时从列表中移除。</li>
-  <li>最近文件保存在设计器 exe 同目录的 <code>designer_settings.json</code>。</li>
-  <li>列表为空时“最近文件”菜单项置灰。</li>
+  <li><strong>编辑范围</strong>：所有 UTF-8 文本文件（如 <code>.c/.cpp/.h/.hpp/.json/.csd/.cdproj/.md/.txt</code> 等）均可打开和编辑；二进制、非 UTF-8 或超过 2MB 的文件会在状态栏提示无法打开，不破坏当前编辑状态。</li>
+  <li><strong>语法着色</strong>：C/C++ 文件按 C/C++ 词法着色；<code>.json/.jsonc/.csd/.cdproj</code> 按 JSON 着色；支持行号、当前行高亮和字节区间颜色 span（可在 <span class="menu-path">编辑 → 选项…</span> 关闭行号/当前行高亮）。</li>
+  <li><strong>多标签</strong>：每个文件独立缓冲、脏标记 <code>*</code>、编码/BOM、换行风格、光标与滚动位置；文件标签可单独关闭（有未保存修改时询问保存并关闭/放弃修改/取消）。</li>
+  <li><strong>编辑入口</strong>：左侧工程树点击文件、事件页签的“代码”按钮（跳转到 <code>callbackEntries</code> 指向的源码并定位函数）、菜单 <span class="menu-path">文件 → 代码编辑器</span> 或 <span class="menu-path">编辑 → 原始 JSON…</span> 等。</li>
+  <li><strong>只读/受管文件</strong>：被工程生成器登记为 <code>generated</code> 所有权的生成物仍可查看，但编辑与保存会被拦截；通过冲突接管/接管操作转为用户所有后可解除只读，但后续保存/重新生成校验仍会因受管生成物冲突阻止覆盖（需处理该生成物或工程清单后再保存）。</li>
+  <li><strong>布局/清单直接编辑限制</strong>：在代码编辑器中直接编辑 <code>ui/main.csd</code>/<code>&lt;name&gt;.cdproj</code> 只改磁盘文本，不会反写画布或工程内存模型；需修改布局请用 <span class="menu-path">编辑 → 原始 JSON…</span>。画布修改后执行 <span class="menu-path">文件 → 保存</span> 会按当前画布模型重写布局/清单，并静默同步已打开的<strong>干净</strong>页签；若这些页签有未保存本地修改，会走外部变更/保存冲突提示，不会静默丢弃。</li>
+  <li><strong>快捷键与编辑范围限制</strong>：代码编辑页可见时 <span class="kbd">Ctrl</span>+<span class="kbd">S</span>/<span class="kbd">Ctrl</span>+<span class="kbd">Shift</span>+<span class="kbd">S</span> 由编辑器处理；此时主窗口 <span class="kbd">F5</span>/<span class="kbd">Ctrl</span>+<span class="kbd">Z</span>/<span class="kbd">Ctrl</span>+<span class="kbd">Y</span>/<span class="kbd">Ctrl</span>+<span class="kbd">J</span> 不会穿透到画布。代码编辑器当前不提供撤销/重做（<span class="kbd">Ctrl</span>+<span class="kbd">Z</span>/<span class="kbd">Y</span> 仅在画布页等非编辑器页作用于画布操作）、查找替换和 Tab 缩进。</li>
 </ul>
 
-<h2>6.5 导入和导出 JSON</h2>
+<h3>6.5.1 外部修改与文件删除</h3>
+
+<ul>
+  <li>已打开文件（含本地有未保存修改的文件）被外部修改或删除时，状态栏/弹窗提示“全部重新加载 / 保留本地”；含未保存修改的提示会额外警告重新加载将放弃本地修改，多文件提示合并一次显示。</li>
+  <li>选择<strong>全部重新加载</strong>：存在的文件按原编码/换行风格重新载入；<strong>已被删除的文件会直接关闭对应页签</strong>（文件已不存在）。</li>
+  <li>选择<strong>保留本地</strong>：保留当前缓冲与脏状态并标记外部已变更；之后保存会进入保存冲突确认（覆盖保存 / 重新加载 / 取消）。若文件已被删除，冲突确认中选择“重新加载”会关闭页签。</li>
+  <li>文件树会在外部新文件创建/删除后自动刷新；未打开文件的外部变更不弹窗，不影响编辑。</li>
+</ul>
+
+<h2>6.6 原始 JSON、主题 JSON、组件属性与槽 JSON</h2>
+
+<p>以下编辑功能现在直接打开在中央代码编辑器的新页签中（虚拟文档，不落盘），不再弹出单独的编辑窗口。在代码编辑页可见时按 <span class="kbd">Ctrl</span>+<span class="kbd">S</span>（当前页）或 <span class="kbd">Ctrl</span>+<span class="kbd">Shift</span>+<span class="kbd">S</span>（全部已修改页），或在关闭脏虚拟页签时选择“保存并关闭”，会调用对应“应用”；成功后页签脏标记消失，失败时保留页签与输入并在状态栏/全局提示中显示错误。<span class="menu-path">文件 → 保存</span> 仅保存工程布局/清单与生成物，不应用虚拟文档：</p>
+
+<table>
+<tr><th>入口</th><th>编辑内容</th><th>应用效果</th></tr>
+<tr><td><span class="menu-path">编辑 → 原始 JSON…</span> / <span class="kbd">Ctrl</span>+<span class="kbd">J</span></td><td>选中控件的 JSON 或整布局 JSON</td><td>校验后写回画布/模型并进入撤销栈；格式错误保持页签打开。</td></tr>
+<tr><td><span class="menu-path">编辑 → 主题 JSON…</span></td><td>项目主题 JSON</td><td>校验为对象后更新项目主题并进入撤销栈，预览/工程运行生效。</td></tr>
+<tr><td><span class="menu-path">编辑 → 组件实例属性…</span></td><td>选中组件实例的 props 键值 JSON</td><td>更新实例属性并刷新模板占位替换。</td></tr>
+<tr><td>组件编辑中的“组件属性…”</td><td>组件定义 <code>props</code> 声明 JSON</td><td>校验类型声明后更新组件定义。</td></tr>
+<tr><td>槽控件管理中的“编辑 JSON…”</td><td>当前槽目标 JSON</td><td>应用槽 JSON 并即时刷新宿主/画布。</td></tr>
+<tr><td>旧 <code>.csd</code> 的事件/Tooltip 代码</td><td>包含头文件与回调函数体（以标记注释分隔）</td><td>保存后写回 <code>metadata.handlers</code>/<code>handlerIncludes</code> 并进入撤销栈。</td></tr>
+</table>
+
+<div class="note">虚拟文档页签与真实文件页签共用标签栏和关闭按钮；关闭脏虚拟文档同样会提示保存/放弃/取消。应用失败（例如 JSON 语法错误）不会关闭页签，修正后重新保存即可。</div>
+
+<h2>6.7 代码编辑选项（编辑 → 选项…）</h2>
+
+<p>选择 <span class="menu-path">编辑 → 选项…</span> 打开选项对话框。首版提供代码编辑显示选项：</p>
+
+<ul>
+  <li><strong>字体名</strong>：引擎内置字体列表（默认 <code>maplemono-nf-cn-regular</code> 等宽字体）；</li>
+  <li><strong>字号</strong>：12/14/16/18/20/24；</li>
+  <li><strong>行高</strong>：18/20/22/24/26/28（自动不小于字号）；</li>
+  <li><strong>样式</strong>：是否显示行号、是否高亮当前行。</li>
+</ul>
+
+<p>点击“确定”后立即应用到代码编辑器（真实文件与虚拟文档共用同一编辑控件），并写入同目录 <code>designer_settings.json</code> 的 <code>codeEditor</code> 对象，下次启动继续生效。</p>
+
+<h2>6.8 导入/导出 JSON 与旧 <code>.csd</code> 兼容</h2>
 
 <table>
 <tr><th>操作</th><th>菜单</th><th>结果</th></tr>
-<tr><td>导入 JSON</td><td>文件 → 导入 JSON</td><td>用 JSON 布局替换当前画布内容，成为设计器中的工程</td></tr>
+<tr><td>导入 JSON</td><td>文件 → 导入 JSON</td><td>用 JSON 布局替换当前画布内容</td></tr>
 <tr><td>导出 JSON</td><td>文件 → 导出 JSON</td><td>只导出运行布局，供 UICornerstone 加载</td></tr>
+<tr><td>转换为工程</td><td>文件 → 转换为 C/C++ 工程…</td><td>把旧 <code>.csd</code> 迁移为 <code>.cdproj</code> 工程目录</td></tr>
 </table>
 
-<p><code>.csd</code> 与导出 <code>.json</code> 的区别：<code>.csd</code> 还包含设计器元数据（组件、事件代码、配置等）；导出 JSON 主要是控件树、viewport 和运行时字段。</p>
+<p><code>.csd</code> 包含设计器元数据（组件、事件入口等）；导出的运行 JSON 主要是控件树、viewport 和运行时字段。需要保留设计器信息时不要用导出 JSON 代替保存。</p>
 
-<div class="note">导入和导出走的是不同路径：导入用于接续编辑别人的布局；导出用于把当前工程交给运行时。需要保留设计器信息时不要用导出 JSON 代替保存。</div>
+<p><strong>导出与构建说明</strong>：工程模式使用工程目录自带的 <code>CMakeLists.txt</code> / <code>build_debug.bat</code> / <code>build_release.bat</code> 构建；设计器文件菜单提供 <span class="menu-path">文件 → 导出 JSON</span> 与 <span class="menu-path">文件 → 导出项目报告</span>。</p>
 
-<h2>6.6 拖入文件</h2>
+<h2>6.9 设计器设置（<code>designer_settings.json</code>）</h2>
 
-<ul>
-  <li>拖入 <code>.csd</code>：作为工程打开。</li>
-  <li>拖入 <code>.json</code>：作为布局导入。</li>
-  <li>其它扩展名：忽略，不改变当前工程。</li>
-</ul>
-
-<h2>6.7 命令行打开</h2>
-
-<p>可以把路径作为启动参数：</p>
-
-<pre><code>CornerstoneDesigner.exe "D:\Projects\Demo.csd"</code></pre>
-
-<p>命令行路径不经过文件对话框，适合长路径或从脚本启动设计器。路径无效时启动普通空白工程。</p>
-
-<h2>6.8 设计器设置</h2>
-
-<p><code>designer_settings.json</code> 位于 exe 同目录，当前记录：</p>
+<p><code>designer_settings.json</code> 位于设计器 exe 同目录，当前记录：</p>
 
 <ul>
-  <li><code>lastFileDir</code>：文件对话框记忆目录</li>
-  <li><code>lastFolderDir</code>：目录对话框记忆目录</li>
-  <li><code>recentFiles</code>：最近文件列表</li>
+  <li><code>lastFileDir</code>：文件对话框记忆目录；</li>
+  <li><code>lastFolderDir</code>：目录对话框记忆目录；</li>
+  <li><code>recentFiles</code>：最近工程/文件列表（≤10）；</li>
+  <li><code>codeEditor</code>：代码编辑选项（<code>font</code> / <code>fontSize</code> / <code>lineHeight</code> / <code>showLineNumbers</code> / <code>currentLineHighlight</code>）。</li>
 </ul>
 
 <p>文件损坏或缺失时设计器使用空设置启动，不会阻止打开工程。</p>
 
-<h2>6.9 工程文件里有什么</h2>
+<h2>6.10 工程文件里有什么</h2>
 
 <table>
-<tr><th>字段</th><th>内容</th></tr>
-<tr><td>layout.controls</td><td>控件树、位置、尺寸、属性、事件</td></tr>
-<tr><td>layout.components</td><td>组件定义与模板</td></tr>
-<tr><td>layout.viewport</td><td>画布尺寸、标题、背景</td></tr>
-<tr><td>layout.theme</td><td>项目主题（可选）</td></tr>
-<tr><td>metadata</td><td>事件代码、handler includes、画布元数据</td></tr>
-<tr><td>version</td><td>工程格式版本</td></tr>
+<tr><th>路径/字段</th><th>内容</th></tr>
+<tr><td><code>&lt;name&gt;.cdproj</code></td><td>工程清单：<code>format</code>/<code>version</code>/<code>name</code>/<code>language</code>/<code>layout</code>/<code>sourceRoots</code>/<code>build</code>/<code>generated</code></td></tr>
+<tr><td><code>ui/main.csd</code></td><td>工程布局文件：<code>layout.controls</code> 控件树、<code>layout.components</code> 组件定义、<code>layout.viewport</code> 画布、<code>metadata.callbackEntries</code> 事件入口等</td></tr>
+<tr><td><code>src/</code></td><td>C/C++ 用户源码：<code>main.c(pp)</code>、<code>events.c(pp)</code>，事件绑定/回调入口位于其中</td></tr>
+<tr><td><code>build/generated/</code></td><td>设计器生成的绑定声明/注册胶水与派生运行布局；在工程文件树中显示但受只读/受管保护（编辑/保存被拦截；接管后转为用户所有可编辑，但保存/重新生成校验仍会报告生成物冲突并阻止覆盖）；<code>build.outputDir</code> 默认不纳入外部监控，保存/重新生成校验时仍按生成物保护契约提示冲突</td></tr>
+<tr><td><code>CMakeLists.txt</code> / <code>build_*.bat</code></td><td>工程构建配置与一键构建脚本</td></tr>
+<tr><td><code>sdk/</code> / <code>assets/</code></td><td>发布包分发的绑定/核心库与默认字体/图片等资源</td></tr>
 </table>
 
 <div class="chapter-nav">
   <a href="04-concepts.html">← 上一章：5 核心概念</a>
-  <a href="06-toolbox.html">下一章：7 工具箱与放置 →</a>
+  <a href="06-toolbox.html">下一章：7 工具箱与控件放置 →</a>
 </div>
 
 </div>

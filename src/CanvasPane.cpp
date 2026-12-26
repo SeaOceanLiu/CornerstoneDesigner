@@ -12,6 +12,7 @@
 #include "Designer/ConstDef.h"
 
 #include "Designer/ControlModel.h"
+#include "Designer/CodeSyntax.h"
 #include "Designer/DialogStyle.h"
 #include "Designer/SlotModel.h"
 #include "Designer/SourceTools.h"
@@ -244,6 +245,7 @@ std::string toolboxIconOf(const std::string& tb) {
         { "tBtn", "gen/icons/button.svg" }, { "tLabel", "gen/icons/label.svg" },
         { "tImage", "gen/icons/image.svg" }, { "tCheck", "gen/icons/check-box.svg" },
         { "tEdit", "gen/icons/edit-box.svg" }, { "tArea", "gen/icons/text-area.svg" },
+        { "tCode", "gen/icons/code-editor.svg" },
         { "tBar", "gen/icons/progress-bar.svg" }, { "tSlider", "gen/icons/slider.svg" },
         { "tScroll", "gen/icons/scroll-bar.svg" }, { "tShape", "gen/icons/shape.svg" },
         { "tPanel", "gen/icons/panel.svg" }, { "tWin", "gen/icons/win-frame.svg" },
@@ -268,6 +270,7 @@ static const ToolboxCatalogEntry kToolboxCatalog[] = {
     { "grpBasic", "基础控件", "tCheck", "复选框 CheckBox" },
     { "grpBasic", "基础控件", "tEdit", "输入框 EditBox" },
     { "grpBasic", "基础控件", "tArea", "多行文本 TextArea" },
+    { "grpBasic", "基础控件", "tCode", "代码编辑 CodeEditor" },
     { "grpBasic", "基础控件", "tBar", "进度条 ProgressBar" },
     { "grpBasic", "基础控件", "tSlider", "滑块 Slider" },
     { "grpBasic", "基础控件", "tScroll", "滚动条 ScrollBar" },
@@ -337,6 +340,12 @@ static std::string slotTargetMatchKey(const std::vector<std::string>& path,
                                       const std::string& slotKey,
                                       bool cellEntry, int cellCol);
 static std::string menuItemMatchKey(const std::string& itemPath);
+
+static std::string buildLegacyHandlerDoc(const std::string& includes,
+                                         const std::string& signature,
+                                         const std::string& body);
+static bool splitLegacyHandlerDoc(const std::string& text, std::string& includes,
+                                  std::string& body);
 
 static void stripGhostJson(nlohmann::json& j);   // C4：JSON 视图/载入剥离幽灵（定义见 F3.5 段）
 static std::string wrapDialogText(const std::string& text, size_t width);   // 通知/确认对话框换行
@@ -1061,6 +1070,7 @@ static bool controlSpec(const std::string& tb, float& w, float& h,
         { "tCheck",  120, 24,  "复选框",      "check" },
         { "tEdit",   140, 28,  "输入框",      "edit" },
         { "tArea",   180, 90,  "文本域",      "area" },
+        { "tCode",   360, 200, "代码编辑器",  "code" },
         { "tBar",    160, 18,  "进度条",      "bar" },
         { "tSlider", 140, 24,  "滑块",        "slider" },
         { "tScroll", 140, 16,  "滚动条",      "scroll" },
@@ -1093,6 +1103,7 @@ static std::string controlTypeOf(const std::string& tb) {
     static const std::pair<const char*, const char*> kMap[] = {
         { "tBtn", "button" },   { "tLabel", "label" },   { "tImage", "image" },
         { "tCheck", "check-box" }, { "tEdit", "edit-box" }, { "tArea", "text-area" },
+        { "tCode", "code-editor" },
         { "tBar", "progress-bar" }, { "tSlider", "slider" }, { "tScroll", "scroll-bar" },
         { "tShape", "shape" },  { "tPanel", "panel" },   { "tWin", "win-frame" },
         { "tSplit", "splitter" }, { "tTabs", "tab-control" }, { "tCombo", "combo-box" },
@@ -1111,6 +1122,7 @@ static const char* toolboxIdOfControlType(const std::string& type) {
     static const std::pair<const char*, const char*> kMap[] = {
         { "button", "tBtn" },   { "label", "tLabel" },   { "image", "tImage" },
         { "check-box", "tCheck" }, { "edit-box", "tEdit" }, { "text-area", "tArea" },
+        { "code-editor", "tCode" },
         { "progress-bar", "tBar" }, { "slider", "tSlider" }, { "scroll-bar", "tScroll" },
         { "shape", "tShape" },  { "panel", "tPanel" },   { "win-frame", "tWin" },
         { "splitter", "tSplit" }, { "tab-control", "tTabs" }, { "combo-box", "tCombo" },
@@ -1145,6 +1157,17 @@ Control CanvasPane::createViewportControl(const std::string& tb, float x, float 
     else if (tb == "tArea") {
         ctl = m_viewport->CreateTextArea(x, y, w, h);
         if (ctl.IsValid()) ctl.SetBool(PropertyNames::kAutoScroll, false);   // P0-68：设计控件编辑式光标跟随
+    }
+    else if (tb == "tCode") {
+        ctl = m_viewport->CreateCodeEditor(x, y, w, h);
+        if (ctl.IsValid()) {
+            ctl.SetString(PropertyNames::kFont, PropertyNames::kFontMapleMonoNFCNRegular);
+            ctl.SetInt(PropertyNames::kFontSize, 16);
+            ctl.SetInt(PropertyNames::kLineHeight, 22);
+            ctl.SetBool(PropertyNames::kShowLineNumbers, true);
+            ctl.SetBool(PropertyNames::kCurrentLineHighlight, true);
+            ctl.SetBool(PropertyNames::kReadOnly, false);
+        }
     }
     else if (tb == "tBar")    ctl = m_viewport->CreateProgressBar(x, y, w, h);
     else if (tb == "tSlider") ctl = m_viewport->CreateSlider(x, y, w, h, kSliderMin, kSliderMax, kSliderDefault);
@@ -11732,9 +11755,7 @@ void CanvasPane::tickInput() {
     }
     // 编辑对话框/浮层覆盖画布：画布不响应鼠标（点击对话框不应被当作空白点击清选择 ✗）
     if (m_externalOverlay ||
-        m_slotJsonEditor.IsOpen() || m_compPropsEditor.IsOpen() ||
-        m_jsonEditor.IsOpen() || m_handlerCodeEditor.IsOpen() || m_codeEditor.IsOpen() ||
-        m_themeEditor.IsOpen() || m_themeMgr.IsOpen() ||
+        m_codeEditor.IsOpen() || m_themeMgr.IsOpen() ||
         (m_compDlg.IsValid() && m_compDlg.GetBool(PropertyNames::kPopupVisible)) ||
         (m_confirmDlg.IsValid() && m_confirmDlg.GetBool(PropertyNames::kPopupVisible)) ||
         (m_msgDlg.IsValid() && m_msgDlg.GetBool(PropertyNames::kPopupVisible)) ||
@@ -12810,6 +12831,7 @@ void CanvasPane::writeStatusItem(const char* itemId, const std::string& text) {
 }
 
 void CanvasPane::setStatusHint(const std::string& text) {
+    m_statusHintText = text;
     writeStatusItem("statusHint", text);
 }
 
@@ -12839,7 +12861,7 @@ static std::filesystem::path utf8Path(const std::string& s) {
 // 引擎控件类型串 → 工具箱 id（controlTypeOf 反查；加载/打开路径用）
 static std::string toolboxIdOf(const std::string& type) {
     static const char* kAll[] = {
-        "tBtn", "tLabel", "tImage", "tCheck", "tEdit", "tArea", "tBar",
+        "tBtn", "tLabel", "tImage", "tCheck", "tEdit", "tArea", "tCode", "tBar",
         "tSlider", "tScroll", "tShape", "tPanel", "tWin", "tSplit", "tTabs",
         "tCombo", "tList", "tTree", "tNum", "tColor", "tMenu", "tStatus",
         "tAni", "tDialog", "tCtx", "tPopup", "tConfirm",
@@ -13157,7 +13179,7 @@ static nlohmann::json runtimeLayoutJson(const nlohmann::json& layout) {
 struct EventSpec { const char* json; const char* bind; const char* types; };
 static const EventSpec kEventSpecs[] = {
     { "onClick",            "click",             "button,label,check-box,combo-box,color-picker,numeric-up-down" },
-    { "onTextChanged",      "text-changed",      "edit-box,text-area" },
+    { "onTextChanged",      "text-changed",      "edit-box,text-area,code-editor" },
     { "onEnter",            "enter",             "edit-box,text-area" },
     { "onSelectionChanged", "selection-changed", "combo-box,list-view" },
     { "onSelect",           "select",            "tree-view,list-view" },
@@ -14434,6 +14456,7 @@ bool CanvasPane::SaveProject(const std::string& path) {
         m_projectPath = path;
         setStatusHint(u8"已保存：" + path);
         std::printf("[CanvasPane] project saved: %s\n", path.c_str());
+        notifyProjectFileSelfWrite(path);
         return true;
     }
     std::ofstream f(utf8Path(path), std::ios::binary);   // 宽字符路径
@@ -15472,13 +15495,16 @@ void CanvasPane::configureProjectWatcher() {
         m_brokenCallbacks.clear();
         return;
     }
-    std::vector<std::string> roots = m_project.sourceRoots;
-    roots.push_back("include");
+    // 工程文件树/代码编辑支持工程根全部文件：watcher 监视工程根（跳过 VCS 与构建输出目录）
+    const std::vector<std::string> roots = {"."};
+    std::vector<std::string> excludes = {".git", ".svn", ".hg"};
+    const std::string buildOut = normalizeRelativePath(m_project.build.outputDir);
+    if (!buildOut.empty()) excludes.push_back(buildOut);
     const std::vector<std::string> callbacks = collectWatcherCallbackFiles();
     const std::vector<std::string> managed = collectWatcherManagedGeneratedFiles();
     m_fileWatcher.Configure(m_project.projectRoot, roots, callbacks, managed,
                             FileWatcher::kDefaultPollIntervalMs,
-                            FileWatcher::kDefaultDebounceMs);
+                            FileWatcher::kDefaultDebounceMs, excludes);
     m_fileWatcher.Prime();
     m_brokenCallbacks.clear();
     refreshProjectCallbackValidity();
@@ -15563,6 +15589,13 @@ void CanvasPane::notifyHostSourceWrite(const std::string& relRaw) {
     std::printf("[CanvasPane] host source write synced: %s\n", rel.c_str());
 }
 
+void CanvasPane::notifyProjectFileSelfWrite(const std::string& absOrRelPath) {
+    if (!m_hasProject) return;
+    std::string rel, err;
+    if (!m_project.relativePath(absOrRelPath, rel, err)) return;
+    notifyHostSourceWrite(rel);
+}
+
 void CanvasPane::handleProjectExternalChanges(const std::vector<FileChange>& changes) {
     if (!m_hasProject || changes.empty()) return;
     std::vector<std::string> sourceRels;
@@ -15597,6 +15630,8 @@ void CanvasPane::handleProjectExternalChanges(const std::vector<FileChange>& cha
                     }
                     std::printf("[CanvasPane] managed generated takeover save failed: %s (%s)\n",
                                 rel.c_str(), gerr.c_str());
+                } else {
+                    notifyProjectFileSelfWrite(m_project.manifestPath);
                 }
             }
             if (recordFound) {
@@ -15727,11 +15762,17 @@ bool CanvasPane::RegenerateProjectArtifacts(std::string& err, bool* conflict) {
         std::string detail;
         for (const auto& rel : conflicts) {
             std::string ge;
-            bool cf = false;
-            guard.writeGeneratedFile(rel, std::string(), ge, &cf);
-            if (!detail.empty()) detail += u8"；";
-            detail += rel + u8"：" + ge;
+            // 接管/标记为用户所有（只保存清单与所有权，不写空内容覆盖目标文件，避免预检后删除的 TOCTOU 写空文件）
+            if (guard.takeoverGeneratedFile(rel, ge)) {
+                if (!detail.empty()) detail += u8"；";
+                detail += rel + u8"：已标记为用户所有（未覆盖）";
+            } else {
+                if (!detail.empty()) detail += u8"；";
+                detail += rel + u8"：" + (ge.empty() ? std::string(u8"标记用户所有失败") : ge);
+            }
         }
+        // 冲突处理中 guard 可能已写清单（ownership=user）；同步 watcher 基线与已打开清单干净页签，避免误报外部修改
+        notifyProjectFileSelfWrite(m_project.manifestPath);
         syncCodeEditorReadOnlyPaths();
         if (conflict) *conflict = true;
         err = u8"生成文件与基线不一致/已由用户接管，拒绝覆盖（未写入任何生成物）：" + detail;
@@ -15748,19 +15789,22 @@ bool CanvasPane::RegenerateProjectArtifacts(std::string& err, bool* conflict) {
             if (!p.existed) {
                 std::error_code ecRm;
                 std::filesystem::remove(utf8Path(abs), ecRm);
-                continue;
+            } else {
+                SourceDocument doc;
+                const bool bom = p.bytes.rfind("\xEF\xBB\xBF", 0) == 0;
+                doc.text = d21NormalizeNewlines(bom ? p.bytes.substr(3) : p.bytes);
+                doc.utf8Bom = bom;
+                doc.crlf = false;
+                std::string we;
+                writeSourceDocument(abs, doc, we);
             }
-            SourceDocument doc;
-            const bool bom = p.bytes.rfind("\xEF\xBB\xBF", 0) == 0;
-            doc.text = d21NormalizeNewlines(bom ? p.bytes.substr(3) : p.bytes);
-            doc.utf8Bom = bom;
-            doc.crlf = false;
-            std::string we;
-            writeSourceDocument(abs, doc, we);
+            m_fileWatcher.NotifySelfWrite(p.rel);
+            if (m_codeEditorProjectOpen) m_codeEditor.NotifyHostWrite(p.rel);
         }
         m_project = preManifest;
         std::string se;
         m_project.save(se);
+        notifyProjectFileSelfWrite(m_project.manifestPath);
     };
 
     GeneratedFileGuard guard(m_project);
@@ -15803,7 +15847,11 @@ bool CanvasPane::RegenerateProjectArtifacts(std::string& err, bool* conflict) {
     }
     syncCodeEditorReadOnlyPaths();
     if (conflict) *conflict = anyConflict;
-    for (const auto& rel : targetRels) m_fileWatcher.NotifySelfWrite(rel);
+    for (const auto& rel : targetRels) {
+        m_fileWatcher.NotifySelfWrite(rel);
+        if (m_codeEditorProjectOpen) m_codeEditor.NotifyHostWrite(rel);
+    }
+    notifyProjectFileSelfWrite(m_project.manifestPath);
     return true;
 }
 
@@ -15907,6 +15955,7 @@ bool CanvasPane::SaveProjectDocument(std::string& err) {
         setStatusHint(u8"工程清单保存失败：" + err);
         return false;
     }
+    notifyProjectFileSelfWrite(m_project.manifestPath);
     setStatusHint(u8"工程已保存：" + m_project.name + u8"（" + m_project.manifestPath + u8"）");
     std::printf("[CanvasPane] project document saved: %s\n", m_project.manifestPath.c_str());
     return true;
@@ -15974,6 +16023,7 @@ bool CanvasPane::EnsureCodeEditorProject(bool activate, std::string& err) {
         m_codeEditor.SetDirtyNotify([this]() {
             if (m_sourceDirtyFn) m_sourceDirtyFn();
         });
+        m_codeEditor.SetStatusHintNotify([this](const std::string& s) { setStatusHint(s); });
         m_codeEditor.SetFileWrittenNotify([this](const std::string& rel) {
             m_fileWatcher.NotifySelfWrite(rel);
         });
@@ -15984,6 +16034,10 @@ bool CanvasPane::EnsureCodeEditorProject(bool activate, std::string& err) {
 
 bool CanvasPane::OpenCodeEditor(const std::string& relFile, const std::string& symbol) {
     if (!m_hasProject) {
+        if (m_codeEditor.TabCount() > 0) {
+            m_codeEditor.Show();
+            return true;
+        }
         setStatusHint(u8"请先打开或创建工程（.cdproj）再使用代码编辑器");
         return false;
     }
@@ -16013,9 +16067,42 @@ bool CanvasPane::OpenCodeEditor(const std::string& relFile, const std::string& s
     return true;
 }
 
+bool CanvasPane::OpenEditorVirtualDocument(const std::string& key, const std::string& title,
+                                           const std::string& text, const std::string& language,
+                                           std::function<bool(const std::string&, std::string&)> apply) {
+    if (!m_ui) return false;
+    std::string err;
+    if (m_hasProject) {
+        if (!EnsureCodeEditorProject(false, err)) {
+            setStatusHint(u8"代码编辑器打开失败：" + err);
+            return false;
+        }
+    } else {
+        // 旧 .csd 模式：主界面工作区已由 CanvasPane::Create 挂载；若之前 CloseProject 解绑则重建回调
+        if (!m_codeEditor.AttachMainUi(m_ui, err)) {
+            setStatusHint(u8"代码编辑器未就绪：" + err);
+            return false;
+        }
+        m_codeEditor.SetDirtyNotify([this]() {
+            if (m_sourceDirtyFn) m_sourceDirtyFn();
+        });
+        m_codeEditor.SetStatusHintNotify([this](const std::string& s) { setStatusHint(s); });
+    }
+    if (!m_codeEditor.OpenVirtualDocument(key, title, text, language, std::move(apply))) {
+        setStatusHint(u8"打开代码编辑器文档失败：" + key);
+        return false;
+    }
+    return true;
+}
+
+void CanvasPane::SetCodeEditorOptions(const CodeEditorOptions& options) {
+    m_codeEditor.SetOptions(options);
+}
+
 void CanvasPane::CloseCodeEditorProject() {
-    if (m_codeEditorProjectOpen) {
+    if (m_codeEditorProjectOpen || m_codeEditor.TabCount() > 0 || m_codeEditor.IsOpen()) {
         m_codeEditor.SetDirtyNotify(std::function<void()>());
+        m_codeEditor.SetStatusHintNotify(std::function<void(const std::string&)>());
         m_codeEditor.SetFileWrittenNotify(std::function<void(const std::string&)>());
         m_codeEditor.CloseProject();
         m_codeEditorProjectOpen = false;
@@ -16028,11 +16115,12 @@ void CanvasPane::TickCodeEditor(double deltaSeconds) {
         const std::vector<FileChange> changes = m_fileWatcher.Tick(deltaSeconds);
         if (!changes.empty()) handleProjectExternalChanges(changes);
     }
-    if (m_codeEditorProjectOpen) m_codeEditor.Tick(deltaSeconds);
+    if (m_codeEditorProjectOpen || m_codeEditor.TabCount() > 0 || m_codeEditor.IsOpen())
+        m_codeEditor.Tick(deltaSeconds);
 }
 
 bool CanvasPane::IsCodeEditorDirty() const {
-    return m_codeEditorProjectOpen && m_codeEditor.HasUnsavedChanges();
+    return m_codeEditor.HasUnsavedChanges();
 }
 
 bool CanvasPane::HasUnsavedSourceChanges() const {
@@ -16040,7 +16128,7 @@ bool CanvasPane::HasUnsavedSourceChanges() const {
 }
 
 bool CanvasPane::IsCodeEditorOpen() const {
-    return m_codeEditorProjectOpen && m_codeEditor.IsOpen();
+    return m_codeEditor.IsOpen();
 }
 
 std::vector<std::string> CanvasPane::BrokenProjectCallbacks() const {
@@ -16048,7 +16136,7 @@ std::vector<std::string> CanvasPane::BrokenProjectCallbacks() const {
 }
 
 void CanvasPane::RequestCloseCodeEditor() {
-    if (m_codeEditorProjectOpen) m_codeEditor.RequestCloseWindow();
+    if (m_codeEditorProjectOpen || m_codeEditor.TabCount() > 0) m_codeEditor.RequestCloseWindow();
 }
 
 bool CanvasPane::SaveProjectAsDocument(const std::string& parentDir, const std::string& newName,
@@ -17407,6 +17495,9 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
         std::fflush(stdout);
     };
     std::fflush(stdout);
+    // 自测固定默认代码编辑显示选项，避免用户存档 designer_settings.json 中的字体/行高影响
+    // 语法高亮像素捕获与布局断言（生产启动仍按设置应用显示选项）。
+    m_codeEditor.SetOptions(CodeEditorOptions{});
     NewProject();
     SetCanvasSize(1440.0f, 900.0f);
     m_collapsedGroups.insert(u8"字体及阴影");   // 本测试校验“收起组不建行”的惰性路径
@@ -20034,47 +20125,44 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             selectItem(cid);
             const std::string selBefore = m_selectedId;
             ShowHandlerCodeDialog(handler);
+            const std::string vkey = "virtual://handler-code/" + handler;
             check(m_selectedId == selBefore && !selBefore.empty(),
                   "code: selection kept while editing");
-            check(m_handlerCodeEditor.IsOpen(), "code: editor dialog ready");
-            check(!m_handlerCodeEditor.DialogHandle().GetBool(PropertyNames::kConfirmVisible),
-                  "code: enter-confirm disabled");
-            check(m_handlerCodeEditor.TopHandle().IsValid() && m_handlerCodeEditor.BodyHandle().IsValid(),
-                  "code: includes/body editors present");
-            check(m_handlerCodeEditor.SliderHandle().IsValid() && m_handlerCodeEditor.ZoomHandle().IsValid(),
-                  "code: font slider + zoom present");
-            check(m_handlerCodeEditor.ZoomHandle().GetString(PropertyNames::kFont) == DialogStyle::kFontName &&
-                  m_handlerCodeEditor.ZoomHandle().GetInt(PropertyNames::kFontSize) == 16 &&
-                  dialogButtonHasThemeStates(m_handlerCodeEditor.ZoomHandle()),
-                  "code: editor dialog zoom button style/font");
+            check(m_codeEditor.IsOpen() && m_codeEditor.HasTab(vkey) &&
+                  m_codeEditor.ActivePath() == vkey,
+                  "code: virtual editor opens in workspace code editor");
+            check(m_codeEditor.TabTitle(vkey).find(handler) != std::string::npos,
+                  "code: virtual tab title");
             {
-                const UIColor dbg = m_handlerCodeEditor.DialogHandle().GetColor(PropertyNames::kBackground);
-                check(dbg.r == 0x25 && dbg.g == 0x2B && dbg.b == 0x35,
-                      "code: editor dialog panel style");
+                Control ced = m_codeEditor.EditAreaHandle();
+                check(ced.IsValid() && ced.GetType() == "code-editor" &&
+                      ced.GetBool(PropertyNames::kShowLineNumbers) &&
+                      ced.GetBool(PropertyNames::kCurrentLineHighlight),
+                      "code: virtual editor uses native code-editor with gutter/current line");
             }
+            check(m_codeEditor.TextOf(vkey).find(handler) != std::string::npos &&
+                  m_codeEditor.TextOf(vkey).find("回调函数体") != std::string::npos,
+                  "code: includes/body virtual document content");
             {
-                std::string f = m_handlerCodeEditor.BodyHandle().GetString(PropertyNames::kFont);
-                std::string norm;
-                for (char ch : f)
-                    if (ch != '_' && ch != '-')
-                        norm += (char)std::tolower((unsigned char)ch);
-                check(norm == "maplemononfcnregular", "code: editor monospace font");
+                const std::string incBefore = m_handlerIncludes;
+                const std::string signature = "void " + handler + "(UIControlHandle ctl, void* user)";
+                const std::string edited = buildLegacyHandlerDoc(
+                    "#include <stdio.h>", signature, "    // selftest edited body");
+                std::string jerr;
+                check(m_codeEditor.SetText(vkey, edited) && m_codeEditor.IsDirty(vkey),
+                      "code: virtual doc edit marks dirty");
+                check(m_codeEditor.SaveFile(vkey, jerr) && !m_codeEditor.IsDirty(vkey),
+                      "code: virtual doc save applies handler body/includes");
+                const std::string src = buildEventsSourceText();
+                check(src.find("// selftest edited body") != std::string::npos &&
+                      src.find("#include <stdio.h>") != std::string::npos,
+                      "code: export uses edited body + includes");
+                check(Undo(), "code: body edit undoable");
+                check(m_handlerBodies.find(handler) == m_handlerBodies.end() &&
+                      m_handlerIncludes == incBefore,
+                      "code: undo restores body/includes");
+                check(m_codeEditor.CloseTab(vkey, true, jerr), "code: virtual tab closes");
             }
-            m_handlerCodeEditor.ApplyFontSize(20);
-            check(m_handlerCodeEditor.BodyHandle().GetInt(PropertyNames::kFontSize) == 20,
-                  "code: font size applies");
-            m_handlerCodeEditor.ApplyFontSize(16);
-            m_handlerCodeEditor.Close();
-            const std::string incBefore = m_handlerIncludes;
-            applyHandlerCodeText(handler, "#include <stdio.h>", "    // selftest edited body");
-            const std::string src = buildEventsSourceText();
-            check(src.find("// selftest edited body") != std::string::npos &&
-                  src.find("#include <stdio.h>") != std::string::npos,
-                  "code: export uses edited body + includes");
-            check(Undo(), "code: body edit undoable");
-            check(m_handlerBodies.find(handler) == m_handlerBodies.end() &&
-                  m_handlerIncludes == incBefore,
-                  "code: undo restores body/includes");
             // 保存/打开往返（metadata.handlers / handlerIncludes ✗）
             m_handlerBodies[handler] = "    // selftest edited body";
             m_handlerIncludes = "#include <stdio.h>";
@@ -20101,13 +20189,17 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             const float oldW = pc->model->props.rect.w;
             selectItem(id);
             ShowRawJsonDialog();
-            if (m_jsonEditor.IsOpen() && m_jsonEditor.BodyHandle().IsValid()) {
-                const std::string txt =
-                    m_jsonEditor.BodyHandle().GetString(PropertyNames::kTextContent);
+            const std::string rkey = "virtual://raw-json/control/" + id;
+            if (m_codeEditor.IsOpen() && m_codeEditor.HasTab(rkey)) {
+                const std::string txt = m_codeEditor.TextOf(rkey);
                 nlohmann::json j = nlohmann::json::parse(txt, nullptr, false);
                 if (j.is_object() && j.contains("rect") && j["rect"].is_object()) {
                     j["rect"]["w"] = oldW + 10.0f;
-                    applyRawJsonText(j.dump(2), id, /*whole=*/false);
+                    std::string jerr;
+                    check(m_codeEditor.SetText(rkey, j.dump(2)) && m_codeEditor.IsDirty(rkey),
+                          "json: virtual doc edit marks dirty");
+                    check(m_codeEditor.SaveFile(rkey, jerr) && !m_codeEditor.IsDirty(rkey),
+                          "json: virtual doc save applies edit");
                     ControlModel* after = findModel(id);
                     check(after && std::fabs(after->props.rect.w - (oldW + 10.0f)) < 0.01f,
                           "json: edit applied");
@@ -20115,35 +20207,87 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                     ControlModel* back = findModel(id);
                     check(back && std::fabs(back->props.rect.w - oldW) < 0.01f,
                           "json: undo restores");
+                    check(m_codeEditor.TabTitle(rkey).find(u8"原始 JSON") != std::string::npos,
+                          "json: virtual tab title");
+                    check(m_codeEditor.CloseTab(rkey, true, jerr), "json: virtual tab closes");
                 } else {
                     check(false, "json: node parse failed");
                 }
-                {
-                    std::string f = m_jsonEditor.BodyHandle().GetString(PropertyNames::kFont);
-                    std::string norm;
-                    for (char ch : f)
-                        if (ch != '_' && ch != '-')
-                            norm += (char)std::tolower((unsigned char)ch);
-                    check(norm == "maplemononfcnregular", "json: editor uses monospace font");
-                }
-                check(!m_jsonEditor.DialogHandle().GetBool(PropertyNames::kConfirmVisible),
-                      "json: enter-confirm disabled");
-                check(m_jsonEditor.ZoomHandle().IsValid(), "json: zoom button present");
-                check(m_jsonEditor.SliderHandle().IsValid(), "json: font size slider present");
-                m_jsonEditor.ApplyFontSize(20);
-                check(m_jsonEditor.BodyHandle().GetInt(PropertyNames::kFontSize) == 20,
-                      "json: slider applies font size");
-                m_jsonEditor.ApplyFontSize(16);
-                const float w0 = m_jsonEditor.DialogHandle().GetRect().w;
-                m_jsonEditor.ToggleExpanded();
-                check(m_jsonEditor.DialogHandle().GetRect().w > w0, "json: dialog expands");
-                m_jsonEditor.ToggleExpanded();
-                m_jsonEditor.Close();
             } else {
-                check(false, "json: dialog missing");
+                check(false, "json: virtual editor missing");
             }
         } else {
             check(false, "json: fixture missing");
+        }
+    }
+    // 阶段 3：JSON 编辑器（原始 JSON/主题/槽/组件属性）原生 code-editor 语法着色
+    {
+        const std::string jbody =
+            "{\n"
+            "  \"key\": \"value\",\n"
+            "  \"num\": -42.5e1,\n"
+            "  \"flag\": true,\n"
+            "  \"nil\": null,\n"
+            "  \"arr\": [1, 2, 3]\n"
+            "}\n";
+        const std::string jkey = "virtual://selftest-json";
+        check(m_codeEditor.OpenVirtualDocument(jkey, u8"JSON 测试", jbody, "json",
+                  [](const std::string&, std::string&) { return true; }),
+              "json: virtual doc opens");
+        Control body = m_codeEditor.EditAreaHandle();
+        check(m_codeEditor.IsOpen() && m_codeEditor.HasTab(jkey) && body.IsValid() &&
+              body.GetType() == "code-editor",
+              "json: editor body uses native code-editor");
+        auto captureJson = [&](int& cw, int& ch, int& keyPx, int& strPx, int& numPx,
+                               int& litPx, int& punctPx, int& basePx) {
+            m_ui->ProcessEvents();
+            m_ui->Update(0.016);
+            m_ui->Clear();
+            m_ui->Render();
+            m_ui->RenderOverlays();
+            cw = ch = keyPx = strPx = numPx = litPx = punctPx = basePx = 0;
+            if (!body.IsValid()) return;
+            const UIRect br = body.GetRect();
+            std::vector<uint8_t> px(static_cast<size_t>(std::max(1.0f, br.w)) *
+                                        static_cast<size_t>(std::max(1.0f, br.h)) * 4u, 0);
+            if (!m_ui->CaptureControl(body, px.data(), &cw, &ch) || cw <= 0 || ch <= 0) return;
+            for (int y = 0; y < ch; ++y) {
+                for (int x = 0; x < cw; ++x) {
+                    const uint8_t* p = &px[((size_t)y * (size_t)cw + (size_t)x) * 4];
+                    const int r = p[0], g = p[1], b = p[2];
+                    auto near = [&](int tr, int tg, int tb) {
+                        return std::abs(r - tr) <= 18 && std::abs(g - tg) <= 18 &&
+                               std::abs(b - tb) <= 18;
+                    };
+                    if (near(0x9C, 0xDC, 0xFE)) ++keyPx;
+                    if (near(0xCE, 0x91, 0x78)) ++strPx;
+                    if (near(0xB5, 0xCE, 0xA8)) ++numPx;
+                    if (near(0x56, 0x9C, 0xD6)) ++litPx;
+                    if (x >= 60 && near(0x9A, 0xA7, 0xB8)) ++punctPx;
+                    if (near(0xDC, 0xE5, 0xF2)) ++basePx;
+                }
+            }
+        };
+        {
+            int cw = 0, ch = 0, keyPx = 0, strPx = 0, numPx = 0, litPx = 0, punctPx = 0, basePx = 0;
+            captureJson(cw, ch, keyPx, strPx, numPx, litPx, punctPx, basePx);
+            std::printf("[SELFTEST-IO] json-editor capture=%dx%d key=%d str=%d num=%d lit=%d punct=%d base=%d\n",
+                        cw, ch, keyPx, strPx, numPx, litPx, punctPx, basePx);
+            check(cw > 0 && ch > 0 && keyPx > 5 && strPx > 5 && numPx > 5 &&
+                  litPx > 5 && punctPx > 5,
+                  "json: editor renders JSON key/string/number/literal/punctuation colors");
+        }
+        {
+            const bool refreshed = m_ui->RefreshResponsiveTheme();
+            int cw = 0, ch = 0, keyPx = 0, strPx = 0, numPx = 0, litPx = 0, punctPx = 0, basePx = 0;
+            captureJson(cw, ch, keyPx, strPx, numPx, litPx, punctPx, basePx);
+            check(refreshed && cw > 0 && ch > 0 && keyPx > 5 && strPx > 5 && numPx > 5 &&
+                  litPx > 5 && m_codeEditor.TextOf(jkey) == jbody,
+                  "json: editor theme refresh keeps JSON highlight and text");
+        }
+        {
+            std::string jerr;
+            check(m_codeEditor.CloseTab(jkey, true, jerr), "json: virtual test tab closes");
         }
     }
     // C1 组件系统：定义（非破坏）/工具箱放置/导出/往返（✗）
@@ -20405,29 +20549,35 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                       "\"checked\":{\"type\":\"bool\",\"default\":false}}"),
                   "comp2: props declare");
             ShowComponentPropsDialog();
-            if (m_compPropsEditor.BodyHandle().IsValid()) {
-                const std::string ptxt =
-                    m_compPropsEditor.BodyHandle().GetString(PropertyNames::kTextContent);
-                check(ptxt.find("label") != std::string::npos,
+            {
+                const std::string ckey = "virtual://component-props/TestComp";
+                const std::string ptxt = m_codeEditor.TextOf(ckey);
+                check(m_codeEditor.IsOpen() && m_codeEditor.HasTab(ckey) &&
+                      ptxt.find("label") != std::string::npos,
                       "comp2: props persisted on reopen");
-            } else {
-                check(false, "comp2: props editor missing");
+                std::string cerr;
+                check(m_codeEditor.CloseTab(ckey, true, cerr), "comp2: props virtual tab closes");
             }
-            m_compPropsEditor.Close();
-            // JSON 校验失败：应用回调 false 且窗口保持（用户输入不丢）
+            // JSON 校验失败：应用回调 false 且虚拟文档保持（用户输入不丢）
             {
                 if (!m_items.empty()) {
                     selectItem(m_items.front().model->props.id);
                     ShowRawJsonDialog();
-                    if (m_jsonEditor.IsOpen() && m_jsonEditor.BodyHandle().IsValid()) {
-                        m_jsonEditor.BodyHandle().SetString(
-                            PropertyNames::kTextContent, "{bad");
-                        check(!m_jsonEditor.ApplyFromBody(),
+                    const std::string rkey = "virtual://raw-json/control/" +
+                                             m_items.front().model->props.id;
+                    if (m_codeEditor.IsOpen() && m_codeEditor.HasTab(rkey)) {
+                        std::string jerr;
+                        check(m_codeEditor.SetText(rkey, "{bad") && m_codeEditor.IsDirty(rkey),
+                              "json: invalid virtual doc edit dirty");
+                        check(!m_codeEditor.SaveFile(rkey, jerr),
                               "json: invalid apply returns false");
-                        check(m_jsonEditor.IsOpen(), "json: editor stays open on failure");
-                        m_jsonEditor.Close();
+                        check(m_codeEditor.IsOpen() && m_codeEditor.HasTab(rkey) &&
+                              m_codeEditor.IsDirty(rkey),
+                              "json: virtual editor stays open on failure");
+                        check(m_codeEditor.CloseTab(rkey, true, jerr),
+                              "json: invalid virtual tab closes");
                     } else {
-                        check(false, "json: editor missing");
+                        check(false, "json: virtual editor missing");
                     }
                     selectItem("");
                 }
@@ -20629,22 +20779,26 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             check(false, "comp2: fixture missing");
         }
     }
-    // 原始 JSON 重开：滚动复位（防误判"截断" ✗）
+    // 虚拟 JSON 重开：滚动复位（防误判"截断" ✗）
     {
         if (!m_items.empty()) {
-            selectItem(m_items.front().model->props.id);
+            const std::string id = m_items.front().model->props.id;
+            selectItem(id);
             ShowRawJsonDialog();
-            if (m_jsonEditor.IsOpen() && m_jsonEditor.BodyHandle().IsValid()) {
-                m_jsonEditor.BodyHandle().SetInt(PropertyNames::kScrollY, 1 << 20);
-                const int clamped = m_jsonEditor.BodyHandle().GetInt(PropertyNames::kScrollY);
-                m_jsonEditor.Close();
+            const std::string rkey = "virtual://raw-json/control/" + id;
+            if (m_codeEditor.IsOpen() && m_codeEditor.HasTab(rkey)) {
+                Control ed = m_codeEditor.EditAreaHandle();
+                ed.SetInt(PropertyNames::kScrollY, 1 << 20);
+                const int clamped = ed.GetInt(PropertyNames::kScrollY);
+                std::string jerr;
+                check(m_codeEditor.CloseTab(rkey, true, jerr), "json: close before reopen");
                 ShowRawJsonDialog();
-                const int sy = m_jsonEditor.BodyHandle().IsValid()
-                    ? m_jsonEditor.BodyHandle().GetInt(PropertyNames::kScrollY) : -1;
+                const int sy = m_codeEditor.EditAreaHandle().IsValid()
+                    ? m_codeEditor.EditAreaHandle().GetInt(PropertyNames::kScrollY) : -1;
                 check(clamped >= 0 && sy == 0, "json: reopen resets scroll");
-                m_jsonEditor.Close();
+                check(m_codeEditor.CloseTab(rkey, true, jerr), "json: reopen tab closes");
             } else {
-                check(false, "json: reopen dialog missing");
+                check(false, "json: reopen virtual editor missing");
             }
             selectItem("");
         } else {
@@ -20876,7 +21030,30 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                 for (auto& c : lay["controls"]) findIt(c);
             check(node && node->value("label", "") == "Y" && !node->contains("props"),
                   "comp3: instance props exported as top-level keys");
+            const std::string instId = inst->model->props.id;
             inst->model->props.extended["props"].erase("label");
+            {
+                selectItem(instId);
+                ShowInstancePropsDialog();
+                const std::string ikey = "virtual://instance-props/" + instId;
+                check(m_codeEditor.IsOpen() && m_codeEditor.HasTab(ikey),
+                      "comp3: instance props opens virtual doc");
+                if (m_codeEditor.HasTab(ikey)) {
+                    nlohmann::json pj = nlohmann::json::parse(m_codeEditor.TextOf(ikey), nullptr, false);
+                    check(pj.is_object(), "comp3: instance props virtual JSON valid");
+                    pj["label"] = "Y2";
+                    std::string ierr;
+                    check(m_codeEditor.SetText(ikey, pj.dump(2)) &&
+                          m_codeEditor.SaveFile(ikey, ierr),
+                          "comp3: instance props virtual save applies");
+                    PlacedControl* after = placedById(instId);
+                    check(after && after->model->props.extended["props"].value("label", "") == "Y2",
+                          "comp3: instance props applied to model");
+                    check(m_codeEditor.CloseTab(ikey, true, ierr),
+                          "comp3: instance props virtual tab closes");
+                }
+                selectItem("");
+            }
         } else {
             check(false, "comp3: instance missing");
         }
@@ -21594,8 +21771,15 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
               "tooltip-callback: redo restores binding");
         m_handlerBodies.erase(handler);
         ShowTooltipCodeDialog(handler);
-        check(m_handlerCodeEditor.IsOpen(), "tooltip-callback: code editor opens");
-        m_handlerCodeEditor.Close();
+        {
+            const std::string tkey = "virtual://handler-code/" + handler;
+            check(m_codeEditor.IsOpen() && m_codeEditor.HasTab(tkey) &&
+                  m_codeEditor.TextOf(tkey).find(handler) != std::string::npos,
+                  "tooltip-callback: code opens in workspace virtual doc");
+            std::string terr;
+            check(m_codeEditor.CloseTab(tkey, true, terr),
+                  "tooltip-callback: virtual code tab closes");
+        }
 
         const std::string cdir = dir + "/selftest_tooltip_export";
         const std::string cppDir = dir + "/selftest_tooltip_export_cpp";
@@ -25330,9 +25514,99 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                       m_codeEditor.TreeHandle().Handle() == m_ui->FindControl("tvProject").Handle(),
                       "design21: workspace project tree auto-mounted in left sidebar");
                 float nx = 0, ny = 0, nw = 0, nh = 0;
-                check(m_ui->TreeViewGetNodeRect(m_codeEditor.TreeHandle(), "file:src/events.c",
+                const bool rootVisible =
+                    m_ui->TreeViewGetNodeRect(m_codeEditor.TreeHandle(), "dir:.", nx, ny, nw, nh);
+                const bool lazyHidden =
+                    !m_ui->TreeViewGetNodeRect(m_codeEditor.TreeHandle(), "dir:src", nx, ny, nw, nh) &&
+                    !m_ui->TreeViewGetNodeRect(m_codeEditor.TreeHandle(), "file:src/events.c",
+                                                nx, ny, nw, nh);
+                check(rootVisible && lazyHidden,
+                      "design21: project tree starts collapsed with lazy children hidden");
+                check(m_ui->TreeViewExpandNode(m_codeEditor.TreeHandle(), "dir:.") &&
+                      m_ui->TreeViewGetNodeRect(m_codeEditor.TreeHandle(), "dir:src", nx, ny, nw, nh) &&
+                      !m_ui->TreeViewGetNodeRect(m_codeEditor.TreeHandle(), "file:src/events.c",
+                                                 nx, ny, nw, nh),
+                      "design21: expanding root lazily loads immediate child dirs only");
+                check(m_ui->TreeViewExpandNode(m_codeEditor.TreeHandle(), "dir:src") &&
+                      m_ui->TreeViewGetNodeRect(m_codeEditor.TreeHandle(), "file:src/events.c",
                                                 nx, ny, nw, nh),
-                      "design21: workspace project tree populated on project open");
+                      "design21: expanding dir lazily loads its files");
+                {
+                    const std::string noteRel = "stage_notes.md";
+                    const std::string notePath = cRoot + "/" + noteRel;
+                    check(writeRaw(notePath, "# stage notes\nline2\n"),
+                          "design21: all-files tree fixture created");
+                    m_fileWatcher.NotifySelfWrite(noteRel);
+                    check(m_codeEditor.RefreshFileTree(), "design21: tree refresh all files");
+                    m_ui->ProcessEvents();
+                    m_ui->Update(0.016);
+                    float fx = 0, fy = 0, fw = 0, fh = 0;
+                    check(m_ui->TreeViewGetNodeRect(m_codeEditor.TreeHandle(), "dir:.", fx, fy, fw, fh) &&
+                          m_ui->TreeViewGetNodeRect(m_codeEditor.TreeHandle(), "file:" + noteRel,
+                                                    fx, fy, fw, fh),
+                          "design21: project tree shows root and non-source file");
+                    check(m_codeEditor.OpenFile(noteRel, "", err) &&
+                          m_codeEditor.ActivePath() == noteRel,
+                          "design21: non-source file opens in code editor");
+                    check(m_codeEditor.SetText(noteRel, "# edited notes\n") &&
+                          m_codeEditor.IsDirty(noteRel),
+                          "design21: non-source file editable");
+                    check(m_codeEditor.SaveFile(noteRel, err) &&
+                          !m_codeEditor.IsDirty(noteRel) && readRaw(notePath) == "# edited notes\n",
+                          "design21: non-source file save");
+                    std::string cerr;
+                    check(m_codeEditor.CloseTab(noteRel, true, cerr) &&
+                          !m_codeEditor.HasTab(noteRel),
+                          "design21: non-source file tab closes");
+                }
+                {
+                    const std::string bigRel = "big_layout.json";
+                    std::string bigBody = "{\n";
+                    for (int i = 0; i < 2524; ++i) {
+                        bigBody += "  \"item_" + std::to_string(i) + "\": " + std::to_string(i * 17) + ",\n";
+                    }
+                    bigBody += "  \"end\": true\n}\n";
+                    check(writeRaw(cRoot + "/" + bigRel, bigBody),
+                          "design21: large JSON fixture created");
+                    m_fileWatcher.NotifySelfWrite(bigRel);
+                    check(m_codeEditor.RefreshFileTree(),
+                          "design21: large JSON tree refresh");
+                    const bool bigOpened = m_codeEditor.OpenFile(bigRel, "", err);
+                    check(bigOpened && m_codeEditor.HasTab(bigRel) &&
+                          m_codeEditor.TextOf(bigRel) == bigBody &&
+                          !m_codeEditor.IsDirty(bigRel) &&
+                          !m_codeEditor.EditAreaHandle().GetBool(PropertyNames::kReadOnly) &&
+                          m_codeEditor.StatusText().find(u8"定位光标") == std::string::npos,
+                          "design21: large JSON opens editable without deferred cursor guard");
+                    Control bigEdit = m_codeEditor.EditAreaHandle();
+                    const bool bigRevealed = m_codeEditor.RevealSymbol(bigRel, "item_1250");
+                    const int revealCur = m_ui->EditBoxGetCursorPosition(bigEdit);
+                    const int revealScrollY = bigEdit.GetInt(PropertyNames::kScrollY);
+                    check(bigRevealed && revealCur > 0 && revealScrollY > 0 &&
+                          m_codeEditor.StatusText().find("item_1250") != std::string::npos,
+                          "design21: large JSON RevealSymbol positions cursor without blocking");
+                    std::string switchErr;
+                    const bool otherOpened = m_codeEditor.HasTab("src/events.c") ||
+                                             m_codeEditor.OpenFile("src/events.c", "", switchErr);
+                    const bool switchedBack = otherOpened &&
+                                              m_codeEditor.SetActive("src/events.c") &&
+                                              m_codeEditor.SetActive(bigRel);
+                    check(switchedBack &&
+                          m_ui->EditBoxGetCursorPosition(bigEdit) == revealCur &&
+                          m_codeEditor.StatusText().find(u8"定位光标") == std::string::npos,
+                          "design21: large JSON cursor restored after tab switch");
+                    m_ui->EditBoxSelectAll(bigEdit);
+                    const bool allSelected = m_ui->EditBoxHasSelection(bigEdit) &&
+                                             m_ui->EditBoxGetCursorPosition(bigEdit) == (int)bigBody.size();
+                    m_ui->EditBoxClearSelection(bigEdit);
+                    check(allSelected && !m_ui->EditBoxHasSelection(bigEdit) &&
+                          m_ui->EditBoxGetCursorPosition(bigEdit) == (int)bigBody.size(),
+                          "design21: large JSON select-all/clear-selection fast path");
+                    std::string bigCloseErr;
+                    check(m_codeEditor.CloseTab(bigRel, true, bigCloseErr) &&
+                          !m_codeEditor.HasTab(bigRel),
+                          "design21: large JSON tab closes");
+                }
                 check(wsTabs.IsValid() && wsTabs.GetType() == "tab-control" &&
                       wsToolbar.IsValid() &&
                       std::fabs(wsTabs.GetRect().h - 40.0f) < 0.5f &&
@@ -25345,6 +25619,34 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                       !m_codeEditor.EditAreaHandle().GetBool(PropertyNames::kVisible) &&
                       !m_codeEditor.StatusLabelHandle().GetBool(PropertyNames::kVisible),
                       "design21: canvas is a workspace page and editor page starts hidden");
+                {
+                    Control st = m_codeEditor.StatusLabelHandle();
+                    const UIRect sr = st.GetRect();
+                    st.SetRect(sr.x, sr.y, std::max(20.0f, sr.w - 2.0f), sr.h);
+                    m_codeEditor.Tick(0.016);
+                    check(!m_codeEditor.IsOpen() && !st.GetBool(PropertyNames::kVisible),
+                          "design21: hidden editor status stays hidden after Tick relayout");
+                    st.SetRect(sr.x, sr.y, sr.w, sr.h);
+                    m_codeEditor.Tick(0.016);
+                    check(!m_codeEditor.StatusLabelHandle().GetBool(PropertyNames::kVisible),
+                          "design21: hidden editor status stays hidden after rect restore");
+                }
+                {
+                    const std::string badRel = "bad_fixture.bin";
+                    const std::string badPath = cRoot + "/" + badRel;
+                    check(writeRaw(badPath, std::string("\xFF\xFE\x00\x01", 4)),
+                          "design21: binary file fixture created");
+                    m_fileWatcher.NotifySelfWrite(badRel);
+                    check(m_codeEditor.RefreshFileTree(), "design21: binary tree refresh");
+                    m_ui->ProcessEvents();
+                    m_ui->Update(0.016);
+                    const std::string prevHint = StatusHintText();
+                    m_ui->TreeViewSelectNode(m_codeEditor.TreeHandle(), "file:" + badRel);
+                    m_ui->ProcessEvents();
+                    check(!m_codeEditor.HasTab(badRel) && StatusHintText() != prevHint &&
+                          StatusHintText().find(u8"二进制") != std::string::npos,
+                          "design21: unopenable binary file reports error to visible host status");
+                }
                 auto sideTabs = m_ui->FindControl("toolboxTabs");
                 UIRect t0{}, t1{}, t2{}, t3{};
                 check(sideTabs.IsValid() &&
@@ -25377,6 +25679,19 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                       "design21: workspace TabControl canvas/file tabs fit tabs bar");
                 check(m_codeEditor.TabCloseButtonHandle(0).IsValid(),
                       "design21: workspace file tab has trailing close button");
+                {
+                    Control editor = m_codeEditor.EditAreaHandle();
+                    check(editor.IsValid() && editor.GetType() == "code-editor" &&
+                          editor.GetBool(PropertyNames::kShowLineNumbers) &&
+                          editor.GetBool(PropertyNames::kCurrentLineHighlight) &&
+                          editor.GetInt(PropertyNames::kLineHeight) == 22,
+                          "design21: workspace editor uses code-editor with gutter/current line");
+                    const UIColor gb = editor.GetColor(PropertyNames::kGutterBackground);
+                    const UIColor sel = editor.GetColor(PropertyNames::kSelectionBackground);
+                    check(gb.r == 0x1B && gb.g == 0x1F && gb.b == 0x27 &&
+                          sel.r == 0x2A && sel.g == 0x4A && sel.b == 0x7A,
+                          "design21: code-editor dark palette applied");
+                }
             }
             check(m_codeEditorProjectOpen && m_codeEditor.TabCount() >= 1 &&
                   m_codeEditor.HasTab("src/events.c") && !m_codeEditor.IsDirty("src/events.c"),
@@ -25527,6 +25842,90 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             check(m_codeEditor.OpenFile("src/main.c", "", err) && m_codeEditor.TabCount() >= 2,
                   "design21: code editor opens second file tab");
             {
+                // 阶段 3：原生 code-editor 渲染校验（样式定义 JSON + 字节区间 span）
+                Control ed = m_codeEditor.EditAreaHandle();
+                const UIRect er = ed.GetRect();
+                const size_t capBytes = static_cast<size_t>(std::max(1.0f, er.w)) *
+                                        static_cast<size_t>(std::max(1.0f, er.h)) * 4u;
+                std::vector<uint8_t> px(capBytes, 0);
+                struct PxCounts {
+                    int comment = 0, preproc = 0, kw = 0, typ = 0, fn = 0, num = 0, str = 0;
+                    int base = 0, gutterBg = 0, gutterText = 0;
+                };
+                auto captureCounts = [&](int& cw, int& ch) -> PxCounts {
+                    m_ui->ProcessEvents();
+                    m_ui->Update(0.016);
+                    m_ui->Clear();
+                    m_ui->Render();
+                    m_ui->RenderOverlays();
+                    cw = 0;
+                    ch = 0;
+                    std::fill(px.begin(), px.end(), 0);
+                    PxCounts c;
+                    if (!m_ui->CaptureControl(ed, px.data(), &cw, &ch) || cw <= 0 || ch <= 0) {
+                        cw = 0;
+                        ch = 0;
+                        return c;
+                    }
+                    for (int y = 0; y < ch; ++y) {
+                        for (int x = 0; x < cw; ++x) {
+                            const uint8_t* p = &px[((size_t)y * (size_t)cw + (size_t)x) * 4];
+                            const int r = p[0], g = p[1], b = p[2];
+                            auto near = [&](int tr, int tg, int tb) {
+                                return std::abs(r - tr) <= 18 && std::abs(g - tg) <= 18 &&
+                                       std::abs(b - tb) <= 18;
+                            };
+                            if (near(0x6A, 0x99, 0x55)) ++c.comment;
+                            if (near(0xC5, 0x86, 0xC0)) ++c.preproc;
+                            if (near(0x56, 0x9C, 0xD6)) ++c.kw;
+                            if (near(0x4E, 0xC9, 0xB0)) ++c.typ;
+                            if (near(0xDC, 0xDC, 0xAA)) ++c.fn;
+                            if (near(0xB5, 0xCE, 0xA8)) ++c.num;
+                            if (near(0xCE, 0x91, 0x78)) ++c.str;
+                            if (near(0xDC, 0xE5, 0xF2)) ++c.base;
+                            if (std::abs(r - 0x1B) <= 2 && std::abs(g - 0x1F) <= 2 &&
+                                std::abs(b - 0x27) <= 2) ++c.gutterBg;
+                            if (near(0x9A, 0xA7, 0xB8)) ++c.gutterText;
+                        }
+                    }
+                    return c;
+                };
+                int cw = 0, ch = 0;
+                const PxCounts c = captureCounts(cw, ch);
+                const bool cap = cw > 0 && ch > 0;
+                if (cap) {
+                    m_ui->SavePixelsToFile(px.data(), cw, ch,
+                                           (dir + "/code_editor_highlight.bmp").c_str());
+                }
+                std::printf("[SELFTEST-IO] code-editor capture=%dx%d comment=%d preproc=%d kw=%d type=%d fn=%d num=%d str=%d base=%d gutterBg=%d gutterText=%d\n",
+                            cw, ch, c.comment, c.preproc, c.kw, c.typ, c.fn, c.num, c.str,
+                            c.base, c.gutterBg, c.gutterText);
+                check(cap && c.comment > 20 && c.preproc > 20 && c.kw > 20 && c.typ > 20 &&
+                      c.fn > 20 && c.num > 20 && c.str > 5,
+                      "design21: code-editor renders all C/C++ token highlight colors");
+                check(c.base > 200 && c.gutterBg > 1000 && c.gutterText > 20,
+                      "design21: code-editor renders base text, gutter background and line numbers");
+                // setText 清空 span；设计器 ApplyTextToEditor 随后整份重提，保持高亮并可恢复干净状态
+                const std::string origMain = m_codeEditor.TextOf("src/main.c");
+                check(m_codeEditor.SetText("src/main.c", origMain + "\n// stage3 rehighlight\n"),
+                      "design21: code-editor SetText updates active buffer");
+                int cw2 = 0, ch2 = 0;
+                const PxCounts c2 = captureCounts(cw2, ch2);
+                check(cw2 > 0 && ch2 > 0 && c2.comment > 20 && c2.typ > 20 && c2.base > 200,
+                      "design21: code-editor SetText reapplies syntax spans");
+                check(m_codeEditor.SetText("src/main.c", origMain) &&
+                      !m_codeEditor.IsDirty("src/main.c"),
+                      "design21: code-editor SetText restore clean buffer");
+                // 窗口 resize 会触发主题重应用；引擎修复 CR20261224002 后无需清理规避，样式 span 与文本均须保留
+                const bool themeRefreshed = m_ui->RefreshResponsiveTheme();
+                m_codeEditor.Tick(0.016);   // 主循环同帧 Update 后 Tick 恢复关闭按钮无边框
+                int cw3 = 0, ch3 = 0;
+                const PxCounts c3 = captureCounts(cw3, ch3);
+                check(themeRefreshed && cw3 > 0 && ch3 > 0 && c3.comment > 20 && c3.typ > 20 &&
+                      c3.base > 200 && m_codeEditor.TextOf("src/main.c") == origMain,
+                      "design21: responsive theme refresh keeps syntax spans and text");
+            }
+            {
                 auto wsTabs = m_ui->FindControl("workspaceTabs");
                 auto wsToolbar = m_ui->FindControl("canvasToolbar");
                 UIRect t2{};
@@ -25547,12 +25946,30 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                     sameColor(close1.GetStateColor(PropertyNames::kBackground).normal, tabSel) &&
                     !close0.GetBool(PropertyNames::kBorderVisible) &&
                     !close1.GetBool(PropertyNames::kBorderVisible);
-                check(wsTabs.IsValid() && wsTabs.GetType() == "tab-control" &&
-                      m_ui->TabGetItemRect(wsTabs, 2, t2) &&
-                      t2.x + t2.w <= wsTabs.GetRect().w + 0.5f &&
-                      close0.IsValid() && close1.IsValid() && closeBgOk &&
-                      er.y >= 42.0f && er.w > 100.0f &&
-                      er.y + er.h <= m_canvasArea.GetRect().h,
+                const bool tabsLaidOut =
+                    wsTabs.IsValid() && wsTabs.GetType() == "tab-control" &&
+                    m_ui->TabGetItemRect(wsTabs, 2, t2) &&
+                    t2.x + t2.w <= wsTabs.GetRect().w + 0.5f &&
+                    close0.IsValid() && close1.IsValid() && closeBgOk &&
+                    er.y >= 42.0f && er.w > 100.0f &&
+                    er.y + er.h <= m_canvasArea.GetRect().h;
+                if (!tabsLaidOut) {
+                    const UIColor c0 = close0.IsValid()
+                        ? close0.GetStateColor(PropertyNames::kBackground).normal : UIColor{};
+                    const UIColor c1 = close1.IsValid()
+                        ? close1.GetStateColor(PropertyNames::kBackground).normal : UIColor{};
+                    std::printf("[DEBUG-TABS] tabs=%d type=%s t2=(%.1f,%.1f,%.1f,%.1f) tabW=%.1f "
+                                "closeBgOk=%d c0=(%d,%d,%d) tabBg=(%d,%d,%d) c1=(%d,%d,%d) tabSel=(%d,%d,%d) "
+                                "b0=%d b1=%d er=(%.1f,%.1f,%.1f,%.1f) canvasH=%.1f\n",
+                                (int)wsTabs.IsValid(), wsTabs.IsValid() ? wsTabs.GetType().c_str() : "-",
+                                t2.x, t2.y, t2.w, t2.h, wsTabs.IsValid() ? wsTabs.GetRect().w : -1.0f,
+                                (int)closeBgOk, c0.r, c0.g, c0.b, tabBg.r, tabBg.g, tabBg.b,
+                                c1.r, c1.g, c1.b, tabSel.r, tabSel.g, tabSel.b,
+                                (int)(close0.IsValid() && !close0.GetBool(PropertyNames::kBorderVisible)),
+                                (int)(close1.IsValid() && !close1.GetBool(PropertyNames::kBorderVisible)),
+                                er.x, er.y, er.w, er.h, m_canvasArea.GetRect().h);
+                }
+                check(tabsLaidOut,
                       "design21: workspace tabs/trailing close buttons and editor page laid out");
                 m_codeEditor.Hide();
                 check(!IsCodeEditorOpen() && !m_codeEditor.IsOpen() &&
@@ -25651,8 +26068,9 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                       std::string::npos,
                   "design21: code editor saves multiple files");
             ShowHandlerCodeDialog("onStageSaved");
-            check(!m_handlerCodeEditor.IsOpen() && m_codeEditor.HasTab("src/events.c"),
-                  "design21: project handler code opens code editor not legacy dialog");
+            check(m_codeEditor.HasTab("src/events.c") &&
+                  !m_codeEditor.HasTab("virtual://handler-code/onStageSaved"),
+                  "design21: project handler code opens code editor file tab");
             // B1：CodeEditor 返回画布入口（菜单切换共用 RequestCloseWindow；dirty 保存/放弃/取消）
             check(m_codeEditor.WorkspaceTabsHandle().IsValid(),
                   "design21: workspace TabControl available for return-canvas path");
@@ -26139,8 +26557,32 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                 TickCodeEditor(0.6);
                 TickCodeEditor(0.6);
             };
-            // 2) opened clean external modification → debounce timer → prompt → reload
             std::string merr;
+            {
+                // 根 "." 全量监控下，设计器保存工程（布局/清单）不得被误报为外部修改；已打开的干净页签静默同步。
+                const std::string layoutRel = "ui/main.csd";
+                const std::string manifestRel = "stagewatch.cdproj";
+                check(m_codeEditor.OpenFile(layoutRel, "", merr) &&
+                      m_codeEditor.OpenFile(manifestRel, "", merr),
+                      "design21: project layout/manifest opened for self-write sync");
+                placeControl("tBtn", 180, 120, false);
+                check(SaveProjectDocument(merr),
+                      "design21: save project with layout/manifest tabs open");
+                const bool sawChanges = driveWatcher();
+                check(!sawChanges && !m_codeEditor.IsExternalChangePromptOpen() &&
+                      !m_codeEditor.HasPendingExternalChanges() &&
+                      !m_codeEditor.IsExternallyChanged(layoutRel) &&
+                      !m_codeEditor.IsExternallyChanged(manifestRel) &&
+                      !m_codeEditor.IsDirty(layoutRel) && !m_codeEditor.IsDirty(manifestRel) &&
+                      m_codeEditor.TextOf(layoutRel) == readRaw(wRoot + "/" + layoutRel) &&
+                      m_codeEditor.TextOf(manifestRel) == readRaw(wRoot + "/" + manifestRel),
+                      "design21: project save self-write syncs opened layout/manifest tabs without external prompt");
+                std::string cerr;
+                check(m_codeEditor.CloseTab(layoutRel, true, cerr) &&
+                      m_codeEditor.CloseTab(manifestRel, true, cerr),
+                      "design21: layout/manifest fixture tabs closed");
+            }
+            // 2) opened clean external modification → debounce timer → prompt → reload
             check(m_codeEditor.HasTab("src/main.c") || OpenCodeEditor("src/main.c", ""),
                   "design21: watcher open clean main.c");
             check(IsCodeEditorOpen() && m_codeEditor.HasTab("src/main.c") &&
@@ -26565,10 +27007,8 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                           std::string::npos,
                       "design21: watcher multi cleanup extra reload conflict");
             }
-            // 9) deletion and new source creation conservative handling
+            // 9) deletion closes tab on reload; keep local then conflict reload also closes tab; new file creation
             {
-                const std::string cancelBefore = m_codeEditor.HasTab("src/cancel.c")
-                    ? m_codeEditor.TextOf("src/cancel.c") : std::string();
                 check(m_codeEditor.HasTab("src/cancel.c"),
                       "design21: watcher cancel tab open for delete test");
                 std::error_code ecDel;
@@ -26579,24 +27019,159 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                       m_codeEditor.IsExternallyChanged("src/cancel.c"),
                       "design21: watcher external delete notifies prompt");
                 m_codeEditor.ResolveExternalReloadAll();
-                check(m_codeEditor.HasTab("src/cancel.c") &&
-                      m_codeEditor.TextOf("src/cancel.c") == cancelBefore &&
-                      !m_codeEditor.IsDirty("src/cancel.c") &&
-                      m_codeEditor.IsExternallyChanged("src/cancel.c") &&
+                check(!m_codeEditor.HasTab("src/cancel.c") &&
+                      !m_codeEditor.IsExternallyChanged("src/cancel.c") &&
                       !m_codeEditor.IsExternalChangePromptOpen(),
-                      "design21: watcher delete reload keeps tab/buffer missing marker");
-                check(!pathExists(wCancel) &&
-                      !m_codeEditor.SaveFile("src/cancel.c", merr) &&
-                      m_codeEditor.IsSaveConflictPromptOpen() &&
-                      !pathExists(wCancel),
-                      "design21: watcher delete save conflicts without creating file");
-                m_codeEditor.CancelSaveConflict();
-                check(!m_codeEditor.IsSaveConflictPromptOpen() &&
-                      m_codeEditor.HasTab("src/cancel.c") && !pathExists(wCancel),
-                      "design21: watcher delete cancel keeps missing state");
-                check(m_codeEditor.CloseTab("src/cancel.c", true, merr) &&
-                      !m_codeEditor.HasTab("src/cancel.c"),
-                      "design21: watcher delete close tab force");
+                      "design21: watcher delete reload closes tab");
+                {
+                    const std::string missRel = "src/missing2.c";
+                    const std::string missPath = wRoot + "/" + missRel;
+                    check(writeFixture(missPath, "int missing2_fixture(void) { return 2; }\n"),
+                          "design21: watcher missing fixture created");
+                    check(OpenCodeEditor(missRel, "") && m_codeEditor.HasTab(missRel),
+                          "design21: watcher missing fixture opened");
+                    m_fileWatcher.NotifySelfWrite(missRel);
+                    std::error_code ecDel2;
+                    fs::remove(utf8Path(missPath), ecDel2);
+                    check(!ecDel2 && driveWatcher() && m_codeEditor.IsExternalChangePromptOpen() &&
+                          hasRel(m_codeEditor.PendingExternalFiles(), missRel),
+                          "design21: watcher delete keep-path prompt");
+                    m_codeEditor.ResolveExternalKeepAll();
+                    check(m_codeEditor.HasTab(missRel) && m_codeEditor.IsExternallyChanged(missRel),
+                          "design21: watcher keep local keeps deleted tab stale");
+                    check(!m_codeEditor.SaveFile(missRel, merr) &&
+                          m_codeEditor.IsSaveConflictPromptOpen() && !pathExists(missPath),
+                          "design21: watcher deleted save conflict");
+                    check(m_codeEditor.ConfirmReloadConflict(merr) &&
+                          !m_codeEditor.HasTab(missRel) &&
+                          !m_codeEditor.IsSaveConflictPromptOpen(),
+                          "design21: watcher deleted conflict reload closes tab");
+                }
+                {
+                    // 页签关闭确认（保存并关闭）→ 保存冲突被抑制 → 冲突框选“重新加载”关闭已删除页签：
+                    // 不得恢复出指向已关闭页签的陈旧关闭确认框。
+                    const std::string cmRel = "src/closeprompt_missing.c";
+                    const std::string cmPath = wRoot + "/" + cmRel;
+                    check(writeFixture(cmPath,
+                              "int closeprompt_fixture(void) { return 3; }\n") &&
+                          m_codeEditor.OpenFile(cmRel, "", merr) &&
+                          m_codeEditor.SetText(cmRel,
+                              m_codeEditor.TextOf(cmRel) + "/* local dirty cm */\n") &&
+                          m_codeEditor.IsDirty(cmRel),
+                          "design21: close-confirm missing fixture dirty");
+                    m_fileWatcher.NotifySelfWrite(cmRel);
+                    std::error_code ecDel3;
+                    fs::remove(utf8Path(cmPath), ecDel3);
+                    check(!ecDel3 && driveWatcher() &&
+                          m_codeEditor.IsExternalChangePromptOpen() &&
+                          m_codeEditor.IsExternallyChanged(cmRel),
+                          "design21: close-confirm missing external prompt");
+                    m_codeEditor.ResolveExternalKeepAll();
+                    m_codeEditor.RequestCloseTabForTest(cmRel);
+                    check(m_codeEditor.IsTabCloseConfirmOpen(),
+                          "design21: tab close confirm opened for dirty missing file");
+                    m_codeEditor.ConfirmSaveForTest();
+                    check(!m_codeEditor.IsTabCloseConfirmOpen() &&
+                          m_codeEditor.IsSaveConflictPromptOpen(),
+                          "design21: save conflict suppresses tab close confirm");
+                    check(m_codeEditor.ConfirmReloadConflict(merr) &&
+                          !m_codeEditor.HasTab(cmRel) &&
+                          !m_codeEditor.IsSaveConflictPromptOpen() &&
+                          !m_codeEditor.IsTabCloseConfirmOpen() &&
+                          !m_codeEditor.IsWindowCloseConfirmOpen(),
+                          "design21: missing reload from close-confirm conflict closes tab without stale confirm");
+                }
+                {
+                    // 关闭确认→保存冲突→覆盖保存后页签仍打开且已干净：不得恢复陈旧关闭确认。
+                    const std::string orRel = "src/close_conflict_overwrite.c";
+                    const std::string orPath = wRoot + "/" + orRel;
+                    check(writeFixture(orPath,
+                              "int close_overwrite_fixture(void) { return 4; }\n") &&
+                          m_codeEditor.OpenFile(orRel, "", merr) &&
+                          m_codeEditor.SetText(orRel,
+                              m_codeEditor.TextOf(orRel) + "/* local dirty or */\n") &&
+                          m_codeEditor.IsDirty(orRel) &&
+                          writeRaw(orPath, readRaw(orPath) + "/* ext overwrite */\n"),
+                          "design21: close-confirm overwrite fixture ready");
+                    m_codeEditor.RequestCloseTabForTest(orRel);
+                    check(m_codeEditor.IsTabCloseConfirmOpen(),
+                          "design21: close-confirm overwrite tab confirm opened");
+                    m_codeEditor.ConfirmSaveForTest();
+                    check(!m_codeEditor.IsTabCloseConfirmOpen() &&
+                          m_codeEditor.IsSaveConflictPromptOpen(),
+                          "design21: close-confirm overwrite save enters conflict");
+                    check(m_codeEditor.ConfirmOverwriteSave(merr) &&
+                          m_codeEditor.HasTab(orRel) && !m_codeEditor.IsDirty(orRel) &&
+                          !m_codeEditor.IsSaveConflictPromptOpen() &&
+                          !m_codeEditor.IsTabCloseConfirmOpen() &&
+                          !m_codeEditor.IsWindowCloseConfirmOpen(),
+                          "design21: overwrite conflict clears stale tab close confirm");
+                    {
+                        std::string cerr;
+                        check(m_codeEditor.CloseTab(orRel, true, cerr),
+                              "design21: close-confirm overwrite fixture tab closed");
+                    }
+                }
+                {
+                    // 关闭确认→保存冲突→存在文件重新加载后页签仍打开且已干净：不得恢复陈旧关闭确认。
+                    const std::string rlRel = "src/close_conflict_reload.c";
+                    const std::string rlPath = wRoot + "/" + rlRel;
+                    check(writeFixture(rlPath,
+                              "int close_reload_fixture(void) { return 6; }\n") &&
+                          m_codeEditor.OpenFile(rlRel, "", merr) &&
+                          m_codeEditor.SetText(rlRel,
+                              m_codeEditor.TextOf(rlRel) + "/* local dirty rl */\n") &&
+                          m_codeEditor.IsDirty(rlRel) &&
+                          writeRaw(rlPath, readRaw(rlPath) + "/* ext reload */\n"),
+                          "design21: close-confirm reload fixture ready");
+                    m_codeEditor.RequestCloseTabForTest(rlRel);
+                    check(m_codeEditor.IsTabCloseConfirmOpen(),
+                          "design21: close-confirm reload tab confirm opened");
+                    m_codeEditor.ConfirmSaveForTest();
+                    check(!m_codeEditor.IsTabCloseConfirmOpen() &&
+                          m_codeEditor.IsSaveConflictPromptOpen(),
+                          "design21: close-confirm reload save enters conflict");
+                    check(m_codeEditor.ConfirmReloadConflict(merr) &&
+                          m_codeEditor.HasTab(rlRel) && !m_codeEditor.IsDirty(rlRel) &&
+                          m_codeEditor.TextOf(rlRel).find("/* ext reload */") != std::string::npos &&
+                          !m_codeEditor.IsSaveConflictPromptOpen() &&
+                          !m_codeEditor.IsTabCloseConfirmOpen() &&
+                          !m_codeEditor.IsWindowCloseConfirmOpen(),
+                          "design21: reload-existing conflict clears stale tab close confirm");
+                    {
+                        std::string cerr;
+                        check(m_codeEditor.CloseTab(rlRel, true, cerr),
+                              "design21: close-confirm reload fixture tab closed");
+                    }
+                }
+                {
+                    // 窗口关闭确认→唯一脏页签冲突删除重载关闭：不得恢复列出已关闭文件的陈旧窗口确认框。
+                    const std::string wcRel = "src/window_close_missing.c";
+                    const std::string wcPath = wRoot + "/" + wcRel;
+                    check(writeFixture(wcPath,
+                              "int window_close_missing_fixture(void) { return 5; }\n") &&
+                          m_codeEditor.OpenFile(wcRel, "", merr) &&
+                          m_codeEditor.SetText(wcRel,
+                              m_codeEditor.TextOf(wcRel) + "/* window local dirty */\n") &&
+                          m_codeEditor.IsDirty(wcRel),
+                          "design21: window close missing fixture dirty");
+                    std::error_code ecD4;
+                    fs::remove(utf8Path(wcPath), ecD4);
+                    m_codeEditor.RequestCloseWindow();
+                    check(!ecD4 && m_codeEditor.IsWindowCloseConfirmOpen(),
+                          "design21: window close confirm opened for dirty missing tab");
+                    std::string werr2;
+                    check(!m_codeEditor.ConfirmWindowCloseSave(werr2) &&
+                          m_codeEditor.IsSaveConflictPromptOpen() &&
+                          !m_codeEditor.IsWindowCloseConfirmOpen(),
+                          "design21: window close save conflict suppresses window confirm");
+                    check(m_codeEditor.ConfirmReloadConflict(merr) &&
+                          !m_codeEditor.HasTab(wcRel) &&
+                          !m_codeEditor.IsSaveConflictPromptOpen() &&
+                          !m_codeEditor.IsWindowCloseConfirmOpen() &&
+                          !m_codeEditor.IsTabCloseConfirmOpen(),
+                          "design21: missing reload from window-close conflict does not restore stale window confirm");
+                }
             }
             {
                 const std::string newPath = wRoot + "/src/newfile.c";
@@ -26605,6 +27180,8 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                       "design21: watcher created source detected");
                 m_ui->ProcessEvents();
                 m_ui->Update(0.016);
+                m_ui->TreeViewExpandNode(m_codeEditor.TreeHandle(), "dir:.");
+                m_ui->TreeViewExpandNode(m_codeEditor.TreeHandle(), "dir:src");
                 float nx = 0, ny = 0, nw = 0, nh = 0;
                 const bool treeHasNew = m_ui->TreeViewGetNodeRect(
                     m_codeEditor.TreeHandle(), "file:src/newfile.c", nx, ny, nw, nh);
@@ -26652,6 +27229,39 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                       !hasRel(wf, "build/generated/layout.json") &&
                       m_codeEditor.IsReadOnly(genRel),
                       "design21: watcher managed generated watched and read-only");
+                {
+                    // 冲突分支 guard 会保存清单（ownership=user）：必须自写通知，不得引发 watcher 误报/脏页签提示。
+                    check(m_codeEditor.OpenFile("stagewatch.cdproj", "", merr) &&
+                          m_codeEditor.HasTab("stagewatch.cdproj"),
+                          "design21: watcher conflict manifest tab opened");
+                    const std::string glueRel = "build/generated/event_bindings.c";
+                    const std::string glueAbs = wRoot + "/" + glueRel;
+                    const std::string glueOrig = readRaw(glueAbs);
+                    check(!glueOrig.empty() &&
+                          writeRaw(glueAbs, glueOrig + "\n/* conflict watcher marker */\n"),
+                          "design21: watcher conflict generated modified fixture");
+                    std::string cerr;
+                    bool conf = false;
+                    check(!RegenerateProjectArtifacts(cerr, &conf) && conf,
+                          "design21: watcher generated conflict regenerate rejects");
+                    const bool sawConflictWrites = driveWatcher();
+                    check(!sawConflictWrites && !m_codeEditor.IsExternalChangePromptOpen() &&
+                          !m_codeEditor.HasPendingExternalChanges() &&
+                          !m_codeEditor.IsExternallyChanged("stagewatch.cdproj") &&
+                          !m_codeEditor.IsDirty("stagewatch.cdproj") &&
+                          m_codeEditor.TextOf("stagewatch.cdproj") ==
+                              readRaw(wRoot + "/stagewatch.cdproj"),
+                          "design21: watcher conflict regenerate self-write syncs manifest without external prompt");
+                    check(writeRaw(glueAbs, glueOrig),
+                          "design21: watcher conflict generated disk restored");
+                    m_project.generated.files[glueRel] = GeneratedFileRecord{
+                        computeContentHash(glueOrig), kProjectOwnershipGenerated };
+                    check(m_project.save(werr),
+                          "design21: watcher conflict manifest record restored");
+                    notifyProjectFileSelfWrite(m_project.manifestPath);
+                    check(m_codeEditor.CloseTab("stagewatch.cdproj", true, cerr),
+                          "design21: watcher conflict manifest tab closed");
+                }
                 check(writeRaw(genAbs, genOrig + "/* user edited glue */\n") &&
                       driveWatcher(),
                       "design21: watcher managed generated external modify");
@@ -26693,6 +27303,92 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                       readRaw(wRoot + "/CMakeLists.txt") == customCmake,
                       "design21: watcher SaveAs custom CMake no-match unchanged");
             }
+        }
+
+        // 代码编辑工作台：工具树 CodeEditor 控件可放置、虚拟文档、显示选项
+        {
+            NewProject();
+            SetCanvasSize(1280.0f, 800.0f);
+            check(m_ui->FindControl("miOptions").IsValid() &&
+                  m_ui->FindControl("miOptions").GetString(PropertyNames::kCaption) == u8"选项…",
+                  "options: Edit menu has Options item");
+            locateToolboxNode("CodeEditor");
+            check(m_ui->TreeViewGetSelectedId(m_toolboxTree) == "tCode",
+                  "toolbox: search locates CodeEditor");
+            const size_t before = m_items.size();
+            placeControl("tCode", 240, 160, false);
+            PlacedControl* cePc = nullptr;
+            for (auto& it : m_items)
+                if (it.model && it.model->props.type == "code-editor") { cePc = &it; break; }
+            check(m_items.size() == before + 1 && cePc && cePc->ctl.IsValid() &&
+                  cePc->ctl.GetType() == "code-editor",
+                  "toolbox: CodeEditor placed on canvas as code-editor");
+            if (cePc && cePc->model) {
+                const std::string ceId = cePc->model->props.id;
+                selectItem(ceId);
+                refreshEventPanel();
+                check(std::find(m_evTypeItems.begin(), m_evTypeItems.end(), "onTextChanged") !=
+                          m_evTypeItems.end(),
+                      "toolbox: CodeEditor event panel lists onTextChanged");
+                check(addEventBinding(ceId, "onTextChanged", "onCodeEdited"),
+                      "toolbox: CodeEditor binds onTextChanged");
+                selectItem("");
+            }
+            nlohmann::json lay = serializeLayoutJson();
+            bool hasCe = false;
+            if (lay.contains("controls") && lay["controls"].is_array())
+                for (auto& c : lay["controls"])
+                    if (c.is_object() && c.value("type", "") == "code-editor") hasCe = true;
+            check(hasCe, "toolbox: placed CodeEditor exported in layout");
+            // 主题 JSON 虚拟文档（不落盘，保存/应用）
+            ShowThemeDialog();
+            const std::string tkey = "virtual://theme-json";
+            check(m_codeEditor.IsOpen() && m_codeEditor.HasTab(tkey),
+                  "theme: opens in workspace code editor virtual doc");
+            if (m_codeEditor.HasTab(tkey)) {
+                std::string terr;
+                check(m_codeEditor.SetText(tkey, "{bad") && !m_codeEditor.SaveFile(tkey, terr) &&
+                      m_codeEditor.IsDirty(tkey),
+                      "theme: invalid JSON save rejected, tab stays dirty");
+                const nlohmann::json oldTheme = m_theme;
+                check(m_codeEditor.SetText(tkey,
+                          R"({"fonts":{},"colors":{"background":"#112233FF"}})") &&
+                      m_codeEditor.SaveFile(tkey, terr) && !m_codeEditor.IsDirty(tkey),
+                      "theme: valid virtual doc save applies theme");
+                check(m_theme.is_object() && m_theme.contains("colors"),
+                      "theme: applied theme stored");
+                check(m_codeEditor.CloseTab(tkey, true, terr),
+                      "theme: virtual tab closes");
+                m_theme = oldTheme;
+            }
+            // 代码编辑显示选项（字体/字号/行高/行号/当前行高亮）即时应用
+            {
+                CodeEditorOptions opt;
+                opt.fontName = "harmonyos-sans-sc-regular";
+                opt.fontSize = 18;
+                opt.lineHeight = 24;
+                opt.showLineNumbers = false;
+                opt.currentLineHighlight = false;
+                m_codeEditor.SetOptions(opt);
+                Control ed = m_codeEditor.EditAreaHandle();
+                check(m_codeEditor.Options().fontName == opt.fontName &&
+                      ed.IsValid() &&
+                      ed.GetString(PropertyNames::kFont) == "harmonyos-sans-sc-regular" &&
+                      ed.GetInt(PropertyNames::kFontSize) == 18 &&
+                      ed.GetInt(PropertyNames::kLineHeight) == 24 &&
+                      !ed.GetBool(PropertyNames::kShowLineNumbers) &&
+                      !ed.GetBool(PropertyNames::kCurrentLineHighlight),
+                      "options: CodeEditor display options apply live");
+                m_codeEditor.SetOptions(CodeEditorOptions{});
+                check(ed.GetString(PropertyNames::kFont) == "maplemono-nf-cn-regular" &&
+                      ed.GetInt(PropertyNames::kFontSize) == 16 &&
+                      ed.GetInt(PropertyNames::kLineHeight) == 22 &&
+                      ed.GetBool(PropertyNames::kShowLineNumbers) &&
+                      ed.GetBool(PropertyNames::kCurrentLineHighlight),
+                      "options: CodeEditor default options restore");
+            }
+            resetUndo();
+            NewProject();
         }
 
         // 对话框统一字体/按钮三态（CanvasPane 懒建对话框：内建按钮 + 输入 + 标签 + 面板）
@@ -29014,25 +29710,6 @@ void CanvasPane::locateToolboxNode(const std::string& query) {
     }
 }
 
-// F3.5/F4.6：共享文本编辑窗（等宽字体 + 字号滑条 + 放大/还原 + 回车保护 ✗）========
-std::string TextEditorDialog::ReadLong(UIInstance inst, Control& ctl, const char* prop) {
-    (void)inst;
-    return ctl.IsValid() ? ctl.GetString(prop) : std::string();   // P0-108：binding 原生长文本
-}
-
-void TextEditorDialog::ApplyFontSize(int px) {
-    m_fontSize = std::max(10, std::min(28, px));
-    if (m_body.IsValid()) m_body.SetInt(PropertyNames::kFontSize, m_fontSize);
-    if (m_top.IsValid())
-        m_top.SetInt(PropertyNames::kFontSize, m_fontSize);
-    if (m_label.IsValid())
-        m_label.SetString(PropertyNames::kCaption, u8"字号 " + std::to_string(m_fontSize));
-    if (m_slider.IsValid() &&
-        (int)std::lround(m_slider.GetFloat(PropertyNames::kValue)) != m_fontSize)
-        m_slider.SetFloat(PropertyNames::kValue, (float)m_fontSize);
-}
-
-// ==================== 主题变量编辑器 ====================
 void ThemeVariablesDialog::EnsureCreated() {
     if (m_dlg.IsValid() || !m_ui) return;
     m_dlg = m_ui->CreateDialog(u8"应用", u8"取消", 0, 0, 640, 480);
@@ -30234,201 +30911,6 @@ void ThemeManagerDialog::Close() {
 }
 
 
-void TextEditorDialog::EnsureCreated() {
-    if (m_dlg.IsValid() || !m_ui) return;
-    m_dlg = m_ui->CreateDialog(u8"应用", u8"取消", 0, 0, 760, 560);
-    if (!m_dlg.IsValid()) return;
-    DialogStyle::styleDialogChrome(m_ui, m_dlg);
-    // 回车保护 + 隐藏内置确认按钮：改用自定义“应用”（校验失败不关闭 ✗）
-    m_dlg.SetBool(PropertyNames::kConfirmVisible, 0);
-    m_confirmBtn = m_ui->FromHandle(m_dlg.GetPtr(PropertyNames::kConfirmButton));
-    if (m_confirmBtn.IsValid()) m_confirmBtn.SetBool(PropertyNames::kVisible, 0);
-    m_applyBtn = m_ui->CreateButton(u8"应用", 0, 0, 80, 28);
-    DialogStyle::styleButton(m_applyBtn);
-    if (m_applyBtn.IsValid()) {
-        m_dlg.AddChild(m_applyBtn);
-        m_applyBtn.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
-            if (!ApplyFromBody()) return;   // 校验失败：保持窗口/输入
-            m_dlg.SetBool(PropertyNames::kVisible, 0);   // 成功才关闭
-        });
-    }
-    if (m_showTop) {
-        m_top = m_ui->CreateTextArea(12, 12, 736, 64);
-        if (m_top.IsValid()) {
-            m_top.SetString(PropertyNames::kFont, "maplemono-nf-cn-regular");
-            m_dlg.AddChild(m_top);
-        }
-    }
-    m_sig = m_ui->CreateLabel("", 16.0f, 12, m_showTop ? 84 : 12, 736, 28);
-    if (m_sig.IsValid()) {
-        m_sig.SetString(PropertyNames::kFont, "maplemono-nf-cn-regular");
-        m_sig.SetInt(PropertyNames::kFontSize, 16);
-        m_sig.SetColor(PropertyNames::kText, UIColor{0x9A, 0xA7, 0xB8, 0xFF});
-        m_sig.SetBool(PropertyNames::kVisible, 0);
-        m_dlg.AddChild(m_sig);
-    }
-    m_body = m_ui->CreateTextArea(12, m_showTop ? 84 : 12, 736, 424);
-    if (!m_body.IsValid()) return;
-    m_body.SetString(PropertyNames::kFont, "maplemono-nf-cn-regular");
-    m_body.SetBool(PropertyNames::kWordWrap, 1);   // 自动换行（长行不横向丢光标 ✗）
-    // 光标跟随（引擎 ensureCursorVisible 之外的兜底）：末尾追加/退格输入 → 滚到底；
-    // 中间编辑不打扰。scroll-y 由引擎钳制到最大滚动量 ✓。
-    m_body.SetCallback(PropertyNames::kEventTextChanged, [this](const Event& e) {
-        const std::string t = e.GetTextChanged();
-        const bool tailEdit =
-            (t.size() >= m_lastBody.size() && t.compare(0, m_lastBody.size(), m_lastBody) == 0) ||
-            (t.size() <= m_lastBody.size() && m_lastBody.compare(0, t.size(), t) == 0);
-        if (tailEdit) m_body.SetInt(PropertyNames::kScrollY, 1 << 20);
-        m_lastBody = t;
-    });
-    m_dlg.AddChild(m_body);
-    m_zoom = m_ui->CreateButton(u8"放大", 12, 512, 96, 28);
-    DialogStyle::styleButton(m_zoom);
-    if (m_zoom.IsValid()) {
-        m_dlg.AddChild(m_zoom);
-        m_zoom.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
-            ToggleExpanded();
-        });
-    }
-    m_slider = m_ui->CreateSlider(120, 512, 170, 22, 10.0f, 28.0f, (float)m_fontSize);
-    if (m_slider.IsValid()) {
-        m_dlg.AddChild(m_slider);
-        m_slider.SetCallback(PropertyNames::kEventValueChanged, [this](const Event& e) {
-            ApplyFontSize((int)std::lround(e.GetValueChanged()));
-        });
-    }
-    m_label = m_ui->CreateLabel(u8"字号", 16.0f, 298, 512, 90, 26);
-    DialogStyle::styleLabel(m_label);
-    if (m_label.IsValid()) m_dlg.AddChild(m_label);
-    m_statusLabel = m_ui->CreateLabel(u8"", 16.0f, 400, 512, 170, 26);
-    DialogStyle::styleLabel(m_statusLabel);
-    if (m_statusLabel.IsValid()) {
-        m_statusLabel.SetColor(PropertyNames::kText, UIColor{ 0xFF, 0x90, 0x90, 0xFF });
-        m_statusLabel.SetBool(PropertyNames::kVisible, 0);
-        m_dlg.AddChild(m_statusLabel);
-    }
-    ApplyFontSize(m_fontSize);
-}
-
-bool TextEditorDialog::ApplyFromBody() {
-    std::string topText = m_top.IsValid()
-        ? ReadLong(m_ui ? m_ui->Handle() : nullptr, m_top, PropertyNames::kTextContent)
-        : std::string();
-    std::string bodyText = m_body.IsValid()
-        ? ReadLong(m_ui ? m_ui->Handle() : nullptr, m_body, PropertyNames::kTextContent)
-        : std::string();
-    const bool ok = m_onApply ? m_onApply(topText, bodyText) : true;
-    if (m_statusLabel.IsValid()) {
-        if (!ok) {
-            m_statusLabel.SetString(PropertyNames::kCaption, u8"应用失败：请检查输入");
-            m_statusLabel.SetBool(PropertyNames::kVisible, 1);
-        } else {
-            m_statusLabel.SetBool(PropertyNames::kVisible, 0);
-        }
-    }
-    return ok;
-}
-
-void TextEditorDialog::Layout() {
-    if (!m_dlg.IsValid() || !m_ui) return;
-    Control root = m_ui->Root();
-    const UIRect rr = root.IsValid() ? root.GetRect() : UIRect{ 0, 0, 1280, 800 };
-    const float vw = rr.w > 100.0f ? rr.w : 1280.0f;
-    const float vh = rr.h > 100.0f ? rr.h : 800.0f;
-    const float W = m_expanded ? std::floor(vw * 0.92f) : 760.0f;
-    const float H = m_expanded ? std::floor(vh * 0.92f) : 560.0f;
-    m_dlg.SetRect(std::floor((vw - W) * 0.5f), std::floor((vh - H) * 0.5f), W, H);
-    m_dlg.SetBool(PropertyNames::kVisible, 0);   // 重开触发 Dialog 按钮重排 ✓
-    m_dlg.SetBool(PropertyNames::kVisible, 1);
-    if (m_top.IsValid()) m_top.SetRect(12, 12, W - 24, 64);
-    const bool hasSig = m_sig.IsValid() && !m_sig.GetString(PropertyNames::kCaption).empty();
-    if (m_sig.IsValid()) {
-        m_sig.SetRect(12, m_showTop ? 84 : 12, W - 24, 28);
-        m_sig.SetBool(PropertyNames::kVisible, hasSig);
-    }
-    const float bodyY = hasSig ? ((m_showTop ? 84 : 12) + 32) : (m_showTop ? 84 : 12);
-    if (m_body.IsValid())
-        m_body.SetRect(12, bodyY, W - 24, H - bodyY - 64);
-    if (m_zoom.IsValid()) {
-        m_zoom.SetRect(12, H - 40, 96, 28);
-        m_zoom.SetString(PropertyNames::kCaption, m_expanded ? u8"还原" : u8"放大");
-    }
-    if (m_slider.IsValid()) m_slider.SetRect(120, H - 38, 170, 22);
-    if (m_label.IsValid()) m_label.SetRect(298, H - 40, 90, 26);
-    if (m_statusLabel.IsValid()) m_statusLabel.SetRect(400, H - 40, 170, 26);
-    if (m_applyBtn.IsValid()) {
-        UIRect cr = m_confirmBtn.IsValid() ? m_confirmBtn.GetRect() : UIRect{ 0, 0, 0, 0 };
-        if (cr.w <= 1.0f) cr = { W - 12 - 80, H - 40, 80, 28 };
-        m_applyBtn.SetRect(cr.x, cr.y, cr.w, cr.h);
-    }
-}
-
-void TextEditorDialog::Open(
-    UICornerstone::UICornerstone* ui, bool showTop, const std::string& topText,
-    const std::string& bodyText,
-    std::function<bool(const std::string&, const std::string&)> onApply,
-    const std::string& signature) {
-    m_ui = ui;
-    m_showTop = showTop;
-    m_onApply = std::move(onApply);
-    EnsureCreated();
-    if (!m_dlg.IsValid()) return;
-    if (m_top.IsValid()) m_top.SetString(PropertyNames::kTextContent, topText);
-    if (m_body.IsValid()) {
-        m_body.SetString(PropertyNames::kTextContent, bodyText);
-        // 重开复位滚动（否则沿用上次滚到底 → 看起来像"JSON 被截断" ✗）
-        m_body.SetInt(PropertyNames::kScrollX, 0);
-        m_body.SetInt(PropertyNames::kScrollY, 0);
-    }
-    m_lastBody = bodyText;
-    if (m_sig.IsValid()) {
-        m_sig.SetString(PropertyNames::kCaption, signature);
-        m_sig.SetBool(PropertyNames::kVisible, !signature.empty());
-    }
-    if (m_statusLabel.IsValid()) m_statusLabel.SetBool(PropertyNames::kVisible, 0);
-    ApplyFontSize(m_fontSize);
-    Layout();
-    if (m_body.IsValid()) {
-        m_body.SetInt(PropertyNames::kScrollX, 0);
-        m_body.SetInt(PropertyNames::kScrollY, 0);
-    }
-}
-
-bool TextEditorDialog::IsOpen() const {
-    return m_dlg.IsValid() && m_dlg.GetBool(PropertyNames::kPopupVisible);
-}
-
-void TextEditorDialog::Close() {
-    if (m_dlg.IsValid()) m_dlg.SetBool(PropertyNames::kVisible, 0);
-}
-
-void TextEditorDialog::Drag(float x, float y, bool down) {
-    if (!m_dlg.IsValid() || !m_dlg.GetBool(PropertyNames::kPopupVisible)) return;
-    const UIRect r = m_dlg.GetRect();
-    // Popup 子控件为弹窗内局部坐标；鼠标坐标为窗口绝对坐标，需加上弹窗原点。
-    auto contains = [&r](const Control& c, float px, float py) {
-        if (!c.IsValid()) return false;
-        const UIRect cr = c.GetRect();
-        return px >= r.x + cr.x && px < r.x + cr.x + cr.w &&
-               py >= r.y + cr.y && py < r.y + cr.y + cr.h;
-    };
-    if (!down) { m_dragging = false; return; }
-    if (!m_dragging) {
-        if (x < r.x || x > r.x + r.w || y < r.y || y > r.y + r.h) return;
-        // 文本区/按钮是可交互区，其余空白区都可拖动（含标题与边距）。
-        if (contains(m_body, x, y) || contains(m_top, x, y) ||
-            contains(m_zoom, x, y) || contains(m_slider, x, y) ||
-            contains(m_applyBtn, x, y) || contains(m_confirmBtn, x, y) ||
-            contains(m_statusLabel, x, y))
-            return;
-        m_dragging = true;
-        m_dragOffX = x - r.x;
-        m_dragOffY = y - r.y;
-        return;
-    }
-    m_dlg.SetRect(x - m_dragOffX, y - m_dragOffY, r.w, r.h);
-}
-
 bool CanvasPane::pointInDesignPopupControl(float x, float y) {
     for (const auto& it : m_items) {
         const std::string& tp = it.model ? it.model->props.type : std::string();
@@ -30581,17 +31063,23 @@ bool CanvasPane::ApplyThemeFile(const std::string& path) {
 void CanvasPane::ShowThemeDialog() {
     if (!m_ui || IsEditingComponent()) return;
     const std::string body = m_theme.empty() ? std::string(R"({"fonts":{},"colors":{}})") : m_theme.dump(2);
-    m_themeEditor.Open(m_ui, false, "", body, [this](const std::string&, const std::string& text) {
-        nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
-        if (j.is_discarded() || !j.is_object()) {
-            setStatusHint(u8"主题应用失败：需要 JSON 对象");
-            return false;
-        }
-        m_theme = std::move(j);
-        commitUndo("theme");
-        setStatusHint(u8"主题已应用：预览/导出生效");
-        return true;
-    });
+    if (!OpenEditorVirtualDocument("virtual://theme-json", u8"主题 JSON", body, "json",
+            [this](const std::string& text, std::string& err) {
+                nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
+                if (j.is_discarded() || !j.is_object()) {
+                    err = u8"主题应用失败：需要 JSON 对象";
+                    setStatusHint(err);
+                    return false;
+                }
+                m_theme = std::move(j);
+                commitUndo("theme");
+                setStatusHint(u8"主题已应用：预览/导出生效");
+                return true;
+            })) {
+        setStatusHint(u8"无法打开主题 JSON 编辑页");
+        return;
+    }
+    setStatusHint(u8"已在代码编辑器打开主题 JSON（Ctrl+S 应用）");
 }
 
 void CanvasPane::ShowThemeManagerDialog() {
@@ -32008,10 +32496,24 @@ void CanvasPane::ShowSlotManagerDialog() {
                             body = (*target)[t.slotKey];
                     }
                 }
-                m_slotJsonEditor.Open(m_ui, true, t.label, body.dump(2),
-                    [this, hostId, t](const std::string&, const std::string& text) {
-                        return applySlotTargetJson(hostId, t, text);
-                    }, "slot:" + hostId);
+                std::string key = "virtual://slot-json/" + hostId + "/" + t.kind + "/" + t.slotKey +
+                                  "/" + std::to_string(t.cellCol);
+                for (const auto& seg : t.path) key += "/" + seg;
+                const std::string title = u8"槽 JSON：" + hostId + " / " + t.label;
+                if (m_slotDlg.IsValid() && m_slotDlg.GetBool(PropertyNames::kPopupVisible))
+                    m_slotDlg.SetBool(PropertyNames::kVisible, 0);
+                if (!OpenEditorVirtualDocument(key, title, body.dump(2), "json",
+                        [this, hostId, t](const std::string& text, std::string& err) {
+                            if (!applySlotTargetJson(hostId, t, text)) {
+                                err = u8"槽 JSON 应用失败（请检查 JSON 格式与字段）";
+                                return false;
+                            }
+                            return true;
+                        })) {
+                    setStatusHint(u8"无法打开槽 JSON 编辑页");
+                    return;
+                }
+                setStatusHint(u8"已在代码编辑器打开槽 JSON（Ctrl+S 应用）");
             });
         if (m_slotClearBtn.IsValid())
             m_slotClearBtn.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
@@ -32072,10 +32574,22 @@ void CanvasPane::ShowRawJsonDialog() {
         text = clean.dump(2);
     }
     const std::string target = whole ? std::string() : m_selectedId;
-    m_jsonEditor.Open(m_ui, /*showTop=*/false, std::string(), text,
-                      [this, target](const std::string&, const std::string& body) {
-                          return applyRawJsonText(body, target, target.empty());
-                      });
+    const std::string key = whole ? std::string("virtual://raw-json/layout")
+                                  : (std::string("virtual://raw-json/control/") + target);
+    const std::string title = whole ? std::string(u8"原始 JSON：整布局")
+                                    : (std::string(u8"原始 JSON：") + target);
+    if (!OpenEditorVirtualDocument(key, title, text, "json",
+            [this, target](const std::string& body, std::string& err) {
+                if (!applyRawJsonText(body, target, target.empty())) {
+                    err = u8"原始 JSON 应用失败（请检查 JSON 格式与字段）";
+                    return false;
+                }
+                return true;
+            })) {
+        setStatusHint(u8"无法打开原始 JSON 编辑页");
+        return;
+    }
+    setStatusHint(u8"已在代码编辑器打开原始 JSON（Ctrl+S 应用）");
 }
 
 bool CanvasPane::applyRawJsonText(const std::string& text, const std::string& targetId,
@@ -32144,6 +32658,32 @@ bool CanvasPane::applyRawJsonText(const std::string& text, const std::string& ta
     return true;
 }
 
+// 旧 .csd（无工程）回调代码编辑：在代码编辑器虚拟文档中编辑 includes + 函数体
+// （以标记注释分隔；保存时拆分回 m_handlerIncludes / m_handlerBodies）。
+static const char* const kLegacyHandlerMarker = u8"// ===== 回调函数体（可编辑）";
+static std::string buildLegacyHandlerDoc(const std::string& includes,
+                                         const std::string& signature,
+                                         const std::string& body) {
+    std::string out = includes;
+    if (!out.empty()) out += "\n";
+    out += kLegacyHandlerMarker;
+    out += u8"：";
+    out += signature;
+    out += u8" =====\n";
+    out += body;
+    return out;
+}
+static bool splitLegacyHandlerDoc(const std::string& text, std::string& includes,
+                                  std::string& body) {
+    const std::string marker = kLegacyHandlerMarker;
+    const std::size_t pos = text.find(marker);
+    if (pos == std::string::npos) return false;
+    includes = text.substr(0, pos);
+    const std::size_t lineEnd = text.find('\n', pos);
+    body = (lineEnd == std::string::npos) ? std::string() : text.substr(lineEnd + 1);
+    return true;
+}
+
 // F4.6：事件生成代码编辑——函数体 + 头文件包含（随工程保存/导出/撤销 ✓）
 void CanvasPane::ShowTooltipCodeDialog(const std::string& handler) {
     if (!m_ui || m_previewMode || handler.empty()) return;
@@ -32173,13 +32713,24 @@ void CanvasPane::ShowTooltipCodeDialog(const std::string& handler) {
             "    (void)ctx;\n"
             "    return NULL;\n";
     }
-    m_handlerCodeEditor.Open(m_ui, /*showTop=*/true, includes, body,
-                      [this, handler](const std::string& top, const std::string& b) {
-                          applyHandlerCodeText(handler, top, b);
-                          return true;
-                      },
-                      "const char* " + handler + "(const UITooltipContext* ctx)");
-    setStatusHint(u8"编辑 Tooltip 回调代码：" + handler);
+    const std::string signature = "const char* " + handler + "(const UITooltipContext* ctx)";
+    const std::string doc = buildLegacyHandlerDoc(includes, signature, body);
+    if (!OpenEditorVirtualDocument("virtual://handler-code/" + handler,
+            u8"事件代码：" + handler, doc, "cpp",
+            [this, handler](const std::string& text, std::string& err) {
+                std::string inc, b;
+                if (!splitLegacyHandlerDoc(text, inc, b)) {
+                    err = u8"缺少回调函数体标记行（请保留 // ===== 回调函数体 标记）";
+                    setStatusHint(err);
+                    return false;
+                }
+                applyHandlerCodeText(handler, inc, b);
+                return true;
+            })) {
+        setStatusHint(u8"无法打开事件代码编辑页");
+        return;
+    }
+    setStatusHint(u8"已在代码编辑器打开 Tooltip 回调代码（Ctrl+S 保存）：" + handler);
 }
 
 void CanvasPane::ShowHandlerCodeDialog(const std::string& handler) {
@@ -32203,21 +32754,29 @@ void CanvasPane::ShowHandlerCodeDialog(const std::string& handler) {
     auto it = m_handlerBodies.find(handler);
     if (it != m_handlerBodies.end() && !it->second.empty()) body = it->second;
     else body = "    // TODO: 实现 " + handler + "\n    (void)ctl;\n    (void)user;\n";
-    m_handlerCodeEditor.Open(m_ui, /*showTop=*/true, includes, body,
-                      [this, handler](const std::string& top, const std::string& b) {
-                          applyHandlerCodeText(handler, top, b);
-                          return true;
-                      },
-                      "void " + handler + "(UIControlHandle ctl, void* user)");
-    setStatusHint(u8"编辑事件代码（函数体）：" + handler);
+    const std::string signature = "void " + handler + "(UIControlHandle ctl, void* user)";
+    const std::string doc = buildLegacyHandlerDoc(includes, signature, body);
+    if (!OpenEditorVirtualDocument("virtual://handler-code/" + handler,
+            u8"事件代码：" + handler, doc, "cpp",
+            [this, handler](const std::string& text, std::string& err) {
+                std::string inc, b;
+                if (!splitLegacyHandlerDoc(text, inc, b)) {
+                    err = u8"缺少回调函数体标记行（请保留 // ===== 回调函数体 标记）";
+                    setStatusHint(err);
+                    return false;
+                }
+                applyHandlerCodeText(handler, inc, b);
+                return true;
+            })) {
+        setStatusHint(u8"无法打开事件代码编辑页");
+        return;
+    }
+    setStatusHint(u8"已在代码编辑器打开事件代码（Ctrl+S 保存）：" + handler);
 }
 
 void CanvasPane::DragCodeEditor(float x, float y, bool down) {
-    if (m_codeEditorProjectOpen && m_codeEditor.IsOpen()) {
+    if ((m_codeEditorProjectOpen || m_codeEditor.TabCount() > 0) && m_codeEditor.IsOpen())
         m_codeEditor.Drag(x, y, down);
-        return;
-    }
-    m_handlerCodeEditor.Drag(x, y, down);
 }
 
 void CanvasPane::applyHandlerCodeText(const std::string& handler, const std::string& includes,
@@ -32912,22 +33471,32 @@ void CanvasPane::ShowInstancePropsDialog() {
         if (cur.is_object())
             for (auto it = cur.begin(); it != cur.end(); ++it) vals[it.key()] = it.value();
         const std::string id = pc->model->props.id;
-        m_compPropsEditor.Open(m_ui, false, std::string(), vals.dump(2),
-                               [this, id](const std::string&, const std::string& body) {
-            PlacedControl* p = placedById(id);
-            if (!p) return false;
-            nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
-            if (j.is_discarded() || !j.is_object()) {
-                setStatusHint(u8"实例属性：需为 JSON 对象（如 { \"label\": \"文本\" }）");
-                return false;
-            }
-            p->model->props.extended["props"] = j;
-            commitUndo("comp:instance-props");
-            expandComponentGhosts(id);   // C4：props JSON 应用即见 ✓
-            setStatusHint(u8"已更新组件实例属性：" + id);
-            return true;
-        });
-        setStatusHint(u8"组件实例属性（值为 JSON；模板中用 {{属性名}} 占位 ✗）：" + id);
+        const std::string key = "virtual://instance-props/" + id;
+        const std::string title = u8"组件实例属性：" + id;
+        if (!OpenEditorVirtualDocument(key, title, vals.dump(2), "json",
+                [this, id](const std::string& body, std::string& err) {
+                    PlacedControl* p = placedById(id);
+                    if (!p) {
+                        err = u8"组件实例已不存在：" + id;
+                        setStatusHint(err);
+                        return false;
+                    }
+                    nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
+                    if (j.is_discarded() || !j.is_object()) {
+                        err = u8"实例属性：需为 JSON 对象（如 { \"label\": \"文本\" }）";
+                        setStatusHint(err);
+                        return false;
+                    }
+                    p->model->props.extended["props"] = j;
+                    commitUndo("comp:instance-props");
+                    expandComponentGhosts(id);   // C4：props JSON 应用即见 ✓
+                    setStatusHint(u8"已更新组件实例属性：" + id);
+                    return true;
+                })) {
+            setStatusHint(u8"无法打开组件实例属性编辑页");
+            return;
+        }
+        setStatusHint(u8"已在代码编辑器打开组件实例属性（Ctrl+S 应用）：" + id);
         return;
     }
     setStatusHint(u8"组件编辑中：请用\"组件属性…\"编辑声明");
@@ -33225,11 +33794,26 @@ void CanvasPane::ShowComponentPropsDialog() {
     const std::string body = (props.is_object() && props.empty())
         ? std::string("{\n  \"label\": {\n    \"type\": \"string\",\n    \"default\": \"文本\"\n  }\n}")
         : props.dump(2);
-    m_compPropsEditor.Open(m_ui, false, std::string(), body,
-                           [this](const std::string&, const std::string& body) {
-        return applyComponentPropsText(body);
-    });
-    setStatusHint(u8"组件属性声明（JSON）：" + m_editingComponent);
+    const std::string compName = m_editingComponent;
+    const std::string key = "virtual://component-props/" + compName;
+    const std::string title = u8"组件属性：" + compName;
+    if (!OpenEditorVirtualDocument(key, title, body, "json",
+            [this, compName](const std::string& text, std::string& err) {
+                if (!IsEditingComponent() || m_editingComponent != compName) {
+                    err = u8"组件编辑状态已切换，无法应用组件属性：" + compName;
+                    setStatusHint(err);
+                    return false;
+                }
+                if (!applyComponentPropsText(text)) {
+                    err = u8"组件属性应用失败（请检查 JSON 格式与字段）";
+                    return false;
+                }
+                return true;
+            })) {
+        setStatusHint(u8"无法打开组件属性编辑页");
+        return;
+    }
+    setStatusHint(u8"已在代码编辑器打开组件属性声明（Ctrl+S 应用）：" + compName);
 }
 
 bool CanvasPane::applyComponentPropsText(const std::string& text) {

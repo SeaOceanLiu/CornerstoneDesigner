@@ -2,7 +2,7 @@
 
 当前发布：**CornerstoneDesigner v0.2.0**，同步 **UICornerstone v1.3.0**。
 
-CornerstoneDesigner 是 [UICornerstone](https://github.com/SeaOceanLiu/UICornerstone) 的可视化 UI 设计器。它采用 Dogfooding 方式：设计器自身就是 UICornerstone 应用（SDL3 后端），用同一套控件、布局、主题和事件体系完成 UI 设计，并导出可直接运行的 JSON 布局或 C/C++ 宿主工程。
+CornerstoneDesigner 是 [UICornerstone](https://github.com/SeaOceanLiu/UICornerstone) 的可视化 UI 设计器。它采用 Dogfooding 方式：设计器自身就是 UICornerstone 应用（SDL3 后端），用同一套控件、布局、主题和事件体系完成 UI 设计，并导出可直接运行的 JSON 布局或项目报告；工程目录可直接用 CMake/构建脚本编译运行。
 
 ![CornerstoneDesigner 主界面](docs/assets/screenshots/01-main-annotated.png)
 
@@ -15,7 +15,7 @@ CornerstoneDesigner 是 [UICornerstone](https://github.com/SeaOceanLiu/UICorners
 - **右键菜单目标**：ContextMenu 可绑定普通控件、纯显示控件或画布根，并随工程保存目标映射。
 - **组件系统**：从选中子树创建组件，声明 props，使用 `{{prop}}` 占位符和 `_comp_` 实例事件。
 - **主题系统**：CSS-like 主题、变量、类、变体、媒体/容器条件和内置明亮/暗黑模板。
-- **预览与导出**：独立预览窗体；导出 JSON、可编译 C/C++ 工程、事件侧车和项目报告。
+- **预览与导出**：独立预览窗体；导出 JSON 与项目报告；工程可通过工程目录 CMake/构建脚本编译运行。
 - **Launcher**：启动进度界面、隐藏创建主窗口、ready 后平滑切换。
 - **构建信息**：帮助 → 关于显示当前构建时间戳。
 
@@ -123,7 +123,7 @@ subModules\UICornerstone\tools\validate_layout.exe --strict layouts\main_layout.
 3. 在右侧属性面板设置 ID、位置尺寸、颜色、字体和控件专有属性。
 4. 在事件页签绑定事件；菜单/状态栏/右键菜单使用条目树。
 5. 按 `F5` 打开独立预览，确认运行时效果。
-6. 保存 `.csd` 工程；通过文件菜单导出 JSON、C/C++ 工程或项目报告。
+6. 保存工程（`Ctrl+S`）；需要交付布局或评审材料时，通过文件菜单导出 JSON 或项目报告；工程目录可用 CMake/构建脚本编译运行。
 
 ## 工程结构
 
@@ -151,17 +151,17 @@ CornerstoneDesigner (C++17)
     ├─ CanvasPane     画布、选中、拖拽、撤销、事件编辑
     ├─ ControlModel   设计期控件模型 / JSON 序列化
     ├─ Theme / 组件   项目主题、主题管理器、组件模板
-    └─ Export          JSON / C / C++ 宿主工程
+    └─ Export          JSON / 项目报告；工程目录构建
         |
         v
 UICornerstone Binding（C++ Binding，运行时动态加载核心 DLL + SDL3 后端）
 ```
 
-设计器通过 C++ Binding 动态加载 UICornerstone，不链接核心静态库；导出工程同样只依赖运行目录中的 DLL 和资源。
+设计器通过 C++ Binding 动态加载 UICornerstone，不链接核心静态库；工程模板、构建产物和运行只依赖运行目录中的 DLL 和资源。
 
 ## 文档
 
-- [用户手册](docs/index.html)：面向使用者的完整操作说明、控件指南和导出流程。
+- [用户手册](docs/index.html)：面向使用者的完整操作说明、控件指南、导出与构建流程。
 - [开发指南](design/guidelines/README.md)：编码规范、构建测试、设计文档规范。
 - [需求说明](design/01_需求说明文档.md)
 - [设计规格](design/02_设计规格文档.md)

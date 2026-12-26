@@ -84,15 +84,17 @@
 
 <div class="warn">主题规则不要和控件显式颜色打架。若按钮已在属性面板显式设色，主题不会覆盖它；请清除显式颜色或改用主题统一管理。</div>
 
-<h2>44.5 教程 E：导出并运行 C++ 工程</h2>
+<h2>44.5 教程 E：构建并运行工程</h2>
+
+<p>本教程把已通过预览的工程构建并运行起来。</p>
 
 <ol class="steps">
-  <li>完成布局和事件绑定，预览通过。</li>
-  <li>保存 <code>.csd</code>。</li>
-  <li>选择 <span class="menu-path">文件 → 导出为可编译C++项目</span>，选择空目录。</li>
-  <li>打开导出目录的 <code>README.md</code>，按说明配置构建。</li>
-  <li>修改 <code>events.c</code> 中生成的 handler 函数体，加入业务逻辑。</li>
-  <li>编译运行，确认界面和事件与设计器预览一致。</li>
+  <li>完成布局和事件绑定，保存工程并在预览中确认通过。</li>
+  <li>确认工程目录中的 <code>ui/main.csd</code>、清单和 <code>src/</code> 源码已保存。</li>
+  <li>在工程目录运行 <code>build_debug.bat</code> 或 <code>build_release.bat</code>，或按 <code>CMakeLists.txt</code> 配置构建。</li>
+  <li>运行生成的可执行文件，确认界面与事件和设计器预览一致。</li>
+  <li>在 <code>src/events.c(pp)</code> 的 handler 函数体中加入业务逻辑，重新构建运行验证。</li>
+  <li>需要交付运行布局时，可使用 <span class="menu-path">文件 → 导出 JSON</span>。</li>
 </ol>
 
 <h2>44.6 教程检查表</h2>
@@ -101,10 +103,10 @@
 <tr><th>检查项</th><th>通过标准</th></tr>
 <tr><td>布局</td><td>控件位置、尺寸、层级符合设计</td></tr>
 <tr><td>属性</td><td>文本、颜色、可见/启用状态正确</td></tr>
-<tr><td>事件</td><td>绑定存在、handler 合法、导出代码有实现</td></tr>
+<tr><td>事件</td><td>绑定存在、handler 合法、工程源码有实现</td></tr>
 <tr><td>组件</td><td>实例 props 生效，模板修改可复用</td></tr>
 <tr><td>主题</td><td>预览中规则生效，显式覆盖符合预期</td></tr>
-<tr><td>导出</td><td>工程可编译，运行时与预览一致</td></tr>
+<tr><td>构建</td><td>工程可按目录构建运行，界面与事件和预览一致</td></tr>
 </table>
 
 <div class="chapter-nav">
