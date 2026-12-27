@@ -36,14 +36,14 @@
   <li><code>sdk/</code> 发布绑定与核心头/运行时、<code>assets/</code> 默认字体与资源。</li>
 </ul>
 
-<p>新建前如有未保存的源文件修改，设计器会先提示放弃确认；新建成功后窗口标题显示工程名，左侧“工程”页签自动填充工程文件树。</p>
+<p>新建前如有未保存的源码/虚拟文档或工程/布局修改，设计器会先提示放弃确认；新建成功后窗口标题显示工程名，左侧“工程”页签自动填充工程文件树。</p>
 
 <h2>6.3 打开、最近文件、拖入与命令行</h2>
 
 <ul>
-  <li><span class="menu-path">文件 → 打开</span>：选择 <code>.cdproj</code> 打开工程模式；选择旧 <code>.csd</code> 按旧单文件模式打开。导入运行/布局 JSON 请使用 <span class="menu-path">文件 → 导入 JSON</span>，或把 <code>.json</code> 从资源管理器拖入窗口。</li>
-  <li><span class="menu-path">文件 → 最近文件</span>：最多保留 10 个最近工程，不存在的路径在启动/打开时自动清理；记录保存在 <code>designer_settings.json</code>。</li>
-  <li>从资源管理器拖入 <code>.cdproj</code> / <code>.csd</code> / <code>.json</code> 分别按工程 / 旧版布局 / 导入 JSON 处理。</li>
+  <li><span class="menu-path">文件 → 打开</span>：选择 <code>.cdproj</code> 打开工程模式；选择旧 <code>.csd</code> 按旧单文件模式打开。打开前若工程/布局或代码编辑器有未保存修改，会提示放弃确认。导入运行/布局 JSON 请使用 <span class="menu-path">文件 → 导入 JSON</span>，或把 <code>.json</code> 从资源管理器拖入窗口。</li>
+  <li><span class="menu-path">文件 → 最近文件</span>：最多保留 10 个最近工程，不存在的路径在启动/打开时自动清理；同一路径的 <code>/</code> 与 <code>\</code> 分隔符视为同一条记录（持久化统一为 <code>\</code>，旧设置重复项启动读取时在内存合并，下次保存设置时写回）；记录保存在 <code>designer_settings.json</code>。打开最近工程前同样会检查未保存的工程/布局与编辑器内容并提示放弃确认。</li>
+  <li>从资源管理器拖入 <code>.cdproj</code> / <code>.csd</code> / <code>.json</code> 分别按工程 / 旧版布局 / 导入 JSON 处理；拖入 <code>.cdproj</code>/<code>.csd</code> 打开前若有未保存内容会提示放弃确认，<code>.json</code> 导入不经过该打开门禁。</li>
   <li>命令行参数可传工程/布局路径：<code>CornerstoneDesigner.exe "D:\Projects\Demo\Demo.cdproj"</code>。</li>
 </ul>
 
@@ -57,6 +57,7 @@
 </table>
 
 <p>保存成功后工程布局/清单的未保存状态清除；窗口标题 <code>*</code> 在“工程布局/清单有未保存修改”或“代码编辑器有未保存源文件/虚拟文档”时显示，二者都保存/应用后才消失（仅布局/清单修改且编辑器无脏源文件/虚拟文档时，<span class="menu-path">文件 → 保存</span> 后标题 <code>*</code> 即消失）；页签 <code>*</code> 仅对应各自源文件/虚拟文档。保存失败时先检查目标目录是否存在、文件是否被占用、路径是否过长。<span class="menu-path">文件 → 保存</span> 只保存工程布局/清单并刷新生成物，不会保存代码编辑器里未保存的源文件或应用脏虚拟文档（请用编辑器 <span class="kbd">Ctrl</span>+<span class="kbd">S</span> / <span class="kbd">Ctrl</span>+<span class="kbd">Shift</span>+<span class="kbd">S</span>）。生成胶水位于 <code>build/generated/</code>，默认只由设计器刷新；若用户修改了它，设计器会在保存/重新生成校验生成物时提示冲突，不静默覆盖用户修改。</p>
+<p>关闭设计器（窗口关闭按钮、<span class="menu-path">文件 → 退出</span> 或引擎退出）时，只要工程/布局有未保存修改，或代码编辑器中存在未保存的真实源文件/虚拟文档，就会弹出退出确认，分类列出未保存内容，并提供“保存全部并退出 / 放弃修改并退出 / 取消”：保存全部会先保存工程/布局与清单，再保存全部源文件并应用虚拟文档（虚拟文档应用后若再次改动画布会补存工程/布局）；遇 CodeEditor 保存冲突或外部变更提示时退出确认会先隐藏/挂起，提示解决后若无未保存内容会自动退出、仍有未保存内容则恢复退出确认并刷新错误/列表；遇生成物冲突或其他保存失败则恢复退出确认并显示失败原因（不自动退出，可重试保存或选择放弃/取消）；取消则保留全部缓冲与未保存状态。放弃修改不写盘直接退出。</p>
 
 <h2>6.5 工程文件树与代码编辑</h2>
 
@@ -65,11 +66,12 @@
 <ul>
   <li><strong>编辑范围</strong>：所有 UTF-8 文本文件（如 <code>.c/.cpp/.h/.hpp/.json/.csd/.cdproj/.md/.txt</code> 等）均可打开和编辑；二进制、非 UTF-8 或超过 2MB 的文件会在状态栏提示无法打开，不破坏当前编辑状态。</li>
   <li><strong>语法着色</strong>：C/C++ 文件按 C/C++ 词法着色；<code>.json/.jsonc/.csd/.cdproj</code> 按 JSON 着色；支持行号、当前行高亮和字节区间颜色 span（可在 <span class="menu-path">编辑 → 选项…</span> 关闭行号/当前行高亮）。</li>
-  <li><strong>多标签</strong>：每个文件独立缓冲、脏标记 <code>*</code>、编码/BOM、换行风格、光标与滚动位置；文件标签可单独关闭（有未保存修改时询问保存并关闭/放弃修改/取消）。</li>
+  <li><strong>多标签</strong>：每个文件独立缓冲、脏标记 <code>*</code>、编码/BOM、换行风格、光标、滚动位置与撤销/重做历史；切换页签后再切回可继续撤销/重做该文件，保存不清空历史；文件标签可单独关闭（有未保存修改时询问保存并关闭/放弃修改/取消）。</li>
   <li><strong>编辑入口</strong>：左侧工程树点击文件、事件页签的“代码”按钮（跳转到 <code>callbackEntries</code> 指向的源码并定位函数）、菜单 <span class="menu-path">文件 → 代码编辑器</span> 或 <span class="menu-path">编辑 → 原始 JSON…</span> 等。</li>
-  <li><strong>只读/受管文件</strong>：被工程生成器登记为 <code>generated</code> 所有权的生成物仍可查看，但编辑与保存会被拦截；通过冲突接管/接管操作转为用户所有后可解除只读，但后续保存/重新生成校验仍会因受管生成物冲突阻止覆盖（需处理该生成物或工程清单后再保存）。</li>
+  <li><strong>缩进与撤销/重做</strong>：代码编辑器默认开启 <code>tab-indent</code>：可编辑聚焦时 <span class="kbd">Tab</span> 在光标/选区处补空格到下一制表位，<span class="kbd">Shift</span>+<span class="kbd">Tab</span> 退一级（多行选区逐行处理；<code>tab-width</code> 可在 <span class="menu-path">编辑 → 选项…</span> 设置，默认 4，范围 1..16）；制表位按等宽显示列计算（中文字符等东亚宽/全角字符占 2 列，组合/零宽字符占 0 列，ASCII/其余占 1 列，多码点 emoji 按码点求和、不做字形簇合并）；不插入字面 <code>\t</code>，不展开已有 <code>\t</code>。<span class="kbd">Ctrl</span>+<span class="kbd">Tab</span>/<span class="kbd">Ctrl</span>+<span class="kbd">Shift</span>+<span class="kbd">Tab</span> 保留作用域焦点导航；普通表单 <code>TextArea</code> 默认 <code>tab-indent=false</code>，Tab 仍切换焦点。<span class="kbd">Ctrl</span>+<span class="kbd">Z</span>/<span class="kbd">Ctrl</span>+<span class="kbd">Y</span>/<span class="kbd">Ctrl</span>+<span class="kbd">Shift</span>+<span class="kbd">Z</span> 按焦点路由：焦点在可编辑文本控件时撤销/重做该控件文本；只读/不可编辑控件不操作也不误撤画布；焦点不在文本控件但代码编辑页可见时作用于活动代码文档（含页签各自历史）；否则作用于画布。模态对话框关闭（确定/取消、<span class="kbd">Esc</span>/<span class="kbd">Enter</span> 或程序化隐藏）及取色器弹窗关闭后，其中隐藏输入控件不再作为撤销/重做与菜单状态的目标，不会继续拦截画布或活动文档的撤销/重做。只读/受管文件仍拒绝编辑、缩进与撤销/重做。</li>
+  <li><strong>只读/受管文件</strong>：被工程生成器登记为 <code>generated</code> 所有权的生成物仍可查看，但编辑、缩进、撤销/重做与保存会被拦截；通过冲突接管/接管操作转为用户所有后可解除只读，但后续保存/重新生成校验仍会因受管生成物冲突阻止覆盖（需处理该生成物或工程清单后再保存）。</li>
   <li><strong>布局/清单直接编辑限制</strong>：在代码编辑器中直接编辑 <code>ui/main.csd</code>/<code>&lt;name&gt;.cdproj</code> 只改磁盘文本，不会反写画布或工程内存模型；需修改布局请用 <span class="menu-path">编辑 → 原始 JSON…</span>。画布修改后执行 <span class="menu-path">文件 → 保存</span> 会按当前画布模型重写布局/清单，并静默同步已打开的<strong>干净</strong>页签；若这些页签有未保存本地修改，会走外部变更/保存冲突提示，不会静默丢弃。</li>
-  <li><strong>快捷键与编辑范围限制</strong>：代码编辑页可见时 <span class="kbd">Ctrl</span>+<span class="kbd">S</span>/<span class="kbd">Ctrl</span>+<span class="kbd">Shift</span>+<span class="kbd">S</span> 由编辑器处理；此时主窗口 <span class="kbd">F5</span>/<span class="kbd">Ctrl</span>+<span class="kbd">Z</span>/<span class="kbd">Ctrl</span>+<span class="kbd">Y</span>/<span class="kbd">Ctrl</span>+<span class="kbd">J</span> 不会穿透到画布。代码编辑器当前不提供撤销/重做（<span class="kbd">Ctrl</span>+<span class="kbd">Z</span>/<span class="kbd">Y</span> 仅在画布页等非编辑器页作用于画布操作）、查找替换和 Tab 缩进。</li>
+  <li><strong>快捷键与编辑范围限制</strong>：代码编辑页可见时 <span class="kbd">Ctrl</span>+<span class="kbd">S</span>/<span class="kbd">Ctrl</span>+<span class="kbd">Shift</span>+<span class="kbd">S</span> 由编辑器处理；此时主窗口 <span class="kbd">F5</span>/<span class="kbd">Ctrl</span>+<span class="kbd">J</span> 不会穿透到画布。撤销/重做与 Tab/Shift+Tab 缩进均可用；自动缩进、括号匹配和查找替换当前仍不提供。</li>
 </ul>
 
 <h3>6.5.1 外部修改与文件删除</h3>
@@ -105,7 +107,8 @@
   <li><strong>字体名</strong>：引擎内置字体列表（默认 <code>maplemono-nf-cn-regular</code> 等宽字体）；</li>
   <li><strong>字号</strong>：12/14/16/18/20/24；</li>
   <li><strong>行高</strong>：18/20/22/24/26/28（自动不小于字号）；</li>
-  <li><strong>样式</strong>：是否显示行号、是否高亮当前行。</li>
+  <li><strong>样式</strong>：是否显示行号、是否高亮当前行；</li>
+  <li><strong>缩进宽度</strong>：1..16 个空格（默认 4），决定代码编辑器中 Tab/Shift+Tab 的制表位宽度。</li>
 </ul>
 
 <p>点击“确定”后立即应用到代码编辑器（真实文件与虚拟文档共用同一编辑控件），并写入同目录 <code>designer_settings.json</code> 的 <code>codeEditor</code> 对象，下次启动继续生效。</p>
@@ -131,7 +134,7 @@
   <li><code>lastFileDir</code>：文件对话框记忆目录；</li>
   <li><code>lastFolderDir</code>：目录对话框记忆目录；</li>
   <li><code>recentFiles</code>：最近工程/文件列表（≤10）；</li>
-  <li><code>codeEditor</code>：代码编辑选项（<code>font</code> / <code>fontSize</code> / <code>lineHeight</code> / <code>showLineNumbers</code> / <code>currentLineHighlight</code>）。</li>
+  <li><code>codeEditor</code>：代码编辑选项（<code>font</code> / <code>fontSize</code> / <code>lineHeight</code> / <code>showLineNumbers</code> / <code>currentLineHighlight</code> / <code>tabWidth</code>）。</li>
 </ul>
 
 <p>文件损坏或缺失时设计器使用空设置启动，不会阻止打开工程。</p>

@@ -6,10 +6,10 @@
 // - 工程文件树显示工程根目录树，可打开/编辑工程内 UTF-8 文本文件（.c/.cpp/.h/.hpp/.json/.csd/.txt 等）；
 //   二进制/非 UTF-8/超 2MB 显示错误并保留原状态；保存保留原 BOM/换行风格；
 // - 虚拟文档（原始 JSON/主题 JSON/槽 JSON/组件属性等）：同一工作区标签，不落盘，保存时调用 apply 回调；
-// - 每文件独立 Buffer（text/savedText/dirty/BOM/换行/光标/滚动/diskHash）；
+// - 每文件独立 Buffer（text/savedText/dirty/BOM/换行/光标/滚动/diskHash/撤销重做快照）；
 // - 应用层只读保护（SetReadOnlyPaths）：拦截输入/粘贴/Del/程序化写入与保存；
 // - 非 UTF-8 与大文件（>2MB）拒绝打开；阶段 3 C/C++ 语法高亮（词法 span）、行号 gutter、当前行高亮；
-//   查找替换/撤销重做/Tab 缩进等增强后置；
+// - 自动缩进/括号匹配/查找替换等增强后置（撤销重做与 Tab 空格制表位缩进已接入）；
 // - 不依赖 Project/SourceTools 模块，仅使用现有 C++ Binding/Control/PropertyNames。
 //
 // 生命周期契约：CodeEditor 绑定的 UICornerstone 实例必须晚于 CodeEditor 销毁，
@@ -26,20 +26,22 @@
 #include <vector>
 
 #include "Control.h"
-
-namespace UICornerstone {
-class UICornerstone;
-}
+#include "UICornerstone.h"
 
 namespace Designer {
 
 // 代码编辑器显示选项（编辑 → 选项…；designer_settings.json 持久化）
 struct CodeEditorOptions {
+    static constexpr int kDefaultTabWidth = 4;
+    static constexpr int kMinTabWidth = 1;
+    static constexpr int kMaxTabWidth = 16;
+
     std::string fontName = "maplemono-nf-cn-regular";
     int fontSize = 16;
     int lineHeight = 22;
     bool showLineNumbers = true;
     bool currentLineHighlight = true;
+    int tabWidth = kDefaultTabWidth;
 };
 
 class CodeEditor {
@@ -116,7 +118,7 @@ public:
     bool OpenVirtualDocument(const std::string& key, const std::string& title,
                              const std::string& text, const std::string& language,
                              std::function<bool(const std::string&, std::string&)> apply);
-    // 代码编辑显示选项（字体名/字号/行高/行号/当前行高亮）；运行中即时应用到编辑控件并持久化由宿主负责。
+    // 代码编辑显示选项（字体名/字号/行高/行号/当前行高亮/缩进宽度）；运行中即时应用到编辑控件并持久化由宿主负责。
     void SetOptions(const CodeEditorOptions& options);
     const CodeEditorOptions& Options() const { return m_options; }
     bool SaveCurrent(std::string& err);
@@ -209,6 +211,8 @@ private:
         int cursor = 0;
         int scrollX = 0;
         int scrollY = 0;
+        // CR20261226001：非活动页签的撤销/重做历史快照（切走时保存，切回恢复后释放）
+        UICornerstone::EditHistoryState history;
     };
     struct DiskState {
         bool exists = false;
@@ -233,7 +237,7 @@ private:
                          std::size_t& nodeCount);
     void AddTreePlaceholder(const std::string& relDir, const std::string& parentNodeId,
                             std::size_t& nodeCount);
-    void RefreshEditor();
+    void RefreshEditor(bool preserveHistory = false);
     void ApplyTextToEditor(const std::string& text);
     bool SetEditorCursor(Buffer& buf, int desiredCursor);
     void SetActiveEditorReadOnly();
@@ -285,6 +289,7 @@ private:
                        std::string& outRel, std::string& outAbs, std::string& err) const;
     bool IsReadOnlyRel(const std::string& rel) const;
     void SaveActiveCursor();
+    void SaveActiveHistory();
     bool ReadFileBytes(const std::string& absUtf8, std::string& bytes, bool& exists,
                        std::string& err) const;
     bool AtomicWriteFile(const std::string& absUtf8, const std::string& bytes,

@@ -244,6 +244,8 @@ public:
     std::vector<EventBinding> collectEventBindings() const;     // 先序遍历全树（导出用）
     // 画布设置对话框（P0-84 绕过：对话框输入通道已证可用——id/窗口标题）
     void ShowBenchSettingsDialog();
+    Control CreateViewportColorPickerForTest(float cx, float cy, float w, float h,
+                                              const std::string& color);
 
     // P1-b 放置目标提示：主实例 statusBar（statusHint 段显示当前目标容器）。
     void SetStatusTarget(Control statusBar);

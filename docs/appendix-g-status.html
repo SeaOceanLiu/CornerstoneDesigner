@@ -21,17 +21,17 @@
 <table>
 <tr><th>功能</th><th>状态</th><th>说明</th></tr>
 <tr><td>工程新建/打开/保存/另存为</td><td class="status-ok">可用</td><td>推荐 <code>.cdproj</code> 工程模式；兼容旧 <code>.csd</code> 并可转换</td></tr>
-<tr><td>工程文件树与代码编辑器</td><td class="status-ok">可用</td><td>显示工程根全部文件（目录懒加载：初始收起，展开按需加载）；任意 UTF-8 文本可编辑（限 2MB），多标签/语法着色/外部变更与删除重载；数千行大文件可直接打开编辑、定位符号与全选</td></tr>
-<tr><td>代码编辑选项</td><td class="status-ok">可用</td><td>编辑 → 选项…：字体名、字号、行高、显示行号、当前行高亮；写入 <code>designer_settings.json</code></td></tr>
+<tr><td>工程文件树与代码编辑器</td><td class="status-ok">可用</td><td>显示工程根全部文件（目录懒加载：初始收起，展开按需加载）；任意 UTF-8 文本可编辑（限 2MB），多标签/语法着色/外部变更与删除重载/各页签独立撤销重做与 Tab 空格制表位缩进；数千行大文件可直接打开编辑、定位符号与全选</td></tr>
+<tr><td>代码编辑选项</td><td class="status-ok">可用</td><td>编辑 → 选项…：字体名、字号、行高、显示行号、当前行高亮、缩进宽度（1..16）；写入 <code>designer_settings.json</code></td></tr>
 <tr><td>原始 JSON/主题/组件/槽虚拟文档</td><td class="status-ok">可用</td><td>统一在中央代码编辑器页签中打开，Ctrl+S 应用，不再弹出独立编辑窗</td></tr>
-<tr><td>最近文件</td><td class="status-ok">可用</td><td>最多 10 个，失效路径自动清理</td></tr>
+<tr><td>最近文件</td><td class="status-ok">可用</td><td>最多 10 个，失效路径自动清理，同一路径的 <code>/</code> 与 <code>\</code> 去重</td></tr>
 <tr><td>导入/导出 JSON</td><td class="status-ok">可用</td><td>导入替换布局；导出运行布局</td></tr>
 <tr><td>导出项目报告</td><td class="status-ok">可用</td><td>report.md + 截图</td></tr>
 <tr><td>工具箱放置（双击/拖拽）</td><td class="status-ok">可用</td><td>含搜索与组件分组；含代码编辑 CodeEditor 控件</td></tr>
 <tr><td>画布选择/移动/缩放</td><td class="status-ok">可用</td><td>含多选与框选</td></tr>
 <tr><td>网格/吸附/对齐/分布</td><td class="status-ok">可用</td><td>对齐下拉 10 种命令</td></tr>
 <tr><td>状态预览</td><td class="status-ok">可用</td><td>设计期强制四态</td></tr>
-<tr><td>撤销/重做</td><td class="status-ok">可用</td><td>Ctrl+Z / Ctrl+Y</td></tr>
+<tr><td>撤销/重做</td><td class="status-ok">可用</td><td>Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z：文本控件、代码编辑页与画布按焦点路由；各代码页签独立历史；对话框/取色器弹窗关闭收口输入焦点</td></tr>
 <tr><td>控件树拖拽重排/换父</td><td class="status-ok">可用</td><td>右键上移/下移/移到根</td></tr>
 <tr><td>属性面板单/多选编辑</td><td class="status-ok">可用</td><td>schema 驱动动态字段</td></tr>
 <tr><td>事件绑定/代码编辑</td><td class="status-ok">可用</td><td>事件面板 + handler 编辑</td></tr>
@@ -69,7 +69,7 @@
 
 <h3>自动保存</h3>
 
-<p>当前版本没有自动保存恢复流程。请主动保存工程（<code>.cdproj</code> 或 <code>.csd</code>），不要在关闭前只保留内存修改。</p>
+<p>当前版本没有自动保存恢复流程。关闭窗口时若工程/布局或代码编辑器中有未保存修改，会提示“保存全部并退出 / 放弃修改并退出 / 取消”；请主动保存工程（<code>.cdproj</code> 或 <code>.csd</code>），不要在关闭前只保留内存修改。</p>
 
 <h3>其他</h3>
 

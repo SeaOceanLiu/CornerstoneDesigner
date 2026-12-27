@@ -1384,6 +1384,13 @@ void CodeEditor::SaveActiveCursor() {
     b.scrollY = m_edit.GetInt(PropertyNames::kScrollY);
 }
 
+void CodeEditor::SaveActiveHistory() {
+    if (!m_uiReady || !m_ui || !m_edit.IsValid()) return;
+    const int idx = ActiveIndex();
+    if (idx < 0) return;
+    m_tabs[(std::size_t)idx].history = m_ui->EditBoxSaveHistoryState(m_edit);
+}
+
 void CodeEditor::ApplySyntaxHighlight() {
     if (!m_uiReady || !m_ui || !m_edit.IsValid()) return;
     const int idx = ActiveIndex();
@@ -1427,6 +1434,7 @@ void CodeEditor::ApplyOptionsToEditor() {
     m_edit.SetInt(PropertyNames::kLineHeight, m_options.lineHeight);
     m_edit.SetBool(PropertyNames::kShowLineNumbers, m_options.showLineNumbers);
     m_edit.SetBool(PropertyNames::kCurrentLineHighlight, m_options.currentLineHighlight);
+    m_edit.SetInt(PropertyNames::kTabWidth, m_options.tabWidth);
     m_updatingUi = false;
 }
 
@@ -1436,6 +1444,10 @@ void CodeEditor::SetOptions(const CodeEditorOptions& options) {
     if (m_options.fontSize < 8) m_options.fontSize = 8;
     if (m_options.fontSize > 72) m_options.fontSize = 72;
     if (m_options.lineHeight < m_options.fontSize) m_options.lineHeight = m_options.fontSize;
+    if (m_options.tabWidth < CodeEditorOptions::kMinTabWidth ||
+        m_options.tabWidth > CodeEditorOptions::kMaxTabWidth) {
+        m_options.tabWidth = CodeEditorOptions::kDefaultTabWidth;
+    }
     ApplyOptionsToEditor();
 }
 
@@ -1461,9 +1473,12 @@ bool CodeEditor::SetEditorCursor(Buffer& buf, int desiredCursor) {
     return true;
 }
 
-void CodeEditor::RefreshEditor() {
+void CodeEditor::RefreshEditor(bool preserveHistory) {
     if (!m_uiReady || !m_ui || !m_edit.IsValid()) return;
     const int idx = ActiveIndex();
+    UICornerstone::EditHistoryState carry;
+    if (idx >= 0 && preserveHistory && !m_tabs[(std::size_t)idx].history.IsValid())
+        carry = m_ui->EditBoxSaveHistoryState(m_edit);
     m_updatingUi = true;
     if (idx < 0) {
         ApplyTextToEditor(std::string());
@@ -1477,6 +1492,14 @@ void CodeEditor::RefreshEditor() {
         ApplyTextToEditor(b.text);
         const int cur = std::clamp(b.cursor, 0, (int)b.text.size());
         SetEditorCursor(b, cur);
+        if (b.history.IsValid()) {
+            // 切回页签：恢复离开时保存的撤销/重做栈与选区/光标（指纹不匹配则保持空历史）
+            m_ui->EditBoxRestoreHistoryState(m_edit, b.history);
+            b.history.Reset();
+        } else if (carry.IsValid()) {
+            // 外部重载刷新：当前文本未变时保留活动历史；文本指纹变化则恢复失败保持空历史
+            m_ui->EditBoxRestoreHistoryState(m_edit, carry);
+        }
         m_edit.SetInt(PropertyNames::kScrollX, b.scrollX);
         m_edit.SetInt(PropertyNames::kScrollY, b.scrollY);
         b.cursor = cur;
@@ -1650,7 +1673,10 @@ bool CodeEditor::OpenVirtualDocument(const std::string& key, const std::string& 
     const int existing = FindTab(vkey);
     if (existing >= 0) {
         Buffer& b = m_tabs[(std::size_t)existing];
-        if (existing != prevActive) SaveActiveCursor();
+        if (existing != prevActive) {
+            SaveActiveCursor();
+            SaveActiveHistory();
+        }
         bool reloadDisplay = false;
         if (!b.dirty) {
             b.title = title;
@@ -1658,6 +1684,7 @@ bool CodeEditor::OpenVirtualDocument(const std::string& key, const std::string& 
             b.text = normalized;
             b.savedText = normalized;
             b.virtualApply = std::move(apply);
+            b.history.Reset();   // 程序化刷新文档文本：旧历史快照失效
             b.cursor = std::clamp(b.cursor, 0, (int)normalized.size());
             b.scrollX = 0;
             b.scrollY = 0;
@@ -1675,6 +1702,7 @@ bool CodeEditor::OpenVirtualDocument(const std::string& key, const std::string& 
         return true;
     }
     SaveActiveCursor();
+    SaveActiveHistory();
     Buffer buf;
     buf.rel = vkey;
     buf.virtualDoc = true;
@@ -1709,6 +1737,7 @@ bool CodeEditor::OpenFile(const std::string& relOrAbsPath, const std::string& fo
     const int existing = FindTab(rel);
     if (existing >= 0) {
         SaveActiveCursor();
+        SaveActiveHistory();
         m_activeRel = m_tabs[(std::size_t)existing].rel;
         m_statusNote.clear();
         m_statusNoteError = false;
@@ -1745,6 +1774,7 @@ bool CodeEditor::OpenFile(const std::string& relOrAbsPath, const std::string& fo
     buf.scrollY = 0;
 
     SaveActiveCursor();
+    SaveActiveHistory();
     m_tabs.push_back(std::move(buf));
     m_activeRel = m_tabs.back().rel;
     m_statusNote.clear();
@@ -2014,6 +2044,7 @@ bool CodeEditor::SetText(const std::string& relPath, const std::string& text) {
     const std::string normalized = NormalizeNewlines(text, true);
     if (!IsValidUtf8(normalized)) return false;
     if (normalized.size() > kMaxFileBytes) return false;
+    b.history.Reset();   // 程序化替换文本：历史边界，旧快照失效
     b.text = normalized;
     b.dirty = (b.text != b.savedText);
     if (IsPendingExternal(b.rel)) m_externalPromptDirty = true;
@@ -2042,6 +2073,7 @@ bool CodeEditor::SetActive(const std::string& relPath) {
     if (idx < 0) return false;
     if (ActiveIndex() == idx) return true;
     SaveActiveCursor();
+    SaveActiveHistory();
     m_activeRel = m_tabs[(std::size_t)idx].rel;
     m_statusNote.clear();
     m_statusNoteError = false;
@@ -2166,6 +2198,7 @@ void CodeEditor::RollbackActiveEditor(Buffer& buf, const std::string& message) {
     if (cur < 0) cur = buf.cursor;
     cur = std::clamp(cur, 0, (int)buf.text.size());
     buf.cursor = cur;
+    buf.history.Reset();   // 回滚文本：旧快照失效，引擎 setText 边界同步清空活动历史
     m_updatingUi = true;
     ApplyTextToEditor(buf.text);
     SetEditorCursor(buf, cur);
@@ -2207,6 +2240,7 @@ void CodeEditor::OnTextChanged(const std::string& raw) {
             const int sx = m_edit.GetInt(PropertyNames::kScrollX);
             const int sy = m_edit.GetInt(PropertyNames::kScrollY);
             const int cur = std::clamp(mappedCursor, 0, (int)b.text.size());
+            b.history.Reset();
             m_updatingUi = true;
             ApplyTextToEditor(b.text);
             SetEditorCursor(b, cur);
@@ -2228,6 +2262,7 @@ void CodeEditor::OnTextChanged(const std::string& raw) {
     if (raw != normalized) {
         const int sx = m_edit.GetInt(PropertyNames::kScrollX);
         const int sy = m_edit.GetInt(PropertyNames::kScrollY);
+        b.history.Reset();
         m_updatingUi = true;
         ApplyTextToEditor(b.text);
         SetEditorCursor(b, b.cursor);
@@ -2416,10 +2451,13 @@ void CodeEditor::OnConfirmCancel() {
 
 void CodeEditor::RevertAllDirtyBuffers() {
     bool any = false;
+    const int activeIdx = ActiveIndex();
+    const bool activeDirty = activeIdx >= 0 && m_tabs[(std::size_t)activeIdx].dirty;
     for (auto& b : m_tabs) {
         if (!b.dirty) continue;
         b.text = b.savedText;
         b.dirty = false;
+        b.history.Reset();
         b.cursor = std::clamp(b.cursor, 0, (int)b.text.size());
         b.scrollX = 0;
         b.scrollY = 0;
@@ -2427,7 +2465,9 @@ void CodeEditor::RevertAllDirtyBuffers() {
     }
     if (!any) return;
     m_updatingUi = true;
-    RefreshAll();
+    RefreshTabs();
+    RefreshEditor(!activeDirty);   // 活动页未回滚时保留其历史；活动页自身回滚才清空
+    RefreshStatus();
     m_updatingUi = false;
     m_statusNote.clear();
     m_statusNoteError = false;
@@ -2616,6 +2656,7 @@ CodeEditor::ReloadResult CodeEditor::ReloadBufferFromDisk(Buffer& buf, std::stri
         err = derr.empty() ? std::string(u8"磁盘文件解码失败") : derr;
         return ReloadResult::Failed;
     }
+    buf.history.Reset();   // 外部/磁盘重新加载是历史边界（活动页由 RefreshEditor 清空引擎栈）
     buf.text = newText;
     buf.savedText = newText;
     buf.utf8Bom = bom;
@@ -3032,7 +3073,8 @@ bool CodeEditor::NotifyHostWrite(const std::string& relPath) {
         NotifyExternalChanges({ rel });
         return false;
     }
-    if (m_uiReady && m_ui && ActiveIndex() == idx) SaveActiveCursor();
+    const bool activeTarget = (ActiveIndex() == idx);
+    if (m_uiReady && m_ui) SaveActiveCursor();
     std::string e;
     const ReloadResult r = ReloadBufferFromDisk(b, e);
     if (r != ReloadResult::Loaded) {
@@ -3047,7 +3089,8 @@ bool CodeEditor::NotifyHostWrite(const std::string& relPath) {
         RestoreSuppressedConfirm();
     }
     RefreshTabs();
-    if (m_uiReady) RefreshEditor();
+    // 重载的是非活动页：保留当前活动页历史；重载的是活动页：历史边界清空
+    if (m_uiReady) RefreshEditor(!activeTarget);
     RefreshStatus();
     NotifyDirty();
     if (IsOpen()) UpdatePromptDialogs(); else HidePromptDialogs();
@@ -3101,6 +3144,10 @@ void CodeEditor::ResolveExternalReloadAll() {
         RemovePendingExternal(rel);
         if (r == ReloadResult::Loaded) {
             ++reloaded;
+            if (ActiveIndex() == idx) {
+                // 活动页被重载：立即按新文本刷新并清空其历史（后续收尾保留新状态）
+                if (m_uiReady) RefreshEditor();
+            }
             if (!m_saveConflictRel.empty() && SameRelKey(m_saveConflictRel, rel)) {
                 ClearSaveConflictState();
                 clearedConflict = true;
@@ -3118,7 +3165,8 @@ void CodeEditor::ResolveExternalReloadAll() {
     m_pendingExternal.clear();
     m_externalPromptDirty = true;
     RefreshTabs();
-    if (m_uiReady) RefreshEditor();
+    // 保留未被重载/关闭页签夺走的活动页历史（已重载活动页此时为空历史）
+    if (m_uiReady) RefreshEditor(true);
     RefreshStatus();
     NotifyDirty();
     std::string note;
@@ -3250,7 +3298,8 @@ bool CodeEditor::ConfirmReloadConflict(std::string& err) {
         return false;
     }
     Buffer& b = m_tabs[(std::size_t)idx];
-    if (ActiveIndex() == idx) SaveActiveCursor();
+    const bool activeTarget = (ActiveIndex() == idx);
+    if (m_uiReady && m_ui) SaveActiveCursor();
     std::string rerr;
     const ReloadResult r = ReloadBufferFromDisk(b, rerr);
     if (r != ReloadResult::Loaded) {
@@ -3260,7 +3309,7 @@ bool CodeEditor::ConfirmReloadConflict(std::string& err) {
             const bool closed = CloseTab(rel, true, cerr);
             ClearSaveConflictState();
             RefreshTabs();
-            if (m_uiReady) RefreshEditor();
+            if (m_uiReady) RefreshEditor(true);
             RefreshStatus();
             NotifyDirty();
             AfterSaveConflictCleared();
@@ -3276,7 +3325,7 @@ bool CodeEditor::ConfirmReloadConflict(std::string& err) {
         m_saveConflictLastError = err;
         m_saveConflictPromptDirty = true;
         RefreshTabs();
-        if (m_uiReady) RefreshEditor();
+        if (m_uiReady) RefreshEditor(true);   // 重载失败文本未变：保留活动页历史
         SetStatusNote(err, true);
         if (m_saveConflictDlg.IsValid() && m_saveConflictDlg.GetBool(PropertyNames::kPopupVisible)) {
             RefreshSaveConflictText();
@@ -3286,7 +3335,7 @@ bool CodeEditor::ConfirmReloadConflict(std::string& err) {
     }
     ClearSaveConflictState();
     RefreshTabs();
-    if (m_uiReady) RefreshEditor();
+    if (m_uiReady) RefreshEditor(!activeTarget);
     RefreshStatus();
     NotifyDirty();
     AfterSaveConflictCleared();

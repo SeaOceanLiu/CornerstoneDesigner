@@ -22,8 +22,10 @@
 <tr><td><span class="kbd">Ctrl</span>+<span class="kbd">O</span></td><td>打开（菜单标注）</td><td>当前版本以菜单点击为准</td></tr>
 <tr><td><span class="kbd">Ctrl</span>+<span class="kbd">S</span></td><td>保存/应用当前编辑页</td><td>代码编辑器可见时保存当前源码文件或应用虚拟 JSON 文档；其它页面以菜单点击为准</td></tr>
 <tr><td><span class="kbd">Ctrl</span>+<span class="kbd">Shift</span>+<span class="kbd">S</span></td><td>保存/应用全部已修改页签</td><td>代码编辑器可见时保存全部源码文件并应用脏虚拟文档</td></tr>
-<tr><td><span class="kbd">Ctrl</span>+<span class="kbd">Z</span></td><td>撤销</td><td>跨属性/布局操作</td></tr>
-<tr><td><span class="kbd">Ctrl</span>+<span class="kbd">Y</span></td><td>重做</td><td></td></tr>
+<tr><td><span class="kbd">Ctrl</span>+<span class="kbd">Z</span></td><td>撤销</td><td>按焦点路由：文本控件内撤销该控件文本；代码编辑页可见且焦点不在文本控件时撤销活动代码文档；否则撤销画布/属性步骤</td></tr>
+<tr><td><span class="kbd">Ctrl</span>+<span class="kbd">Y</span> / <span class="kbd">Ctrl</span>+<span class="kbd">Shift</span>+<span class="kbd">Z</span></td><td>重做</td><td>与撤销同一焦点路由；各代码页签保留独立历史</td></tr>
+<tr><td><span class="kbd">Tab</span> / <span class="kbd">Shift</span>+<span class="kbd">Tab</span></td><td>代码缩进 / 反缩进</td><td>代码编辑器默认开启（按等宽显示列补空格到下一制表位/退一级，中文等宽字符按 2 列计）；普通 TextArea 默认保持焦点遍历</td></tr>
+<tr><td><span class="kbd">Ctrl</span>+<span class="kbd">Tab</span> / <span class="kbd">Ctrl</span>+<span class="kbd">Shift</span>+<span class="kbd">Tab</span></td><td>切换焦点作用域</td><td>代码编辑器内仍保留，不触发缩进</td></tr>
 <tr><td><span class="kbd">Ctrl</span>+<span class="kbd">J</span></td><td>原始 JSON</td><td>选中控件=该控件；未选中=整布局</td></tr>
 <tr><td><span class="kbd">Delete</span></td><td>删除选中控件</td><td>删除子树，可撤销</td></tr>
 </table>
@@ -70,7 +72,7 @@
 
 <h2>42.5 当前未实现的快捷键</h2>
 
-<p>“编辑”菜单中的复制、粘贴、置前、置后是预留入口，当前版本没有对应行为。Ctrl+S / Ctrl+Shift+S 仅在代码编辑器页可见时由编辑器处理；Ctrl+N/O 等文件快捷键仍以菜单点击为准，不保证全局键盘触发。代码编辑器页可见时，主窗口的 F5 / Ctrl+Z / Ctrl+Y / Ctrl+J 不会穿透到画布；代码编辑器自身暂不提供撤销/重做、查找替换和 Tab 缩进（Ctrl+Z / Ctrl+Y 仅在画布页/非编辑器页作用于画布撤销/重做）。层级调整请使用控件树右键菜单。状态见 <a href="appendix-g-status.html">附录 G</a>。</p>
+<p>“编辑”菜单中的复制、粘贴、置前、置后是预留入口，当前版本没有对应行为。Ctrl+S / Ctrl+Shift+S 仅在代码编辑器页可见时由编辑器处理；Ctrl+N/O 等文件快捷键仍以菜单点击为准，不保证全局键盘触发。代码编辑器页可见时，主窗口的 F5 / Ctrl+J 不会穿透到画布；Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z 作用于活动代码文档（可继续撤销/重做各页签自己的历史），当焦点位于属性输入框等文本控件时只作用于该控件；模态对话框/取色器弹窗关闭后，其中隐藏输入框焦点会被收口，不再作为撤销/重做目标。普通表单 TextArea 默认仍用 Tab 切换焦点，代码编辑器默认用 Tab/Shift+Tab 缩进/反缩进；两者均保留 Ctrl+Tab / Ctrl+Shift+Tab 作用域导航。自动缩进、括号匹配和查找替换当前尚未提供。层级调整请使用控件树右键菜单。状态见 <a href="appendix-g-status.html">附录 G</a>。</p>
 
 <h2>42.6 效率建议</h2>
 

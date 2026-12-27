@@ -52,7 +52,18 @@ private:
     Control m_toolboxMenu;              // C3：工具箱组件右键菜单（编辑/删除 ✗）
     std::string m_toolboxMenuTarget;    // 右键命中的组件名
     void bindToolbar();                 // 画布工具栏控件 → CanvasPane 交互接线
-    void refreshMenuStates();           // 菜单可用态（撤销/重做；引擎按 item id 注册后生效）
+    void refreshMenuStates();           // 菜单可用态（撤销/重做：按焦点文本控件/代码编辑页/画布路由）
+    struct UndoRoute {
+        enum class Kind { None, Text, Canvas };
+        Kind kind = Kind::None;
+        Control control;
+        bool editable = false;
+        bool canUndo = false;
+        bool canRedo = false;
+    };
+    UndoRoute resolveUndoRoute(bool allowMenuFocusSnapshot);
+    bool isFocusedTextControl(const UICornerstone::FocusedEditInfo& focus);
+    bool performUndoRedo(bool redo, bool fromMenu);
     void togglePreview();               // 预览：独立窗体（引擎多实例）打开/刷新（工具栏/菜单 F5）
     void openPreviewWindow();           // 创建预览实例 + 加载当前布局快照
     void closePreviewWindow();          // 销毁预览实例（同步按钮标题）
@@ -61,10 +72,14 @@ private:
     void syncZoomCombo();               // 缩放档下拉同步（命中档位选中/非档位清空）
     void syncCanvasCombo();             // 画布尺寸档下拉同步（命中预设选中/自定义清空）
     void openCanvasSizeDialog();        // 自定义画布尺寸对话框（懒建复用：SetBool visible 开关）
-    void openOptionsDialog();           // 编辑 → 选项…（代码编辑字体/字号/行高/行号/当前行高亮；settings 持久化）
+    void openOptionsDialog();           // 编辑 → 选项…（代码编辑字体/字号/行高/行号/当前行高亮/缩进宽度；settings 持久化）
+    std::string chooseFileDialog(bool save, const wchar_t* filter, const wchar_t* defExt,
+                                 const wchar_t* title);   // Win32 原生打开/保存文件对话框
 
     // 设计 21 阶段 2：主窗口/OS 退出未保存源码确认 + 工程模式旧导出拦截 + auto=4/5 UI 探针
     friend struct AppMainWindowHook;
+    bool hasAnyUnsavedChanges() const;   // 画布/工程 m_dirty 或代码编辑器真实文件/虚拟文档脏
+    bool saveCurrentDocument(std::string& err);   // 保存工程/布局文档（未命名旧 .csd 走另存为）
     void requestExit();                 // 统一退出请求入口（菜单退出/WM_CLOSE/引擎 quit）
     void handleExitRequestFlags();      // 帧内消费 WM_CLOSE 宿主标志与引擎 quit 锁存（仅一次）
     bool ensureExitConfirmDialog();     // 懒建退出确认对话框
@@ -79,6 +94,7 @@ private:
     void autoProbeTick(int frame, bool deadlineReached);   // auto=4/5 真实主循环 UI/退出探针
     bool autoProbeExpect(bool ok, const char* name, const std::string& detail = std::string());
     bool autoProbePrepareProject(const std::string& projectName, const std::string& marker);
+    bool autoProbePrepareCleanProject(const std::string& projectName);   // 仅工程干净状态（画布未改/编辑器无脏）
     void autoProbeClickButton(const Control& dlg, const Control& btn, const char* label);
     bool autoProbeConfirmDialogVisible() const;
     void autoProbeAbort(const std::string& why);
@@ -111,8 +127,8 @@ private:
         bool pollRight(float& x, float& y);   // 右键按下沿（P0-105：控件树上下文菜单 ✗）
         bool pollDeleteKey();                 // Delete 键按下沿（每帧调一次）
         bool pollF5Key();                     // F5 键按下沿（预览切换；每帧调一次）
-        bool pollUndoKey();                   // Ctrl+Z 按下沿（撤销；每帧调一次）
-        bool pollRedoKey();                   // Ctrl+Y 按下沿（重做；每帧调一次）
+        bool pollUndoKey();                   // Ctrl+Z 按下沿（需 Ctrl 且排除 Shift/Alt/Gui；每帧调一次）
+        bool pollRedoKey();                   // Ctrl+Y / Ctrl+Shift+Z 按下沿（排除 Alt/Gui、Shift+Y；每帧调一次）
         bool pollJsonKey();                   // Ctrl+J 按下沿（原始 JSON；每帧调一次 ✗）
         bool pollCtrl();                      // Ctrl 按住态（多选修饰键；每帧调一次）
         bool pollShift();                     // Shift 按住态（组件实例角手柄自由非等比）
@@ -161,6 +177,8 @@ private:
     bool m_autoProbeHotkeyRouteOk = false;
     std::string m_autoProbeMarker;
     std::string m_autoProbeProjectDir;
+    Control m_autoFocusColorPicker;         // auto=4 焦点路由探针：临时 ColorPicker 句柄
+    Control m_autoFocusViewportColorPicker; // auto=4 焦点路由探针：子视口 ColorPicker 句柄
     bool m_zoomComboSync = false;          // 缩放档下拉程序化同步中（抑制回调）
     bool m_canvasComboSync = false;        // 画布尺寸档下拉程序化同步中（抑制回调）
     Control m_canvasSizeDlg;               // 自定义画布尺寸对话框（主实例，懒建复用）
@@ -168,7 +186,7 @@ private:
     // 编辑 → 选项…对话框（代码编辑显示选项；designer_settings.json 持久化）
     CodeEditorOptions m_codeEditorOptions;
     Control m_optionsDlg;
-    Control m_optFontCombo, m_optSizeCombo, m_optLineHeightCombo;
+    Control m_optFontCombo, m_optSizeCombo, m_optLineHeightCombo, m_optTabWidthCombo;
     Control m_optShowLineNumbers, m_optCurrentLineHighlight;
     // 资源插入/修改对话框（懒建复用）：名称 EditBox + 路径显示 + 选择目录按钮
     Control m_resDlg, m_dlgResName, m_dlgResPathEdit;
@@ -177,11 +195,13 @@ private:
     bool m_previewCheckPending = false;       // auto=3：待执行预览校验（泵内 Present 前）
     bool m_menuUndoEnabled = true;            // 菜单"撤销"当前可用态（仅变化时写引擎）
     bool m_menuRedoEnabled = true;            // 菜单"重做"当前可用态
+    Control m_menuFocusEditControl;           // 帧首焦点 EditBox（菜单点击可能转移焦点时的路由缓存）
+    bool m_menuFocusEditEditable = false;     // 帧首焦点 EditBox 是否可执行撤销/重做
     bool m_codeEditorMenuOpen = false;        // 菜单“代码编辑器/隐藏代码编辑器”状态同步缓存
     std::string m_lastFileDir;                // 文件对话框记忆目录（UTF-8；settings 持久化）
     std::string m_lastFolderDir;              // 目录对话框记忆目录（UTF-8）
     // F5.4 最近文件（≤10；settings 持久化）+ 窗口标题（项目名 + 未保存 *）
-    std::vector<std::string> m_recentFiles;   // 最近项目路径（UTF-8；[0]=最近）
+    std::vector<std::string> m_recentFiles;   // 最近项目路径（UTF-8，分隔符统一 '\'；[0]=最近）
     Control m_recentPanel;                    // 自持"最近文件"子菜单面板（P0-98 动态：Remove/Add 复用，零泄漏）
     std::vector<Control> m_recentItems;       // 当前动态项（刷新时逐个移除重建）
     std::string m_pendingDropPath;            // OS 拖入待打开路径（P0-100：泵内仅轻量记录，泵后处理）
@@ -196,7 +216,7 @@ private:
     // 设计 21 阶段 1：工程对话框（新建 C/C++ 工程 / 旧 .csd 转换 / 工程另存为）
     enum class ProjectDialogMode { New, Convert, SaveAs };
     void openProjectDialog(ProjectDialogMode mode);
-    bool confirmDiscardSourceChanges(const char* action);
+    bool confirmDiscardSourceChanges(const char* action, bool includeCanvasChanges = false);
     ProjectDialogMode m_projDlgMode = ProjectDialogMode::New;
     Control m_projDlg, m_projName, m_projParent, m_projLang, m_projHint;
     void openResourceDialog(bool editMode);   // 插入（editMode=false）/修改（true，选中行回填）

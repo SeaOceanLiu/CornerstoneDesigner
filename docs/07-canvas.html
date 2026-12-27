@@ -131,11 +131,11 @@
 
 <ul>
   <li><span class="kbd">Delete</span> 或编辑 → 删除：删除选中控件及其子树。</li>
-  <li><span class="kbd">Ctrl</span>+<span class="kbd">Z</span>：撤销。</li>
-  <li><span class="kbd">Ctrl</span>+<span class="kbd">Y</span>：重做。</li>
+  <li><span class="kbd">Ctrl</span>+<span class="kbd">Z</span>：撤销画布操作（焦点在属性输入框/代码编辑区等文本控件时优先作用于文本控件；离开输入框或关闭对话框/取色器弹窗后作用于画布）。</li>
+  <li><span class="kbd">Ctrl</span>+<span class="kbd">Y</span> / <span class="kbd">Ctrl</span>+<span class="kbd">Shift</span>+<span class="kbd">Z</span>：重做（同一焦点路由）。</li>
 </ul>
 
-<p>删除、放置、移动、缩放、属性修改和组件操作都会进入撤销栈；预览/设计模式切换通常不进入撤销栈。</p>
+<p>删除、放置、移动、缩放、属性修改和组件操作都会进入画布撤销栈；预览/设计模式切换通常不进入撤销栈。</p>
 
 <div class="chapter-nav">
   <a href="06-toolbox.html">← 上一章：7 工具箱与控件放置</a>

@@ -13,6 +13,7 @@
 
 #include "Designer/ControlModel.h"
 #include "Designer/CodeSyntax.h"
+#include "Designer/DialogFocus.h"
 #include "Designer/DialogStyle.h"
 #include "Designer/SlotModel.h"
 #include "Designer/SourceTools.h"
@@ -1174,7 +1175,10 @@ Control CanvasPane::createViewportControl(const std::string& tb, float x, float 
     else if (tb == "tScroll") ctl = m_viewport->CreateScrollBar(x, y, w, h, 0);
     else if (tb == "tShape")  ctl = m_viewport->CreateShape(x, y, w, h);
     else if (tb == "tNum")    ctl = m_viewport->CreateNumericUpDown(x, y, w, h);
-    else if (tb == "tColor")  ctl = m_viewport->CreateColorPicker(x, y, w, h, "#3478F6");
+    else if (tb == "tColor") {
+        ctl = m_viewport->CreateColorPicker(x, y, w, h, "#3478F6");
+        if (ctl.IsValid()) DialogFocus::trackColorPicker(m_viewport.get(), ctl);
+    }
     else if (tb == "tCombo")  ctl = m_viewport->CreateComboBox(x, y, w, h);
     else if (tb == "tList")   ctl = m_viewport->CreateListView(x, y, w, h);
     else if (tb == "tTree")   ctl = m_viewport->CreateTreeView(x, y, w, h);
@@ -2161,6 +2165,7 @@ void CanvasPane::AlignSelection(int mode) {
 void CanvasPane::fillPropertyPanel() {
     if (!m_propX.IsValid()) return;
     m_propSync = true;
+    if (m_propColor.IsValid()) m_propColor.SetBool(PropertyNames::kVisible, false);
     if (m_ui) {
         if (auto b = m_ui->FindControl("propSlots"); b.IsValid()) {
             bool en = false;
@@ -2245,7 +2250,7 @@ void CanvasPane::fillPropertyPanel() {
         if (m_propCaption.IsValid())
             m_propCaption.SetBool(PropertyNames::kVisible, !allCompInst);
         if (m_propColor.IsValid())
-            m_propColor.SetBool(PropertyNames::kVisible, !allCompInst);
+            m_propColor.SetBool(PropertyNames::kVisible, false);
         float bx = 0, by = 0, bw = 0, bh = 0;
         selectionGlobalBBox(bx, by, bw, bh);
         m_propX.SetFloat(PropertyNames::kValue, bx);
@@ -2305,7 +2310,7 @@ void CanvasPane::fillPropertyPanel() {
     // 组件实例：根是透明容器，固定“文本/颜色”行不作用于嵌套部件；隐藏避免误改
     const bool compInst = m && isComponentType(m->props.type);
     if (m_propCaption.IsValid()) m_propCaption.SetBool(PropertyNames::kVisible, !compInst);
-    if (m_propColor.IsValid()) m_propColor.SetBool(PropertyNames::kVisible, !compInst);
+    if (m_propColor.IsValid()) m_propColor.SetBool(PropertyNames::kVisible, false);
     m_propX.SetFloat(PropertyNames::kValue, m ? m->props.rect.x : 0);
     m_propY.SetFloat(PropertyNames::kValue, m ? m->props.rect.y : 0);
     m_propW.SetFloat(PropertyNames::kValue, m ? m->props.rect.w : 0);
@@ -2368,6 +2373,7 @@ void CanvasPane::SetPropertyControls(Control x, Control y, Control w, Control h,
                                      Control visible, Control enabled) {
     m_propX = x; m_propY = y; m_propW = w; m_propH = h;
     m_propCaption = caption; m_propColor = color;
+    if (color.IsValid()) DialogFocus::trackColorPicker(m_ui, color);
     m_propVisible = visible; m_propEnabled = enabled;
     visible.SetBool(PropertyNames::kTriState, false);    // bool 两态（引擎缺省三态循环）
     enabled.SetBool(PropertyNames::kTriState, false);
@@ -5890,6 +5896,21 @@ void CanvasPane::hideUnusedPoolRows() {
 // 行池复用：切换控件不销毁行——未用行隐藏、复用行重排+刷值（仅首次创建慢）。
 // 画布设置对话框（P0-84 绕过）：对话框输入通道已证可用（同资源弹窗）；引擎修复
 // 画布行内联输入后本对话框可保留为便捷入口（不影响）。
+Control CanvasPane::CreateViewportColorPickerForTest(float cx, float cy, float w, float h,
+                                                      const std::string& color) {
+    if (!m_viewport) return Control();
+    ControlModel model;
+    model.props.type = "color-picker";
+    model.props.extended = nlohmann::json::object();
+    Control ctl = createViewportControl("tColor", cx, cy, w, h, model);
+    if (ctl.IsValid()) {
+        if (!color.empty()) ctl.SetString(PropertyNames::kColor, color);
+        ctl.SetBool(PropertyNames::kVisible, 1);
+        DialogFocus::trackColorPicker(m_viewport.get(), ctl);
+    }
+    return ctl;
+}
+
 void CanvasPane::ShowBenchSettingsDialog() {
     if (!m_ui) return;
     if (!m_benchDlg.IsValid()) {
@@ -5904,11 +5925,13 @@ void CanvasPane::ShowBenchSettingsDialog() {
         DialogStyle::styleLabel(lbT);
         DialogStyle::styleInput(m_benchDlgId);
         DialogStyle::styleInput(m_benchDlgTitle);
+        DialogFocus::registerDialogInputs(m_benchDlg, {m_benchDlgId, m_benchDlgTitle});
         m_benchDlg.AddChild(lbI);
         m_benchDlg.AddChild(m_benchDlgId);
         m_benchDlg.AddChild(lbT);
         m_benchDlg.AddChild(m_benchDlgTitle);
         m_benchDlg.SetCallback(PropertyNames::kEventClose, [this](const Event& e) {
+            DialogFocus::releaseAfterDialogClose(m_ui, m_benchDlg);
             if (e.GetCloseResult() != 1) return;   // 取消
             const std::string rawId = m_benchDlgId.IsValid()
                 ? m_benchDlgId.GetString(PropertyNames::kTextContent) : "";
@@ -6116,7 +6139,7 @@ void CanvasPane::buildBenchRows() {
         std::snprintf(hex, sizeof(hex), "#%02X%02X%02X%02X",
                       m_benchBg.r, m_benchBg.g, m_benchBg.b, m_benchBg.a);
         Control cp = takePoolRow("bench:bg", [&] {
-            return m_ui->CreateColorPicker(kPropInsetX, y, kColorRowW, ctlH, hex);
+            return DialogFocus::createTrackedColorPicker(m_ui, kPropInsetX, y, kColorRowW, ctlH, hex);
         });
         cp.SetRect(kPropInsetX, y, kColorRowW, ctlH);
         cp.SetString(PropertyNames::kColor, hex);
@@ -6414,7 +6437,7 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                     char pickHex[12];
                     std::snprintf(pickHex, sizeof(pickHex), "#%s", hx.c_str());
                     Control pk = takePoolRow("comp:color:" + pname, [&] {
-                        return m_ui->CreateColorPicker(kPropInsetX, y, kColorRowW,
+                        return DialogFocus::createTrackedColorPicker(m_ui, kPropInsetX, y, kColorRowW,
                                                        kPropCtlH, pickHex);
                     });
                     pk.SetRect(kPropInsetX, y, kColorRowW, kPropCtlH);
@@ -6774,7 +6797,7 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                                                      (isNormal ? ":lbl" : ":" + st + ":lbl");
                         label(labelKey, grp + "." + st);
                         Control pkCtl = takePoolRow(rowKey, [&] {
-                            return m_ui->CreateColorPicker(kPropInsetX, y, kColorRowW,
+                            return DialogFocus::createTrackedColorPicker(m_ui, kPropInsetX, y, kColorRowW,
                                                            kPropCtlH, hex.c_str());
                         });
                         pkCtl.SetRect(kPropInsetX, y, kColorRowW, kPropCtlH);
@@ -6898,7 +6921,7 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                                      const std::function<void(const std::string&)>& commit) {
                     label(rowPrefix + ":" + key + ":lbl", title);
                     Control cp = takePoolRow(rowPrefix + ":" + key, [&] {
-                        return m_ui->CreateColorPicker(kPropInsetX, y, kColorRowW,
+                        return DialogFocus::createTrackedColorPicker(m_ui, kPropInsetX, y, kColorRowW,
                                                        kPropCtlH, hex.c_str());
                     });
                     cp.SetRect(kPropInsetX, y, kColorRowW, kPropCtlH);
@@ -7312,7 +7335,7 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                         hex = h;
                     }
                     Control cp = takePoolRow(rowKey, [&] {
-                        return m_ui->CreateColorPicker(kPropInsetX, y, kColorRowW,
+                        return DialogFocus::createTrackedColorPicker(m_ui, kPropInsetX, y, kColorRowW,
                                                        kPropCtlH, hex.c_str());
                     });
                     cp.SetRect(kPropInsetX, y, kColorRowW, kPropCtlH);
@@ -9114,7 +9137,7 @@ void CanvasPane::rebuildDynamicRows() {
 
                     // 颜色槽：ColorPicker；组件模板编辑开启表达式输入（P0-110 ✓）
                     Control cp = takePoolRow("color:" + prop + ":" + grpName, [&] {
-                        return m_ui->CreateColorPicker(kPropInsetX, y, kColorRowW, ctlH, hex);
+                        return DialogFocus::createTrackedColorPicker(m_ui, kPropInsetX, y, kColorRowW, ctlH, hex);
                     });
                     cp.SetRect(kPropInsetX, y, kColorRowW, ctlH);
                     const bool allowExpr = IsEditingComponent() || exprSlot;
@@ -9392,7 +9415,7 @@ void CanvasPane::rebuildDynamicRows() {
                     std::string hex = prims[i].value(field, std::string("#00000000"));
                     if (hex.empty() || hex[0] != '#') hex = "#" + hex;
                     Control cp = takePoolRow("primcolor:" + std::to_string(i) + ":" + field, [&] {
-                        return m_ui->CreateColorPicker(0, 0, kColorRowW, ctlH, hex);
+                        return DialogFocus::createTrackedColorPicker(m_ui, 0, 0, kColorRowW, ctlH, hex);
                     });
                     cp.SetRect(kPropInsetX, y, kColorRowW, ctlH);
                     cp.SetString(PropertyNames::kColor, hex);
@@ -9604,7 +9627,7 @@ void CanvasPane::rebuildDynamicRows() {
             char hex[12];
             std::snprintf(hex, sizeof(hex), "#%02X%02X%02X%02X", cc.r, cc.g, cc.b, cc.a);
             Control cp = takePoolRow("xcolor:" + key, [&] {
-                return m_ui->CreateColorPicker(kPropInsetX, y, kColorRowW, ctlH, hex);
+                return DialogFocus::createTrackedColorPicker(m_ui, kPropInsetX, y, kColorRowW, ctlH, hex);
             });
             cp.SetRect(kPropInsetX, y, kColorRowW, ctlH);
             cp.SetString(PropertyNames::kColor, hex);              // 复用行：重填当前值（Picker 自身 color 域）
@@ -9843,7 +9866,7 @@ void CanvasPane::rebuildDynamicRows() {
             const UIColor bc = m_schemaTarget.GetColor(PropertyNames::kBoxShadowColor);
             const std::string bhex = uiColorHex(bc);
             Control cp = takePoolRow("boxcolor:color", [&] {
-                return m_ui->CreateColorPicker(kPropInsetX, y, kColorRowW, ctlH, bhex.c_str());
+                return DialogFocus::createTrackedColorPicker(m_ui, kPropInsetX, y, kColorRowW, ctlH, bhex.c_str());
             });
             cp.SetRect(kPropInsetX, y, kColorRowW, ctlH);
             m_rowRefreshers.push_back([this, cp]() mutable {
@@ -9893,7 +9916,7 @@ void CanvasPane::rebuildDynamicRows() {
                     const UIColor sc = m_schemaTarget.GetColor(prop.c_str());
                     const std::string shex = uiColorHex(sc);
                     Control cp = takePoolRow("boxstatecolor:" + st, [&] {
-                        return m_ui->CreateColorPicker(kPropInsetX, y, kColorRowW, ctlH, shex.c_str());
+                        return DialogFocus::createTrackedColorPicker(m_ui, kPropInsetX, y, kColorRowW, ctlH, shex.c_str());
                     });
                     cp.SetRect(kPropInsetX, y, kColorRowW, ctlH);
                     cp.SetString(PropertyNames::kColor, shex);
@@ -10954,7 +10977,7 @@ void CanvasPane::rebuildDynamicRows() {
                 std::snprintf(hex, sizeof(hex), "#%02X%02X%02X%02X", cc.r, cc.g, cc.b, cc.a);
             }
             Control cp = takePoolRow(std::string("tabcolor:") + tc.key, [&] {
-                return m_ui->CreateColorPicker(kPropInsetX, y, kColorRowW, ctlH, hex);
+                return DialogFocus::createTrackedColorPicker(m_ui, kPropInsetX, y, kColorRowW, ctlH, hex);
             });
             cp.SetRect(kPropInsetX, y, kColorRowW, ctlH);
             cp.SetString(PropertyNames::kColor, hex);
@@ -11116,7 +11139,7 @@ void CanvasPane::rebuildDynamicRows() {
                     const std::string rowKey = "dlgbtn:" + key + ":color:" +
                                                grp + ":" + st;
                     Control cp = takePoolRow(rowKey, [&] {
-                        return m_ui->CreateColorPicker(kPropInsetX, y, kColorRowW,
+                        return DialogFocus::createTrackedColorPicker(m_ui, kPropInsetX, y, kColorRowW,
                                                        ctlH, hex);
                     });
                     cp.SetRect(kPropInsetX, y, kColorRowW, ctlH);
@@ -19250,11 +19273,36 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             for (const auto& st : m_slotTargets)
                 if (st.kind == "tree") { t = st; break; }
             if (!t.path.empty()) {
+                // slot Popup 无 m_content、open 不自动聚焦；点击可见 NumericUpDown 建立真实输入焦点
+                m_slotCellCol.SetBool(PropertyNames::kVisible, true);
+                m_ui->ProcessEvents();
+                m_ui->Update(0.016);
+                const UIRect dlgRect = m_slotDlg.GetRect();
+                const UIRect cellRect = m_slotCellCol.GetRect();
+                const float nx = dlgRect.x + cellRect.x + cellRect.w * 0.5f;
+                const float ny = dlgRect.y + cellRect.y + cellRect.h * 0.5f;
+                m_ui->PushMouseButton(1, nx, ny, true);
+                m_ui->PushMouseButton(1, nx, ny, false);
+                m_ui->ProcessEvents();
+                m_ui->Update(0.016);
+                m_ui->ProcessEvents();
+                m_ui->Update(0.016);
+                const auto slotFocus = m_ui->GetFocusedEditInfo();
+                check(slotFocus.IsEditControl() &&
+                      slotFocus.control.Handle() == m_slotCellCol.Handle(),
+                      "slot ui: dialog input focused before programmatic hide");
                 check(beginSlotPropEdit(tv->props.id, t),
                       "slot ui: begin property edit from dialog");
+                m_ui->ProcessEvents();
+                m_ui->Update(0.016);
+                m_ui->ProcessEvents();
+                m_ui->Update(0.016);
+                check(!m_ui->GetFocusedEditInfo().IsEditControl(),
+                      "slot ui: programmatic hide clears dialog input focus");
                 check(m_slotPropEditActive && !m_dynamicRows.empty(),
                       "slot ui: dialog hide keeps property edit");
                 endSlotPropEdit(false);
+                refreshSlotCellAddUi();
             }
             if (m_slotDlg.IsValid() && m_slotDlg.GetBool(PropertyNames::kVisible))
                 m_slotDlg.SetBool(PropertyNames::kVisible, 0);
@@ -21533,7 +21581,7 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
     }
     // CR20261130001：ColorPicker 颜色读回（设计器绑定端到端）
     {
-        Control cp = m_ui ? m_ui->CreateColorPicker(2000, 2000, 80, 30, "#11223344") : Control();
+        Control cp = m_ui ? DialogFocus::createTrackedColorPicker(m_ui, 2000, 2000, 80, 30, "#11223344") : Control();
         check(cp.IsValid(), "colorpicker-readback: created");
         if (cp.IsValid()) {
             cp.SetString(PropertyNames::kColor, "#112233");
@@ -21546,6 +21594,149 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             check(cp.GetString(PropertyNames::kColor) == "#11223380",
                   "colorpicker-readback: invalid keeps color");
             cp.SetBool(PropertyNames::kVisible, 0);
+        }
+    }
+
+    // CR20261226001/B1/B2：ColorPicker 弹窗与 DialogFocus 输入归属焦点收口
+    {
+        auto pump = [&]() { m_ui->ProcessEvents(); m_ui->Update(0.016); };
+        Control cp = DialogFocus::createTrackedColorPicker(m_ui, 30, 120, 80, 30, "#11223344");
+        check(cp.IsValid(), "cr26001: tracked ColorPicker created");
+        if (cp.IsValid()) {
+            cp.SetBool(PropertyNames::kVisible, 1);
+            pump(); pump();
+            m_ui->PushMouseButton(1, 70, 135, true);
+            m_ui->PushMouseButton(1, 70, 135, false);
+            pump(); pump();
+            const auto openInfo = m_ui->GetFocusedEditInfo();
+            check(cp.GetBool(PropertyNames::kPopupVisible) && openInfo.IsEditControl() &&
+                  !DialogFocus::isStaleColorPickerFocus(m_ui, openInfo.control),
+                  "cr26001: ColorPicker popup open focuses hex edit");
+            m_ui->PushKey(0x1B, 0, true); m_ui->PushKey(0x1B, 0, false);
+            pump(); pump();
+            const auto escInfo = m_ui->GetFocusedEditInfo();
+            check(!cp.GetBool(PropertyNames::kPopupVisible) && escInfo.IsEditControl() &&
+                  DialogFocus::isStaleColorPickerFocus(m_ui, escInfo.control),
+                  "cr26001: ColorPicker ESC close leaves hidden hex focus stale");
+            m_ui->PushMouseButton(1, 70, 135, true);
+            m_ui->PushMouseButton(1, 70, 135, false);
+            pump(); pump();
+            const bool reopened = cp.GetBool(PropertyNames::kPopupVisible);
+            m_ui->PushKey(0x0D, 0, true); m_ui->PushKey(0x0D, 0, false);
+            pump(); pump();
+            const auto retInfo = m_ui->GetFocusedEditInfo();
+            check(reopened && !cp.GetBool(PropertyNames::kPopupVisible) && retInfo.IsEditControl() &&
+                  DialogFocus::isStaleColorPickerFocus(m_ui, retInfo.control),
+                  "cr26001: ColorPicker Return close leaves hidden hex focus stale");
+            UIEvent fl{};
+            fl.type = UI_EVENT_FOCUS_LOST;
+            m_ui->PushEvent(fl);
+            pump();
+            cp.Destroy();
+            pump();
+        }
+        Control outer = m_ui->CreateEditBox(20, 500, 160, 30);
+        Control testDlg = m_ui->CreateDialog(u8"确定", u8"取消", 0, 0, 320, 180);
+        Control inner = m_ui ? m_ui->CreateEditBox(30, 30, 160, 30) : Control();
+        check(outer.IsValid() && testDlg.IsValid() && inner.IsValid(),
+              "cr26001: dialog focus fixture valid");
+        if (outer.IsValid() && testDlg.IsValid() && inner.IsValid()) {
+            testDlg.AddChild(inner);
+            DialogFocus::registerDialogInputs(testDlg, {inner});
+            testDlg.SetBool(PropertyNames::kCloseOnClickOutside, 0);
+            testDlg.SetCallback(PropertyNames::kEventClose, [this, testDlg](const Event&) {
+                DialogFocus::releaseAfterDialogClose(m_ui, testDlg);
+            });
+            testDlg.SetBool(PropertyNames::kVisible, 0);
+            outer.SetBool(PropertyNames::kVisible, 1);
+            pump(); pump();
+            m_ui->PushMouseButton(1, 100, 515, true);
+            m_ui->PushMouseButton(1, 100, 515, false);
+            pump(); pump();
+            const auto outerInfo = m_ui->GetFocusedEditInfo();
+            const bool outerFocused = outerInfo.IsEditControl() &&
+                outerInfo.control.Handle() == outer.Handle();
+            testDlg.SetBool(PropertyNames::kVisible, 1);
+            pump(); pump();
+            m_ui->PushMouseButton(1, 100, 515, true);
+            m_ui->PushMouseButton(1, 100, 515, false);
+            pump(); pump();
+            const auto outerOpenInfo = m_ui->GetFocusedEditInfo();
+            const bool outsideFocusedWhileOpen = outerOpenInfo.IsEditControl() &&
+                outerOpenInfo.control.Handle() == outer.Handle();
+            testDlg.SetBool(PropertyNames::kVisible, 0);
+            pump(); pump();
+            const auto afterOutside = m_ui->GetFocusedEditInfo();
+            check(outerFocused && outsideFocusedWhileOpen &&
+                  afterOutside.IsEditControl() && afterOutside.control.Handle() == outer.Handle() &&
+                  !DialogFocus::isStaleEditFocus(outer),
+                  "cr26001: closing dialog does not mislabel external focused edit");
+            testDlg.SetBool(PropertyNames::kVisible, 1);
+            pump(); pump();
+            const UIRect dr = testDlg.GetRect(), ir = inner.GetRect();
+            const float ix = dr.x + ir.x + ir.w * 0.5f;
+            const float iy = dr.y + ir.y + ir.h * 0.5f;
+            m_ui->PushMouseButton(1, ix, iy, true);
+            m_ui->PushMouseButton(1, ix, iy, false);
+            pump(); pump();
+            const auto innerInfo = m_ui->GetFocusedEditInfo();
+            const bool innerFocused = innerInfo.IsEditControl() &&
+                innerInfo.control.Handle() == inner.Handle();
+            testDlg.SetBool(PropertyNames::kVisible, 0);
+            const bool markedStale = DialogFocus::isStaleEditFocus(inner);
+            pump(); pump();
+            const bool cleared = !m_ui->GetFocusedEditInfo().IsEditControl();
+            check(innerFocused && markedStale && cleared,
+                  "cr26001: closing dialog clears owned input focus");
+            outer.Destroy();
+            testDlg.Destroy();
+            pump();
+        }
+        // B1-1/B1-2：JSON prop_color 与子视口 ColorPicker 跟踪及隐藏 hex 焦点
+        {
+            m_propColor.SetBool(PropertyNames::kVisible, true);
+            fillPropertyPanel();
+            check(DialogFocus::isColorPickerTracked(m_ui, m_propColor) &&
+                  !m_propColor.GetBool(PropertyNames::kVisible),
+                  "cr26001: JSON prop_color ColorPicker tracked and retired row hidden");
+            NewProject();
+            Control vcp = CreateViewportColorPickerForTest(120, 140, 120, 32, "#11223344");
+            check(vcp.IsValid() && DialogFocus::isColorPickerTracked(m_viewport.get(), vcp),
+                  "cr26001: viewport ColorPicker tracked");
+            if (vcp.IsValid() && m_viewport) {
+                auto pumpViewport = [&]() {
+                    pump();
+                    m_viewport->ProcessEvents();
+                    m_viewport->Update(0.016);
+                    pump();
+                };
+                pumpViewport();
+                float sx = 0.0f, sy = 0.0f;
+                const bool mapped = CanvasToScreen(180.0f, 156.0f, sx, sy);
+                if (mapped) {
+                    m_ui->PushMouseButton(1, sx, sy, true);
+                    m_ui->PushMouseButton(1, sx, sy, false);
+                    pumpViewport();
+                }
+                const auto vopen = m_ui->GetFocusedEditInfo();
+                check(mapped && vcp.GetBool(PropertyNames::kPopupVisible) &&
+                      vopen.IsEditControl() &&
+                      !DialogFocus::isStaleColorPickerFocus(m_ui, vopen.control),
+                      "cr26001: viewport ColorPicker popup open focuses hidden hex");
+                m_ui->PushKey(0x1B, 0, true); m_ui->PushKey(0x1B, 0, false);
+                pumpViewport();
+                const auto vclosed = m_ui->GetFocusedEditInfo();
+                check(!vcp.GetBool(PropertyNames::kPopupVisible) && vclosed.IsEditControl() &&
+                      DialogFocus::isStaleColorPickerFocus(m_ui, vclosed.control),
+                      "cr26001: viewport ColorPicker ESC close marks hex stale");
+                UIEvent fl{};
+                fl.type = UI_EVENT_FOCUS_LOST;
+                m_ui->PushEvent(fl);
+                pump();
+                vcp.Destroy();
+                pump();
+            }
+            NewProject();
         }
     }
 
@@ -26124,10 +26315,226 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                       "design21: clean close hides directly keeping tabs");
                 check(OpenCodeEditor(), "design21: reopen after clean close");
             }
+            // CR20261226001/02：多标签撤销/重做历史快照、焦点查询与 Tab/Shift+Tab 接入
+            {
+                const std::string prevActive = m_codeEditor.ActivePath();
+                const bool prevOpen = IsCodeEditorOpen();
+                const std::string relA = "src/ui_history_a.c";
+                const std::string relB = "src/ui_history_b.c";
+                auto root = m_ui->FindControl("root");
+                auto mid = m_ui->FindControl("middleArea");
+                auto ca = m_ui->FindControl("canvasArea");
+                Control ed = m_codeEditor.EditAreaHandle();
+                const UIRect rr = root.IsValid() ? root.GetRect() : UIRect{};
+                const UIRect mr = mid.IsValid() ? mid.GetRect() : UIRect{};
+                const UIRect cr = ca.IsValid() ? ca.GetRect() : UIRect{};
+                const UIRect er = ed.IsValid() ? ed.GetRect() : UIRect{};
+                const float ex = rr.x + mr.x + cr.x + er.x + er.w * 0.5f;
+                const float ey = rr.y + mr.y + cr.y + er.y + er.h * 0.5f;
+                auto pump = [&]() { m_ui->ProcessEvents(); m_ui->Update(0.016); };
+                auto clickEditor = [&]() {
+                    m_ui->PushMouseButton(1, ex, ey, true);
+                    m_ui->PushMouseButton(1, ex, ey, false);
+                    pump();
+                };
+                auto pushKey = [&](int keyCode, uint16_t mod) {
+                    m_ui->PushKey(keyCode, mod, true);
+                    m_ui->PushKey(keyCode, mod, false);
+                    pump();
+                };
+                auto pushText = [&](const char* text) {
+                    m_ui->PushTextInput(text);
+                    pump();
+                };
+                constexpr int kKeyTab = 0x09;          // KeyCode::Tab
+                constexpr int kKeyY = 0x59;            // KeyCode::Y
+                constexpr int kKeyZ = 0x5A;            // KeyCode::Z
+                constexpr uint16_t kModShift = 0x0003; // KeyMod::Shift
+                constexpr uint16_t kModCtrl = 0x00C0;  // KeyMod::Ctrl
+                std::string herr;
+                const bool openScratch = m_codeEditor.OpenFile(relA, "", herr) &&
+                                         m_codeEditor.OpenFile(relB, "", herr) &&
+                                         m_codeEditor.ActivePath() == relB &&
+                                         m_codeEditor.TextOf(relA).empty() &&
+                                         m_codeEditor.TextOf(relB).empty();
+                check(openScratch, "cr26001: scratch history tabs open");
+                m_codeEditor.Show();
+                check(m_codeEditor.SetActive(relA), "cr26001: activate history tab A");
+                clickEditor();
+                m_ui->EditBoxSetSelection(ed, 0, 0);
+                pushText("a");
+                pushText("b");
+                const auto infoA = m_ui->GetFocusedEditInfo();
+                check(m_codeEditor.TextOf(relA) == "ab" &&
+                      m_ui->EditBoxCanUndo(ed) && !m_ui->EditBoxCanRedo(ed) &&
+                      infoA.IsEditControl() && infoA.control.Handle() == ed.Handle() &&
+                      infoA.editable && infoA.canUndo,
+                      "cr26001: editor typing records history and focused edit info");
+                check(m_codeEditor.SetActive(relB), "cr26001: switch history tab A->B");
+                check(!m_ui->EditBoxCanUndo(ed), "cr26001: tab B starts with empty history");
+                m_ui->EditBoxSetSelection(ed, 0, 0);
+                pushText("x");
+                pushText("y");
+                check(m_codeEditor.TextOf(relB) == "xy" && m_ui->EditBoxCanUndo(ed),
+                      "cr26001: tab B typing records independent history");
+                check(m_codeEditor.SetActive(relA), "cr26001: switch back to history tab A");
+                check(m_codeEditor.TextOf(relA) == "ab" && m_ui->EditBoxCanUndo(ed) &&
+                      m_ui->EditBoxGetCursorPosition(ed) == 2,
+                      "cr26001: tab A history and cursor restored after tab switch");
+                pushKey(kKeyZ, kModCtrl);
+                check(m_codeEditor.TextOf(relA).empty() && m_ui->EditBoxCanRedo(ed) &&
+                      m_codeEditor.TextOf(relB) == "xy",
+                      "cr26001: Ctrl+Z in editor undoes active tab only");
+                pushKey(kKeyY, kModCtrl);
+                check(m_codeEditor.TextOf(relA) == "ab" && !m_ui->EditBoxCanRedo(ed),
+                      "cr26001: Ctrl+Y in editor redoes active tab");
+                check(m_codeEditor.SetActive(relB) && m_codeEditor.TextOf(relB) == "xy",
+                      "cr26001: other tab history intact before undo");
+                pushKey(kKeyZ, kModCtrl);
+                check(m_codeEditor.TextOf(relB).empty() && m_codeEditor.TextOf(relA) == "ab",
+                      "cr26001: undo on tab B independent from tab A");
+                check(m_codeEditor.SetActive(relA) && m_codeEditor.TextOf(relA) == "ab",
+                      "cr26001: tab A state intact after tab B undo");
+                m_ui->EditBoxSetSelection(ed, 0, 0);
+                pushKey(kKeyTab, 0);
+                check(m_codeEditor.TextOf(relA) == "    ab" &&
+                      m_ui->EditBoxGetCursorPosition(ed) == 4,
+                      "cr26002: Tab inserts 4 spaces to next tab stop");
+                pushKey(kKeyTab, kModShift);
+                check(m_codeEditor.TextOf(relA) == "ab" &&
+                      m_ui->EditBoxGetCursorPosition(ed) == 0,
+                      "cr26002: Shift+Tab reverses one indent level");
+                CodeEditorOptions opt2 = m_codeEditor.Options();
+                opt2.tabWidth = 2;
+                m_codeEditor.SetOptions(opt2);
+                m_ui->EditBoxSetSelection(ed, 0, 0);
+                pushKey(kKeyTab, 0);
+                check(m_codeEditor.TextOf(relA) == "  ab" &&
+                      ed.GetInt(PropertyNames::kTabWidth) == 2,
+                      "cr26002: configured tab-width applies to CodeEditor Tab");
+                // CR20261227001：中文等宽显示列（宽/全角字符 2 列）Tab 回归
+                CodeEditorOptions opt4 = m_codeEditor.Options();
+                opt4.tabWidth = 4;
+                m_codeEditor.SetOptions(opt4);
+                const std::string kZhong = "\xE4\xB8\xAD";
+                const std::string kWen = "\xE6\x96\x87";
+                const bool cjkSet1 = m_codeEditor.SetText(relA, kZhong);
+                m_ui->EditBoxSetSelection(ed, 3, 3);
+                pushKey(kKeyTab, 0);
+                check(cjkSet1 && m_codeEditor.TextOf(relA) == kZhong + "  " &&
+                      m_ui->EditBoxGetCursorPosition(ed) == 5,
+                      "cr27001: Chinese char counts as 2 display columns for Tab");
+                const bool cjkSet2 = m_codeEditor.SetText(relA, kZhong + kWen);
+                m_ui->EditBoxSetSelection(ed, 6, 6);
+                pushKey(kKeyTab, 0);
+                check(cjkSet2 && m_codeEditor.TextOf(relA) == kZhong + kWen + "    " &&
+                      m_ui->EditBoxGetCursorPosition(ed) == 10,
+                      "cr27001: wide chars at tab stop use display columns");
+                const bool cjkSet3 = m_codeEditor.SetText(relA, kZhong + "x");
+                m_ui->EditBoxSetSelection(ed, 3, 4);
+                pushKey(kKeyTab, 0);
+                check(cjkSet3 && m_codeEditor.TextOf(relA) == kZhong + "  " &&
+                      m_ui->EditBoxGetCursorPosition(ed) == 5 &&
+                      !m_ui->EditBoxHasSelection(ed),
+                      "cr27001: Chinese single-line selection uses display columns");
+                // 只读边界：已有撤销历史时只读拒绝撤销/重做，解除只读恢复可撤销状态
+                const std::string roBefore = m_codeEditor.TextOf(relA);
+                m_codeEditor.SetReadOnlyPaths({ relA });
+                const bool roExistingBlocked =
+                    ed.GetBool(PropertyNames::kReadOnly) &&
+                    !m_ui->EditBoxCanUndo(ed) &&
+                    !m_ui->EditBoxUndo(ed) &&
+                    !m_ui->EditBoxRedo(ed) &&
+                    m_codeEditor.TextOf(relA) == roBefore;
+                m_codeEditor.SetReadOnlyPaths({});
+                check(roExistingBlocked && m_ui->EditBoxCanUndo(ed) &&
+                      m_codeEditor.TextOf(relA) == roBefore,
+                      "cr26001: readonly with existing history rejects undo and restores history when editable");
+                // SetText 是历史边界：程序化替换文本清空活动撤销/重做栈
+                check(m_codeEditor.SetText(relA, "reset") &&
+                      m_codeEditor.TextOf(relA) == "reset" &&
+                      !m_ui->EditBoxCanUndo(ed) && !m_ui->EditBoxCanRedo(ed),
+                      "cr26001: SetText clears active undo/redo history");
+                m_codeEditor.SetOptions(CodeEditorOptions{});
+                std::string hclose;
+                const bool closedScratch = m_codeEditor.CloseTab(relB, true, hclose) &&
+                                           m_codeEditor.HasTab(relA) &&
+                                           m_codeEditor.CloseTab(relA, true, hclose) &&
+                                           !m_codeEditor.HasTab(relA) &&
+                                           !m_codeEditor.HasTab(relB);
+                check(closedScratch, "cr26001: scratch history tabs close");
+                // 窗口关闭放弃修改：仅回滚脏页；活动干净页保留历史，活动脏页清空历史
+                const std::string vA = "virtual://history-revert-a";
+                const std::string vB = "virtual://history-revert-b";
+                auto applyOk = [](const std::string&, std::string&) { return true; };
+                const bool vOpen =
+                    m_codeEditor.OpenVirtualDocument(vA, "history revert A", "base", "plain", applyOk) &&
+                    m_codeEditor.OpenVirtualDocument(vB, "history revert B", "other", "plain", applyOk) &&
+                    m_codeEditor.SetActive(vA);
+                check(vOpen && m_codeEditor.TextOf(vA) == "base" &&
+                      m_codeEditor.TextOf(vB) == "other",
+                      "cr26001: virtual revert fixture tabs open");
+                clickEditor();
+                m_ui->EditBoxSetSelection(ed, 4, 4);
+                pushText("x");
+                std::string verr;
+                check(m_codeEditor.TextOf(vA) == "basex" && m_codeEditor.IsDirty(vA) &&
+                      m_ui->EditBoxCanUndo(ed) && m_codeEditor.SaveCurrent(verr) &&
+                      !m_codeEditor.IsDirty(vA) && m_codeEditor.TextOf(vA) == "basex" &&
+                      m_ui->EditBoxCanUndo(ed),
+                      "cr26001: virtual doc save keeps undo history");
+                const bool vOtherDirty = m_codeEditor.SetText(vB, "dirty") &&
+                                         m_codeEditor.IsDirty(vB) &&
+                                         m_codeEditor.ActivePath() == vA &&
+                                         !m_codeEditor.IsDirty(vA);
+                m_codeEditor.RequestCloseWindow();
+                const bool confirmOpen = m_codeEditor.IsWindowCloseConfirmOpen();
+                m_codeEditor.ConfirmWindowCloseDiscard();
+                const bool discardKeep = vOtherDirty && confirmOpen && !m_codeEditor.IsOpen() &&
+                                         !m_codeEditor.IsDirty(vB) &&
+                                         m_codeEditor.TextOf(vB) == "other" &&
+                                         m_codeEditor.TextOf(vA) == "basex";
+                check(discardKeep,
+                      "cr26001: discard reverts only dirty tab and keeps active clean tab");
+                m_codeEditor.Show();
+                check(m_codeEditor.IsOpen() && m_codeEditor.ActivePath() == vA &&
+                      m_ui->EditBoxCanUndo(ed) && m_codeEditor.TextOf(vA) == "basex",
+                      "cr26001: active clean tab history survives discard of other dirty tab");
+                clickEditor();
+                m_ui->EditBoxSetSelection(ed, 5, 5);
+                pushText("y");
+                const bool activeDirtyNow = m_codeEditor.TextOf(vA) == "basexy" &&
+                                            m_codeEditor.IsDirty(vA);
+                m_codeEditor.RequestCloseWindow();
+                const bool confirmOpen2 = m_codeEditor.IsWindowCloseConfirmOpen();
+                m_codeEditor.ConfirmWindowCloseDiscard();
+                m_codeEditor.Show();
+                check(activeDirtyNow && confirmOpen2 && m_codeEditor.IsOpen() &&
+                      m_codeEditor.TextOf(vA) == "basex" &&
+                      !m_codeEditor.IsDirty(vA) &&
+                      !m_ui->EditBoxCanUndo(ed) && !m_ui->EditBoxCanRedo(ed),
+                      "cr26001: discard clears active dirty tab history");
+                m_codeEditor.CloseTab(vA, true, verr);
+                m_codeEditor.CloseTab(vB, true, verr);
+                if (!prevActive.empty() && m_codeEditor.HasTab(prevActive))
+                    m_codeEditor.SetActive(prevActive);
+                if (prevOpen) m_codeEditor.Show();
+                else m_codeEditor.Hide();
+                check(m_codeEditor.ActivePath() == prevActive &&
+                      IsCodeEditorOpen() == prevOpen,
+                      "cr26001: scratch history test restores active tab/page");
+            }
             check(OpenCodeEditor("build/generated/event_bindings.c", ""),
                   "design21: open generated glue in editor");
             check(!m_codeEditor.SetText("build/generated/event_bindings.c", "x"),
                   "design21: generated glue read-only in app layer");
+            {
+                Control roEd = m_codeEditor.EditAreaHandle();
+                check(roEd.IsValid() && roEd.GetBool(PropertyNames::kReadOnly) &&
+                      !m_ui->EditBoxCanUndo(roEd) && !m_ui->EditBoxUndo(roEd) &&
+                      !m_ui->EditBoxRedo(roEd),
+                      "cr26001: readonly generated file rejects undo/redo");
+            }
             CloseCodeEditorProject();
             check(!IsCodeEditorDirty(), "design21: code editor close clears dirty");
         }
@@ -27369,23 +27776,40 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                 opt.lineHeight = 24;
                 opt.showLineNumbers = false;
                 opt.currentLineHighlight = false;
+                opt.tabWidth = 2;
                 m_codeEditor.SetOptions(opt);
                 Control ed = m_codeEditor.EditAreaHandle();
-                check(m_codeEditor.Options().fontName == opt.fontName &&
+                check(m_codeEditor.Options().tabWidth == 2 &&
                       ed.IsValid() &&
                       ed.GetString(PropertyNames::kFont) == "harmonyos-sans-sc-regular" &&
                       ed.GetInt(PropertyNames::kFontSize) == 18 &&
                       ed.GetInt(PropertyNames::kLineHeight) == 24 &&
                       !ed.GetBool(PropertyNames::kShowLineNumbers) &&
-                      !ed.GetBool(PropertyNames::kCurrentLineHighlight),
-                      "options: CodeEditor display options apply live");
+                      !ed.GetBool(PropertyNames::kCurrentLineHighlight) &&
+                      ed.GetBool(PropertyNames::kTabIndent) &&
+                      ed.GetInt(PropertyNames::kTabWidth) == 2,
+                      "options: CodeEditor display options apply live (incl. tab-width)");
+                CodeEditorOptions badTab = opt;
+                badTab.tabWidth = 0;
+                m_codeEditor.SetOptions(badTab);
+                const bool lowFallback =
+                    m_codeEditor.Options().tabWidth == CodeEditorOptions::kDefaultTabWidth &&
+                    ed.GetInt(PropertyNames::kTabWidth) == CodeEditorOptions::kDefaultTabWidth;
+                badTab.tabWidth = 17;
+                m_codeEditor.SetOptions(badTab);
+                check(lowFallback &&
+                      m_codeEditor.Options().tabWidth == CodeEditorOptions::kDefaultTabWidth &&
+                      ed.GetInt(PropertyNames::kTabWidth) == CodeEditorOptions::kDefaultTabWidth,
+                      "options: out-of-range tab-width falls back to default 4");
                 m_codeEditor.SetOptions(CodeEditorOptions{});
                 check(ed.GetString(PropertyNames::kFont) == "maplemono-nf-cn-regular" &&
                       ed.GetInt(PropertyNames::kFontSize) == 16 &&
                       ed.GetInt(PropertyNames::kLineHeight) == 22 &&
                       ed.GetBool(PropertyNames::kShowLineNumbers) &&
-                      ed.GetBool(PropertyNames::kCurrentLineHighlight),
-                      "options: CodeEditor default options restore");
+                      ed.GetBool(PropertyNames::kCurrentLineHighlight) &&
+                      m_codeEditor.Options().tabWidth == CodeEditorOptions::kDefaultTabWidth &&
+                      ed.GetInt(PropertyNames::kTabWidth) == CodeEditorOptions::kDefaultTabWidth,
+                      "options: CodeEditor default options restore (incl. tab-width 4)");
             }
             resetUndo();
             NewProject();
@@ -27409,6 +27833,31 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             const UIColor dbg = m_benchDlg.GetColor(PropertyNames::kBackground);
             check(dbg.r == 0x25 && dbg.g == 0x2B && dbg.b == 0x35,
                   "dialog style: dialog panel background");
+            // 键盘 ESC 关闭输入对话框：点击输入框聚焦后 ESC，关闭回调收口残留焦点
+            m_ui->ProcessEvents();
+            m_ui->Update(0.016);
+            const UIRect bdr = m_benchDlg.GetRect();
+            const UIRect ber = m_benchDlgId.GetRect();
+            const float bx = bdr.x + ber.x + ber.w * 0.5f;
+            const float by = bdr.y + ber.y + ber.h * 0.5f;
+            m_ui->PushMouseButton(1, bx, by, true);
+            m_ui->PushMouseButton(1, bx, by, false);
+            m_ui->ProcessEvents();
+            m_ui->Update(0.016);
+            m_ui->ProcessEvents();
+            m_ui->Update(0.016);
+            const auto bfi = m_ui->GetFocusedEditInfo();
+            const bool dlgEditFocused = bfi.IsEditControl() &&
+                                        bfi.control.Handle() == m_benchDlgId.Handle();
+            m_ui->PushKey(0x1B, 0, true);
+            m_ui->PushKey(0x1B, 0, false);
+            m_ui->ProcessEvents();
+            m_ui->Update(0.016);
+            m_ui->ProcessEvents();
+            m_ui->Update(0.016);
+            check(dlgEditFocused && !m_benchDlg.GetBool(PropertyNames::kPopupVisible) &&
+                  !m_ui->GetFocusedEditInfo().IsEditControl(),
+                  "dialog focus: Escape closes text dialog and clears stale edit focus");
             if (m_benchDlg.IsValid()) m_benchDlg.SetBool(PropertyNames::kVisible, 0);
         }
         {
@@ -29715,6 +30164,9 @@ void ThemeVariablesDialog::EnsureCreated() {
     m_dlg = m_ui->CreateDialog(u8"应用", u8"取消", 0, 0, 640, 480);
     if (!m_dlg.IsValid()) return;
     DialogStyle::styleDialogChrome(m_ui, m_dlg, DialogStyle::kLargeFontSize);
+    m_dlg.SetCallback(PropertyNames::kEventClose, [this](const Event&) {
+        DialogFocus::releaseAfterDialogClose(m_ui, m_dlg);
+    });
     m_dlg.SetBool(PropertyNames::kConfirmVisible, 0);
     m_list = m_ui->CreateListView(12, 12, 300, 390);
     if (m_list.IsValid()) {
@@ -29764,6 +30216,7 @@ void ThemeVariablesDialog::EnsureCreated() {
     m_name = edit(330, 40, 290);
     label(u8"值", 330, 84, 290);
     m_value = edit(330, 112, 290);
+    DialogFocus::registerDialogInputs(m_dlg, {m_name, m_value});
     m_add = m_ui->CreateButton(u8"新增变量", 330, 158, 100, 30);
     m_del = m_ui->CreateButton(u8"删除变量", 440, 158, 100, 30);
     m_apply = m_ui->CreateButton(u8"应用", 0, 0, 80, 30);
@@ -30075,6 +30528,9 @@ void ThemeManagerDialog::EnsureCreated() {
     m_dlg = m_ui->CreateDialog(u8"应用", u8"取消", 0, 0, 900, 800);
     if (!m_dlg.IsValid()) return;
     DialogStyle::styleDialogChrome(m_ui, m_dlg, DialogStyle::kLargeFontSize);
+    m_dlg.SetCallback(PropertyNames::kEventClose, [this](const Event&) {
+        DialogFocus::releaseAfterDialogClose(m_ui, m_dlg);
+    });
     m_dlg.SetBool(PropertyNames::kConfirmVisible, 0);
     // 主题管理器由 CreateDialog 打开（Popup 带 outside-click watcher）。关闭“点外关闭/ESC”，
     // 否则取色器弹窗内的点击会被当作对话框外点击，把主题管理器关掉，颜色无法设置。
@@ -30114,7 +30570,7 @@ void ThemeManagerDialog::EnsureCreated() {
         }
     };
     auto colorInput = [&](float x, float y, float w, const char* def, int flag) -> Control {
-        Control c = m_ui->CreateColorPicker(x, y, w, 30, def);
+        Control c = DialogFocus::createTrackedColorPicker(m_ui, x, y, w, 30, def);
         if (c.IsValid()) {
             DialogStyle::styleInput(c, DialogStyle::kLargeFontSize);
             // ColorPicker 的颜色没有属性读回通道（getColorProperty 不支持 kColor），
@@ -30300,6 +30756,9 @@ void ThemeManagerDialog::EnsureCreated() {
         { u8"{\"color\":\"#00000080\",\"offset-x\":0,\"offset-y\":10,\"blur\":24,\"spread\":0}",
           u8"{\"color\":\"#00000080\",\"offset-x\":0,\"offset-y\":10,\"blur\":24,\"spread\":0}" }
     });
+    DialogFocus::registerDialogInputs(m_dlg, {m_variantCombo, m_variantName, m_condId, m_condQuery,
+        m_condContainer, m_selector, m_font, m_fontSize, m_radius, m_padT, m_padR, m_padB, m_padL,
+        m_shadowX, m_shadowY, m_shadowBlur, m_boxShadow});
     m_add = m_ui->CreateButton(u8"新增规则", 12, 300, 100, 30);
     m_del = m_ui->CreateButton(u8"删除规则", 122, 300, 100, 30);
     m_updateRule = m_ui->CreateButton(u8"更新规则", 232, 300, 100, 30);
@@ -32305,6 +32764,7 @@ void CanvasPane::ShowSlotManagerDialog() {
         m_slotCellHint = m_ui->CreateLabel(u8"行/列(0起)", 18.0f, 16, 146, 88, 36);
         m_slotCellRow = m_ui->CreateNumericUpDown(112, 146, 200, 36);
         m_slotCellCol = m_ui->CreateNumericUpDown(324, 146, 200, 36);
+        DialogFocus::registerDialogInputs(m_slotDlg, {m_slotTargetCombo, m_slotKindCombo, m_slotTypeCombo, m_slotCellRow, m_slotCellCol});
         m_slotAddBtn = m_ui->CreateButton(u8"新建/替换槽…", 112, 194, 200, 36);
         m_slotEditBtn = m_ui->CreateButton(u8"编辑 JSON…", 16, 248, 120, 36);
         m_slotPropBtn = m_ui->CreateButton(u8"修改属性…", 148, 248, 120, 36);
@@ -32357,6 +32817,7 @@ void CanvasPane::ShowSlotManagerDialog() {
         if (m_slotPropBtn.IsValid()) m_slotDlg.AddChild(m_slotPropBtn);
         if (m_slotClearBtn.IsValid()) m_slotDlg.AddChild(m_slotClearBtn);
         auto closeDialog = [this](const Event&) {
+            DialogFocus::releaseAfterDialogClose(m_ui, m_slotDlg);
             if (m_slotDlgPropHide) return;   // 属性编辑主动隐藏（Popup::close 会触发 close 回调）
             if (m_slotPropEditActive && !m_slotPropEditClosing)
                 endSlotPropEdit(true);
@@ -33718,7 +34179,9 @@ void CanvasPane::ShowColorExprDialog(const std::string& id, const std::string& p
         m_exprEdit = m_ui->CreateEditBox(20, 60, 400, 30);
         DialogStyle::styleInput(m_exprEdit);
         if (m_exprEdit.IsValid()) m_exprDlg.AddChild(m_exprEdit);
+        DialogFocus::registerDialogInputs(m_exprDlg, {m_exprEdit});
         m_exprDlg.SetCallback(PropertyNames::kEventClose, [this](const Event& e) {
+            DialogFocus::releaseAfterDialogClose(m_ui, m_exprDlg);
             if (e.GetCloseResult() != 1) return;
             ControlModel* mm = findModel(m_exprTarget);
             if (!mm || !m_exprEdit.IsValid()) return;
@@ -34054,6 +34517,7 @@ void CanvasPane::ShowComponentPartsDialog() {
         m_compPartsName = m_ui->CreateEditBox(150, 55, 370, kDlgEditH);
         DialogStyle::styleInput(m_compPartsName);
         if (m_compPartsName.IsValid()) m_compPartsDlg.AddChild(m_compPartsName);
+        DialogFocus::registerDialogInputs(m_compPartsDlg, {m_compPartsChild, m_compPartsName});
         addLabel(u8"允许字段", 20, 98, 130);
         if (m_compPartsCheckFields.empty()) {
             for (const auto& t : m_partTypeInfos)
@@ -34101,6 +34565,7 @@ void CanvasPane::ShowComponentPartsDialog() {
             });
         }
         m_compPartsDlg.SetCallback(PropertyNames::kEventClose, [this](const Event& e) {
+            DialogFocus::releaseAfterDialogClose(m_ui, m_compPartsDlg);
             if (e.GetCloseResult() == 1) {
                 m_components[m_editingComponent]["parts"] = m_compPartsDraft;
                 setStatusHint(u8"已更新组件部件声明：" + m_editingComponent);
@@ -34315,7 +34780,9 @@ void CanvasPane::ShowCreateComponentDialog() {
         if (!m_compDlgName.IsValid()) return;
         m_compDlg.AddChild(lb);
         m_compDlg.AddChild(m_compDlgName);
+        DialogFocus::registerDialogInputs(m_compDlg, {m_compDlgName});
         m_compDlg.SetCallback(PropertyNames::kEventClose, [this](const Event& e) {
+            DialogFocus::releaseAfterDialogClose(m_ui, m_compDlg);
             if (e.GetCloseResult() != 1) return;
             std::string n = m_compDlgName.IsValid()
                 ? m_compDlgName.GetString(PropertyNames::kTextContent) : std::string();
