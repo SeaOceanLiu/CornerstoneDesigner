@@ -29,6 +29,7 @@ add_executable(CornerstoneDesigner
     src/SourceTools.cpp
     src/CodeEditor.cpp
     src/CodeSyntax.cpp
+    src/ComponentPackageValidation.cpp
     src/FileWatcher.cpp
     src/EventGlue.cpp
     app.manifest            # longPathAware（系统启用 LongPathsEnabled 时文件对话框等全链支持长路径；

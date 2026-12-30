@@ -954,9 +954,30 @@ void App::presentCleanFrame() {
     m_ui->Present();
 }
 
+constexpr std::size_t kDialogPathBufferChars = 4096;
+constexpr std::size_t kMultiFileDialogBufferChars = 64 * 1024;
+
+static std::string ensureCompositeExt(std::string path, const char* ext) {
+    const size_t slash = path.find_last_of("/\\");
+    const size_t dot = path.find_last_of('.');
+    if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) {
+        path += ext;
+    } else if (dot + 1 == path.size()) {
+        path.pop_back();
+        path += ext;
+    }
+    return path;
+}
+
 std::string App::chooseFileDialog(bool save, const wchar_t* filter, const wchar_t* defExt,
-                                 const wchar_t* title) {
-    wchar_t buf[4096] = L"";   // 大缓冲：注册表启用长路径后对话框可返回超 MAX_PATH 路径
+                                 const wchar_t* title, const std::string& initialName) {
+    wchar_t buf[kDialogPathBufferChars] = L"";   // 大缓冲：注册表启用长路径后对话框可返回超 MAX_PATH 路径
+    if (!initialName.empty()) {
+        const std::wstring wf = utf8ToWide(initialName);
+        const size_t nCopy = (std::min)(wf.size(), kDialogPathBufferChars - 1);
+        std::copy_n(wf.begin(), nCopy, buf);
+        buf[nCopy] = L'\0';
+    }
     std::wstring wInit;
     if (!m_lastFileDir.empty() &&
         std::filesystem::exists(appFsPath(m_lastFileDir)))
@@ -966,7 +987,7 @@ std::string App::chooseFileDialog(bool save, const wchar_t* filter, const wchar_
     ofn.hwndOwner = GetActiveWindow();
     ofn.lpstrFilter = filter;
     ofn.lpstrFile = buf;
-    ofn.nMaxFile = 4096;
+    ofn.nMaxFile = static_cast<DWORD>(kDialogPathBufferChars);
     ofn.lpstrDefExt = defExt;
     ofn.lpstrTitle = title;
     if (!wInit.empty()) ofn.lpstrInitialDir = wInit.c_str();
@@ -981,6 +1002,52 @@ std::string App::chooseFileDialog(bool save, const wchar_t* filter, const wchar_
         saveSettings();
     }
     return wideToUtf8(buf);
+}
+
+std::vector<std::string> App::chooseFilesDialog(const wchar_t* filter, const wchar_t* title) {
+    std::vector<std::string> out;
+    std::vector<wchar_t> buf(kMultiFileDialogBufferChars, L'\0');   // 多选列表缓冲（长路径/多文件）
+    std::wstring wInit;
+    if (!m_lastFileDir.empty() &&
+        std::filesystem::exists(appFsPath(m_lastFileDir)))
+        wInit = utf8ToWide(m_lastFileDir);
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = GetActiveWindow();
+    ofn.lpstrFilter = filter;
+    ofn.lpstrFile = buf.data();
+    ofn.nMaxFile = static_cast<DWORD>(buf.size());
+    ofn.lpstrTitle = title;
+    if (!wInit.empty()) ofn.lpstrInitialDir = wInit.c_str();
+    ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR |
+                OFN_ALLOWMULTISELECT | OFN_EXPLORER;
+    if (!GetOpenFileNameW(&ofn)) return out;
+    const wchar_t* p = buf.data();
+    const std::wstring first = p;
+    p += first.size() + 1;
+    if (*p == L'\0') {
+        out.push_back(wideToUtf8(first.c_str()));
+        const size_t slash = first.find_last_of(L"/\\");
+        if (slash != std::wstring::npos) {
+            m_lastFileDir = wideToUtf8(first.substr(0, slash).c_str());
+            saveSettings();
+        }
+        return out;
+    }
+    const std::wstring dir = first;
+    while (*p != L'\0') {
+        const std::wstring name = p;
+        p += name.size() + 1;
+        std::wstring full = dir;
+        if (!full.empty() && full.back() != L'\\' && full.back() != L'/') full += L'\\';
+        full += name;
+        out.push_back(wideToUtf8(full.c_str()));
+    }
+    if (!dir.empty()) {
+        m_lastFileDir = wideToUtf8(dir.c_str());
+        saveSettings();
+    }
+    return out;
 }
 
 void App::registerActions() {
@@ -1017,8 +1084,12 @@ void App::registerActions() {
         "onMenuSlots",
         "onMenuEditJson", "onMenuTheme", "onMenuThemeJson",
         "onMenuThemeLight", "onMenuThemeDark", "onMenuThemeLoad",
-        "onMenuCreateComponent", "onMenuEditComponent",
-        "onMenuInstanceProps", "onMenuDeleteComponent", "onMenuOptions",
+        "onMenuThemeExportPkg",
+        "onMenuCreateComponent", "onMenuEditComponent", "onMenuRenameComponent",
+        "onMenuInstanceProps", "onMenuDeleteComponent",
+        "onMenuImportComponentPkg", "onMenuExportSelectedComponentPkg",
+        "onMenuExportAllComponentPkg", "onMenuGenerateComponentMap",
+        "onMenuOptions",
         "onMenuFront", "onMenuBack", "onMenuMoveUp", "onMenuMoveDown",
         "onMenuZoom25", "onMenuZoom50", "onMenuZoom75", "onMenuZoom100",
         "onMenuZoom150", "onMenuZoom200",
@@ -1032,10 +1103,22 @@ void App::registerActions() {
     static const wchar_t* kJsonFilter =
         L"UICornerstone 布局 (*.json)\0*.json\0所有文件 (*.*)\0*.*\0";
     static const wchar_t* kThemeFilter =
-        L"主题 JSON (*.json)\0*.json\0所有文件 (*.*)\0*.*\0";
+        L"Cornerstone 主题包 (*.ctheme.json;*.json)\0*.ctheme.json;*.json\0主题 JSON (*.json)\0*.json\0所有文件 (*.*)\0*.*\0";
+    static const wchar_t* kThemePackageSaveFilter =
+        L"Cornerstone 主题包 (*.ctheme.json;*.json)\0*.ctheme.json;*.json\0所有文件 (*.*)\0*.*\0";
+    static const wchar_t* kComponentPackageFilter =
+        L"Cornerstone 组件包 (*.ccomp.json;*.json)\0*.ccomp.json;*.json\0所有文件 (*.*)\0*.*\0";
+    static const wchar_t* kComponentPackageSaveFilter =
+        L"Cornerstone 组件包 (*.ccomp.json;*.json)\0*.ccomp.json;*.json\0所有文件 (*.*)\0*.*\0";
+    static const wchar_t* kComponentMapSaveFilter =
+        L"Cornerstone 组件映射表 (*.ccompmap.json;*.json)\0*.ccompmap.json;*.json\0所有文件 (*.*)\0*.*\0";
     auto applyProjectTheme = [this](const std::string& path) {
         if (!m_canvas) return;
-        if (!m_canvas->ApplyThemeFile(path)) return;
+        if (!m_canvas->ApplyThemeFile(path)) {
+            const std::string msg = m_canvas->StatusHintText();
+            if (!msg.empty()) m_canvas->ShowMessageDialog(msg);
+            return;
+        }
         if (m_previewUi) {          // 预览已打开：重建预览以立即看到模板效果
             closePreviewWindow();
             openPreviewWindow();
@@ -1187,6 +1270,10 @@ void App::registerActions() {
             m_ui->RegisterAction(name, guard([this](Control) {
                 if (m_canvas) m_canvas->EditSelectedComponent();
             }));
+        } else if (std::string(name) == "onMenuRenameComponent") {
+            m_ui->RegisterAction(name, guard([this](Control) {
+                if (m_canvas) m_canvas->RenameSelectedComponent();
+            }));
         } else if (std::string(name) == "onMenuCreateComponent") {
             m_ui->RegisterAction(name, guard([this](Control) {
                 if (m_canvas) m_canvas->ShowCreateComponentDialog();   // 组件系统：选中控件 → 组件
@@ -1210,8 +1297,78 @@ void App::registerActions() {
         } else if (std::string(name) == "onMenuThemeLoad") {
             m_ui->RegisterAction(name, guard([this, applyProjectTheme](Control) {
                 if (!m_canvas) return;
-                const std::string p = chooseFileDialog(false, kThemeFilter, L"json", L"加载主题文件");
+                const std::string p = chooseFileDialog(false, kThemeFilter, L"json", L"导入主题包/主题文件");
                 if (!p.empty()) applyProjectTheme(p);
+            }));
+        } else if (std::string(name) == "onMenuThemeExportPkg") {
+            m_ui->RegisterAction(name, guard([this](Control) {
+                if (!m_canvas) return;
+                std::string initName = m_canvas->SuggestedConvertProjectName();
+                if (initName.empty()) initName = "MyProject";
+                initName += ".ctheme.json";
+                std::string p = chooseFileDialog(true, kThemePackageSaveFilter, nullptr,
+                                                 L"导出主题包", initName);
+                if (p.empty()) return;
+                p = ensureCompositeExt(std::move(p), ".ctheme.json");
+                if (!m_canvas->ExportThemePackage(p)) {
+                    const std::string msg = m_canvas->StatusHintText();
+                    if (!msg.empty()) m_canvas->ShowMessageDialog(msg);
+                }
+            }));
+        } else if (std::string(name) == "onMenuImportComponentPkg") {
+            m_ui->RegisterAction(name, guard([this](Control) {
+                if (!m_canvas) return;
+                const std::string p = chooseFileDialog(false, kComponentPackageFilter, L"json", L"导入组件包");
+                if (p.empty()) return;
+                if (!m_canvas->ImportComponentPackage(p)) {
+                    const std::string msg = m_canvas->StatusHintText();
+                    if (!msg.empty()) m_canvas->ShowMessageDialog(msg);
+                }
+            }));
+        } else if (std::string(name) == "onMenuExportSelectedComponentPkg") {
+            m_ui->RegisterAction(name, guard([this](Control) {
+                if (!m_canvas) return;
+                std::string initName = m_canvas->SuggestedConvertProjectName();
+                if (initName.empty()) initName = "MyProject";
+                initName += ".ccomp.json";
+                std::string p = chooseFileDialog(true, kComponentPackageSaveFilter, nullptr,
+                                                 L"导出选中组件包", initName);
+                if (p.empty()) return;
+                p = ensureCompositeExt(std::move(p), ".ccomp.json");
+                if (!m_canvas->ExportSelectedComponentPackage(p)) {
+                    const std::string msg = m_canvas->StatusHintText();
+                    if (!msg.empty()) m_canvas->ShowMessageDialog(msg);
+                }
+            }));
+        } else if (std::string(name) == "onMenuExportAllComponentPkg") {
+            m_ui->RegisterAction(name, guard([this](Control) {
+                if (!m_canvas) return;
+                std::string initName = m_canvas->SuggestedConvertProjectName();
+                if (initName.empty()) initName = "MyProject";
+                initName += ".ccomp.json";
+                std::string p = chooseFileDialog(true, kComponentPackageSaveFilter, nullptr,
+                                                 L"导出全部组件包", initName);
+                if (p.empty()) return;
+                p = ensureCompositeExt(std::move(p), ".ccomp.json");
+                if (!m_canvas->ExportComponentPackage(p)) {
+                    const std::string msg = m_canvas->StatusHintText();
+                    if (!msg.empty()) m_canvas->ShowMessageDialog(msg);
+                }
+            }));
+        } else if (std::string(name) == "onMenuGenerateComponentMap") {
+            m_ui->RegisterAction(name, guard([this](Control) {
+                if (!m_canvas) return;
+                const std::vector<std::string> pkgs =
+                    chooseFilesDialog(kComponentPackageFilter, L"选择要生成映射表的组件包（可多选）");
+                if (pkgs.empty()) return;
+                std::string initName = m_canvas->SuggestedConvertProjectName();
+                if (initName.empty()) initName = "MyProject";
+                initName += ".ccompmap.json";
+                std::string out = chooseFileDialog(true, kComponentMapSaveFilter, nullptr,
+                                                   L"保存组件映射表", initName);
+                if (out.empty()) return;
+                out = ensureCompositeExt(std::move(out), ".ccompmap.json");
+                m_canvas->ShowGenerateComponentMapDialog(pkgs, out);
             }));
         } else if (std::string(name) == "onMenuEditJson") {
             m_ui->RegisterAction(name, guard([this](Control) {
@@ -1265,7 +1422,7 @@ void App::setupCanvas() {
 
 // P0-105：控件树右键菜单（持久 ContextMenu；条目经 ContextMenuAddItemEx 绑定动作 ✗）
 void App::setupTreeContextMenu() {
-    m_treeMenu = m_ui->CreateContextMenu(0, 0, 220, 100);
+    m_treeMenu = m_ui->CreateContextMenu(0, 0, 220, 130);
     if (!m_treeMenu.IsValid()) return;
     auto addAct = [this](const char* cap, std::function<void()> fn) {
         Control item = m_ui->ContextMenuAddItemEx(m_treeMenu, cap);
@@ -1276,11 +1433,12 @@ void App::setupTreeContextMenu() {
     addAct(u8"上移", [this] { if (m_canvas) m_canvas->treeMoveInParent(-1); });
     addAct(u8"下移", [this] { if (m_canvas) m_canvas->treeMoveInParent(+1); });
     addAct(u8"移到画布根", [this] { if (m_canvas) m_canvas->treeMoveToRoot(); });
-    // C4：树中右键组件实例 → 编辑组件（用户直觉入口；非实例时提示 ✗）
+    // C4：树中右键组件实例 → 编辑/重命名组件（用户直觉入口；非实例时提示 ✗）
     addAct(u8"编辑组件…", [this] { if (m_canvas) m_canvas->EditSelectedComponent(); });
+    addAct(u8"重命名组件…", [this] { if (m_canvas) m_canvas->RenameSelectedComponent(); });
 
-    // C3：工具箱组件右键（编辑/删除定义 ✗）
-    m_toolboxMenu = m_ui->CreateContextMenu(0, 0, 220, 80);
+    // C3：工具箱组件右键（编辑/重命名/删除定义 ✗）
+    m_toolboxMenu = m_ui->CreateContextMenu(0, 0, 220, 112);
     if (m_toolboxMenu.IsValid()) {
         auto addTb = [this](const char* cap, std::function<void()> fn) {
             Control item = m_ui->ContextMenuAddItemEx(m_toolboxMenu, cap);
@@ -1293,6 +1451,10 @@ void App::setupTreeContextMenu() {
         addTb(u8"编辑组件…", [this] {
             if (m_canvas && !m_toolboxMenuTarget.empty())
                 m_canvas->EditComponentByName(m_toolboxMenuTarget);
+        });
+        addTb(u8"重命名组件…", [this] {
+            if (m_canvas && !m_toolboxMenuTarget.empty())
+                m_canvas->RenameComponentByName(m_toolboxMenuTarget);
         });
         addTb(u8"删除组件…", [this] {
             if (m_canvas && !m_toolboxMenuTarget.empty())
@@ -1313,15 +1475,15 @@ void App::bindToolbar() {
         });
     }
 
-    // 网格间距档位（10-200px——拖动/吸附随 SetGridCellSize 同步瓦片重建）
+    // 网格间距档位（5-200px——拖动/吸附随 SetGridCellSize 同步瓦片重建）
     auto gcCtl = m_ui->FindControl("cb_gridcell");
     if (gcCtl.IsValid()) {
         gcCtl.SetCallback(PropertyNames::kEventSelectionChanged, [this](const Event&) {
             m_canvas->SuppressCanvasClickThisFrame();   // 弹层项点击不误触画布
             auto gc = m_ui->FindControl("cb_gridcell");
             const int idx = gc.GetInt(PropertyNames::kSelectedIndex);
-            static const float kCells[] = { 10, 20, 25, 40, 50, 100, 200 };
-            if (idx >= 0 && idx < 7) m_canvas->SetGridCellSize(kCells[idx]);
+            static const float kCells[] = { 5, 10, 20, 25, 40, 50, 100, 200 };
+            if (idx >= 0 && idx < 8) m_canvas->SetGridCellSize(kCells[idx]);
         });
     }
 
@@ -1907,6 +2069,11 @@ void App::resumeExitConfirmIfSuspended() {
 
 void App::requestExit() {
     if (m_exitRequested) return;
+    if (m_canvas && m_canvas->IsEditingComponent()) {
+        // 组件编辑中先应用模板回画布（延迟到帧外 handleExitRequestFlags），再走统一退出确认
+        m_exitPendingComponentEdit = true;
+        return;
+    }
     if (!m_canvas || !hasAnyUnsavedChanges()) {
         m_exitRequested = true;
         return;
@@ -1933,6 +2100,21 @@ void App::requestExit() {
 }
 
 void App::handleExitRequestFlags() {
+    if (m_exitPendingComponentEdit) {
+        m_exitPendingComponentEdit = false;
+        // 先消费发起退出的宿主/引擎标志：模板根非法取消退出时也不再每帧重弹提示。
+        m_wndProcCloseRequested = false;
+        if (m_ui && m_ui->IsQuitRequested()) m_engineQuitHandled = true;
+        if (m_canvas && m_canvas->IsEditingComponent()) {
+            m_canvas->ExitComponentEdit(true);
+            if (m_canvas->IsEditingComponent()) {
+                std::printf("[App] exit canceled: component edit apply failed (template root invalid)\n");
+                return;
+            }
+        }
+        requestExit();
+        if (m_exitRequested) return;
+    }
     if (m_wndProcCloseRequested) {
         m_wndProcCloseRequested = false;
         requestExit();
@@ -3635,8 +3817,7 @@ void App::autoProbeTick(int frame, bool deadlineReached) {
                 fl.type = UI_EVENT_FOCUS_LOST;
                 m_ui->PushEvent(fl);
             }
-            m_autoFocusColorPicker.Destroy();
-            m_autoFocusColorPicker = Control();
+            DialogFocus::destroyControl(m_autoFocusColorPicker);
         }
         if (!ok) {
             autoProbeAbort("focus colorpicker redo");
@@ -3741,8 +3922,7 @@ void App::autoProbeTick(int frame, bool deadlineReached) {
             UIEvent fl{};
             fl.type = UI_EVENT_FOCUS_LOST;
             m_ui->PushEvent(fl);
-            m_autoFocusViewportColorPicker.Destroy();
-            m_autoFocusViewportColorPicker = Control();
+            DialogFocus::destroyControl(m_autoFocusViewportColorPicker);
         }
         if (!ok) {
             autoProbeAbort("focus viewport colorpicker redo");

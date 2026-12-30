@@ -13,11 +13,13 @@
 
 #include "Designer/ControlModel.h"
 #include "Designer/CodeSyntax.h"
+#include "Designer/ComponentPackageValidation.h"
 #include "Designer/DialogFocus.h"
 #include "Designer/DialogStyle.h"
 #include "Designer/SlotModel.h"
 #include "Designer/SourceTools.h"
 #include "Designer/EventGlue.h"
+#include "Designer/UnicodeNameCategories.h"
 
 #include "UICornerstone.h"
 #include "Control.h"
@@ -27,6 +29,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <fstream>
 #include <cctype>
 #include <cstring>
@@ -431,8 +434,7 @@ bool CanvasPane::Create(UICornerstone::UICornerstone& ui, Control canvasArea, fl
 }
 
 void CanvasPane::Destroy() {
-    if (m_grid.IsValid()) m_grid.Destroy();
-    m_grid = Control();
+    DialogFocus::destroyControl(m_grid);
     m_viewport.reset();   // 子视口共享 owner 后端，此处仅释放代理
     m_ui = nullptr;
     m_root = nullptr;
@@ -707,7 +709,7 @@ void CanvasPane::registerGridTile() {
 // 在子视口内创建网格 Image（scale-type=tile）。重建时先销毁旧图。
 void CanvasPane::createGridImage() {
     if (!m_viewport || !m_ui) return;
-    if (m_grid.IsValid()) { m_grid.Destroy(); m_grid = Control(); }
+    DialogFocus::destroyControl(m_grid);
     // rect=逻辑尺寸（bench scale=zoom 下÷zoom 抵消，drawRect 铺满视口物理区）；
     // 瓦片纹理按 cellPx=gridCell×zoom 物理密度生成（tile 几何平铺不缩放纹理）
     m_grid = m_viewport->CreateImage("provider:dc_canvas_grid", 0, 0,
@@ -953,7 +955,7 @@ void CanvasPane::onWheel(float scrollY) {
 }
 
 void CanvasPane::SetGridCellSize(float px) {
-    if (px < ConstDef::kSnapThreshold) px = ConstDef::kSnapThreshold;
+    if (px < ConstDef::kMinGridCell) px = ConstDef::kMinGridCell;
     if (px == m_gridCell) return;
     m_gridCell = px;
     rebuildGridTile();
@@ -1643,6 +1645,7 @@ void CanvasPane::setSelection(std::vector<std::string> ids) {
     const bool benchWas = m_benchSelected;
     m_benchSelected = false;   // 控件选择/清空 → 画布取消选中（互斥）
     if (norm == m_selIds && !benchWas) {
+        refreshStatusSelection();
         // 同 id 重选：选中控件可能已被原地重建（组件转换等 ✗）——手柄须重新指向当前 ctl，
         // 否则 HandleControl 持有已销毁对象 → 下一帧 Render 访问释放内存崩溃 ✗。
         if (!m_selectedId.empty()) {
@@ -1712,6 +1715,7 @@ void CanvasPane::setSelection(std::vector<std::string> ids) {
     }
     refreshEventPanel();
     applyStatePreview();   // P0-114：选中变化 → 恢复到新选中（跟随=不强制 ✗）
+    refreshStatusSelection();
     if (m_clickHandler) m_clickHandler(m_selectedId, 0, 0);
 }
 
@@ -1741,6 +1745,7 @@ void CanvasPane::selectBench() {
     }
     refreshEventPanel();
     applyStatePreview();   // P0-114：清选中 → 恢复旧目标 ✓
+    refreshStatusSelection();
     if (m_clickHandler) m_clickHandler(std::string(), 0, 0);
 }
 
@@ -1805,10 +1810,7 @@ void CanvasPane::updateSelOutlines() {
 // P2 框选：起框——重建面板（新控件追加到视口末尾=置顶；容器后放置也不会盖住框）
 // + 记录起点与并入模式。面板颜色/尺寸由 updateBand 首帧创建。
 void CanvasPane::beginBand(float cx, float cy, bool additive) {
-    if (m_bandRect.IsValid()) {
-        m_bandRect.Destroy();
-        m_bandRect = Control();
-    }
+    DialogFocus::destroyControl(m_bandRect);
     m_bandActive = true;
     m_bandAdditive = additive;
     m_bandSX = cx;
@@ -2669,7 +2671,7 @@ void CanvasPane::syncContextMenuItems(ControlModel& m, const nlohmann::json& old
         const UIRect cur = pc->ctl.GetRect();
         if (cur.w > 0.0f && cur.h > 0.0f)
             m.props.rect = SRect{ cur.x, cur.y, cur.w, cur.h };
-        pc->ctl.Destroy();
+        DialogFocus::destroyControl(pc->ctl);
     }
     const auto r = m.props.rect;
     pc->ctl = m_viewport->CreateContextMenu(r.x, r.y, r.w, r.h);
@@ -2720,7 +2722,7 @@ void CanvasPane::syncContextMenuItems(ControlModel& m, const nlohmann::json& old
                             g.kind = SlotGhostKind::ContextItem;
                             m_slotGhosts[m.props.id].push_back(std::move(g));
                         } else {
-                            ghost.Destroy();
+                            DialogFocus::destroyControl(ghost);
                         }
                     }
                 }
@@ -3749,9 +3751,7 @@ void CanvasPane::removePlacedSubtree(const std::string& rootId) {
     for (const auto& id : toRemove) clearSlotGhosts(id);
     for (auto rit = toRemove.rbegin(); rit != toRemove.rend(); ++rit) {
         if (PlacedControl* pc = placedById(*rit))
-            if (pc->ctl.IsValid()) {
-                pc->ctl.Destroy();
-            }
+            DialogFocus::destroyControl(pc->ctl);
         for (auto it = m_items.begin(); it != m_items.end(); ++it)
             if (it->model->props.id == *rit) { m_items.erase(it); break; }
         m_tooltipCallbacks.erase(*rit);
@@ -11787,6 +11787,9 @@ void CanvasPane::tickInput() {
         (m_idDlg.IsValid() && m_idDlg.GetBool(PropertyNames::kPopupVisible)) ||
         (m_exprDlg.IsValid() && m_exprDlg.GetBool(PropertyNames::kPopupVisible)) ||
         (m_slotDlg.IsValid() && m_slotDlg.GetBool(PropertyNames::kVisible)) ||
+        (m_compPartsDlg.IsValid() && m_compPartsDlg.GetBool(PropertyNames::kPopupVisible)) ||
+        (m_compRenameDlg.IsValid() && m_compRenameDlg.GetBool(PropertyNames::kPopupVisible)) ||
+        (m_mapDlg.IsValid() && m_mapDlg.GetBool(PropertyNames::kPopupVisible)) ||
         (m_benchDlg.IsValid() && m_benchDlg.GetBool(PropertyNames::kPopupVisible))) {
         m_mouseWasDown = down;
         return;
@@ -11801,8 +11804,7 @@ void CanvasPane::tickInput() {
             m_tabDragId.clear();
             m_tabDragFrom = m_tabDragTo = -1;
             if (m_tabDragGhost.IsValid()) {   // 拖动结束：销毁小图标
-                m_tabDragGhost.Destroy();
-                m_tabDragGhost = Control();
+                DialogFocus::destroyControl(m_tabDragGhost);
             }
         } else {
             const int to = tabItemIndexAt(m_tabDragId, cx, cy, /*clampToNearest=*/true);
@@ -11898,8 +11900,7 @@ void CanvasPane::tickInput() {
             }
         }
         if (!curOn && m_dragGhost.IsValid()) {
-            m_dragGhost.Destroy();
-            m_dragGhost = Control();
+            DialogFocus::destroyControl(m_dragGhost);
         }
     }
 
@@ -14223,9 +14224,7 @@ void CanvasPane::clearCanvas() {
     for (size_t i = 0; i < n; ++i) if (!seen[i]) dfs(i);   // 异常结构兜底（环/自父）
     for (auto rit = order.rbegin(); rit != order.rend(); ++rit) {   // 子先父后销毁 ✓
         PlacedControl& pc = m_items[*rit];
-        if (pc.ctl.IsValid()) {
-            pc.ctl.Destroy();
-        }
+        DialogFocus::destroyControl(pc.ctl);
         syncTreeRemove(pc.model->props.id);
     }
     m_items.clear();
@@ -17508,6 +17507,15 @@ bool CanvasPane::ImportLayout(const std::string& path) {
 
 // 前向声明：菜单路径解析（定义在事件面板区）
 static const nlohmann::json* menuItemAtPath(const nlohmann::json& menus, const std::string& path);
+
+namespace {
+// 设计 19 阶段 A/G 助手（定义位于文件后部；自测提前引用）
+bool isValidComponentName(const std::string& name, std::string* why = nullptr);
+const std::set<std::string>& builtinControlTypes();
+nlohmann::json defaultPackageMeta(const std::string& stem);
+bool readTextFileRaw(const std::string& path, std::string& out);
+bool writeTextFileRaw(const std::string& path, const std::string& text);
+}  // namespace
 
 // auto=2 自测：放置 → 保存 → 打开 → 导出 → 导入 往返校验（dir 为临时目录）
 bool CanvasPane::SelfTestIo(const std::string& dir) {
@@ -21180,7 +21188,7 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             check(h2.r == hover.r && h2.g == hover.g && h2.b == hover.b && h2.a == hover.a &&
                   p2.r == custom2.r && p2.g == custom2.g && p2.b == custom2.b && p2.a == custom2.a,
                   "color: explicit state survives normal change");
-            probe.Destroy();
+            DialogFocus::destroyControl(probe);
         } else {
             check(false, "color: probe create failed");
         }
@@ -21198,7 +21206,7 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             check(back.size() == longText.size() && back.front() == 'A' &&
                   back.back() == 'Z',
                   "P108: 8KB text readback");
-            ta.Destroy();
+            DialogFocus::destroyControl(ta);
         } else {
             check(false, "P108: probe create failed");
         }
@@ -21632,7 +21640,7 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             fl.type = UI_EVENT_FOCUS_LOST;
             m_ui->PushEvent(fl);
             pump();
-            cp.Destroy();
+            DialogFocus::destroyControl(cp);
             pump();
         }
         Control outer = m_ui->CreateEditBox(20, 500, 160, 30);
@@ -21644,8 +21652,11 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             testDlg.AddChild(inner);
             DialogFocus::registerDialogInputs(testDlg, {inner});
             testDlg.SetBool(PropertyNames::kCloseOnClickOutside, 0);
-            testDlg.SetCallback(PropertyNames::kEventClose, [this, testDlg](const Event&) {
-                DialogFocus::releaseAfterDialogClose(m_ui, testDlg);
+            const UIControlHandle testDlgHandle = testDlg.Handle();
+            testDlg.SetCallback(PropertyNames::kEventClose, [this, testDlgHandle](const Event&) {
+                if (!m_ui || !testDlgHandle) return;
+                Control dlg = m_ui->FromHandle(testDlgHandle);
+                DialogFocus::releaseAfterDialogClose(m_ui, dlg);
             });
             testDlg.SetBool(PropertyNames::kVisible, 0);
             outer.SetBool(PropertyNames::kVisible, 1);
@@ -21688,9 +21699,21 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             const bool cleared = !m_ui->GetFocusedEditInfo().IsEditControl();
             check(innerFocused && markedStale && cleared,
                   "cr26001: closing dialog clears owned input focus");
-            outer.Destroy();
-            testDlg.Destroy();
+            DialogFocus::destroyControl(inner);
+            DialogFocus::destroyControl(outer);
+            DialogFocus::destroyControl(testDlg);
             pump();
+            bool editReuseOk = true;
+            for (int i = 0; i < 16; ++i) {
+                Control e = m_ui ? m_ui->CreateEditBox(20, 500, 160, 30) : Control();
+                if (!e.IsValid() || m_ui->DebugValidateHandle(e) != 1) {
+                    editReuseOk = false;
+                    DialogFocus::destroyControl(e);
+                    break;
+                }
+                DialogFocus::destroyControl(e);
+            }
+            check(editReuseOk, "cr26001: destroyed dialog controls release handles for reuse");
         }
         // B1-1/B1-2：JSON prop_color 与子视口 ColorPicker 跟踪及隐藏 hex 焦点
         {
@@ -21733,11 +21756,33 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                 fl.type = UI_EVENT_FOCUS_LOST;
                 m_ui->PushEvent(fl);
                 pump();
-                vcp.Destroy();
+                DialogFocus::destroyControl(vcp);
                 pump();
             }
             NewProject();
         }
+    }
+
+    // 绑定句柄缓存：跟踪表不得继续强持有已销毁 ColorPicker，否则同地址新控件拿到失效包装
+    {
+        Control tracked = DialogFocus::createTrackedColorPicker(m_ui, 2000, 2000, 80, 30, "#11223344");
+        check(tracked.IsValid(), "handle-reuse: tracked picker created");
+        DialogFocus::untrackControl(tracked);
+        check(!DialogFocus::isColorPickerTracked(m_ui, tracked),
+              "handle-reuse: untrack clears picker tracking");
+        DialogFocus::destroyControl(tracked);
+        bool reuseOk = true;
+        for (int i = 0; i < 16; ++i) {
+            Control c = m_ui ? m_ui->CreateColorPicker(2000, 2000, 80, 30, "#AABBCCDD") : Control();
+            if (!c.IsValid() || m_ui->DebugValidateHandle(c) != 1 ||
+                c.GetString(PropertyNames::kColor) != "#AABBCCDD") {
+                reuseOk = false;
+                DialogFocus::destroyControl(c);
+                break;
+            }
+            DialogFocus::destroyControl(c);
+        }
+        check(reuseOk, "handle-reuse: destroyed tracked picker does not poison reused addresses");
     }
 
     // CR20261129003：属性面板「提示文本」行（schema 通用键 → 单行编辑 → 引擎/模型/保存）
@@ -23068,13 +23113,48 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
         check(m_compPartsDlg.IsValid() && m_compPartsChild.IsValid() &&
                   m_compPartsDraft.contains("title"),
               "m3: parts visual dialog");
+        check(m_compPartsList.IsValid() && m_compPartsListRows == 2,
+              "m3: parts declared list rows");
+        {
+            const UIRect lr = m_compPartsList.GetRect();
+            const float headerH = m_compPartsList.IsValid()
+                ? m_compPartsList.GetFloat(PropertyNames::kHeaderHeight) : 0.0f;
+            check(headerH >= 28.0f - 0.01f && lr.h >= 120.0f,
+                  "m3: parts list uses native clipped header");
+        }
+        int titleIdx = -1;
+        for (int i = 0; i < (int)m_compPartsChildIds.size(); ++i)
+            if (m_compPartsChildIds[(size_t)i] == titleId) titleIdx = i;
+        bool targetsSorted = true;
+        for (size_t i = 2; i < m_compPartsChildIds.size(); ++i)
+            if (m_compPartsChildIds[i - 1] > m_compPartsChildIds[i]) targetsSorted = false;
+        check(!m_compPartsChildIds.empty() && m_compPartsChildIds[0] == "$root" &&
+              titleIdx >= 1 && targetsSorted,
+              "m3: parts targets root-first sorted");
+        {
+            Control confirmBtn =
+                m_ui->FromHandle(m_compPartsDlg.GetPtr(PropertyNames::kConfirmButton));
+            Control cancelBtn =
+                m_ui->FromHandle(m_compPartsDlg.GetPtr(PropertyNames::kCancelButton));
+            auto rectOverlap = [](const UIRect& a, const UIRect& b) {
+                return a.x < b.x + b.w && b.x < a.x + a.w &&
+                       a.y < b.y + b.h && b.y < a.y + a.h;
+            };
+            check(m_compPartsSaveBtn.IsValid() && m_compPartsDelBtn.IsValid() &&
+                  confirmBtn.IsValid() && cancelBtn.IsValid() &&
+                  !rectOverlap(m_compPartsSaveBtn.GetRect(), confirmBtn.GetRect()) &&
+                  !rectOverlap(m_compPartsSaveBtn.GetRect(), cancelBtn.GetRect()) &&
+                  !rectOverlap(m_compPartsDelBtn.GetRect(), confirmBtn.GetRect()) &&
+                  !rectOverlap(m_compPartsDelBtn.GetRect(), cancelBtn.GetRect()),
+                  "m3: parts dialog custom buttons do not overlap built-in buttons");
+        }
         check(std::find(m_compPartsCheckFields.begin(), m_compPartsCheckFields.end(),
                         "shadow") != m_compPartsCheckFields.end() &&
                   std::find(m_compPartsCheckFields.begin(), m_compPartsCheckFields.end(),
                             "alignment") != m_compPartsCheckFields.end(),
               "m3: part field options include shadow");
         if (m_compPartsDlg.IsValid()) {
-            m_compPartsChild.SetInt(PropertyNames::kSelectedIndex, 1);   // 0=模板根；1=title
+            m_compPartsChild.SetInt(PropertyNames::kSelectedIndex, titleIdx);
             m_compPartsName.SetString(PropertyNames::kTextContent, "migratedTitle");
             saveComponentPartFromEditor();
             check(m_compPartsDraft.contains("migratedTitle") &&
@@ -23082,11 +23162,16 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                   "m3: visual part save/migrate");
             m_compPartsDraft["old"] = { { "id", "gone" }, { "schema", "label" },
                                         { "include", { "caption" } } };
-            refreshComponentPartSummary();
-            check(m_compPartsSummary.GetString(PropertyNames::kCaption).find(
-                      u8"目标缺失") != std::string::npos,
-                  "m3: orphan part diagnostic");
-            m_compPartsChild.SetInt(PropertyNames::kSelectedIndex, 1);
+            refreshComponentPartsList();
+            bool orphanListed = false;
+            for (int r = 0; r < m_compPartsListRows; ++r)
+                for (int c = 0; c < 3; ++c)
+                    if (m_ui->ListViewGetCellText(m_compPartsList, r, c).find(
+                            u8"目标缺失") != std::string::npos)
+                        orphanListed = true;
+            check(orphanListed && m_compPartsListRows == 3,
+                  "m3: orphan part diagnostic in declared list");
+            m_compPartsChild.SetInt(PropertyNames::kSelectedIndex, titleIdx);
             m_compPartsName.SetString(PropertyNames::kTextContent, "old");
             saveComponentPartFromEditor();
             check(m_compPartsDraft["old"].value("id", "") == titleId,
@@ -23183,6 +23268,18 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                 if (it == m_rowPool.end() || !it->second.IsValid() ||
                     it->second.GetString(PropertyNames::kColor).empty())
                     m3States = false;
+                if (!m3States) {
+                    const nlohmann::json cp = m_components.contains("PartComp")
+                        ? m_components["PartComp"].value("parts", nlohmann::json::object())
+                        : nlohmann::json::object();
+                    std::printf("  [diag m3] state=%s found=%d valid=%d color='%s' parts=%s\n",
+                                st, it != m_rowPool.end() ? 1 : 0,
+                                (it != m_rowPool.end() && it->second.IsValid()) ? 1 : 0,
+                                (it != m_rowPool.end() && it->second.IsValid())
+                                    ? it->second.GetString(PropertyNames::kColor).c_str() : "",
+                                cp.dump().c_str());
+                    break;
+                }
             }
             check(m3States, "m3: part color state rows present");
             {
@@ -23654,9 +23751,14 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                       m_compPartsChildTypes[1] == "A",
                   "m4: parts selector includes root + component children");
             m_compPartsChild.SetInt(PropertyNames::kSelectedIndex, 1);   // 组件目标
-            if (!m_compPartsChecks.empty())
-                check(!m_compPartsChecks[0].GetBool(PropertyNames::kEnabled),
-                      "m4: component target fields disabled");
+            if (!m_compPartsChecks.empty()) {
+                bool anyFieldVisible = false;
+                for (const auto& cb : m_compPartsChecks)
+                    if (cb.GetBool(PropertyNames::kVisible)) anyFieldVisible = true;
+                check(!m_compPartsChecks[0].GetBool(PropertyNames::kEnabled) &&
+                      !anyFieldVisible,
+                      "m4: component target fields disabled and hidden");
+            }
             m_compPartsName.SetString(PropertyNames::kTextContent, "a1");
             saveComponentPartFromEditor();
             check(m_compPartsDraft.contains("a1") &&
@@ -24102,11 +24204,21 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                       std::fabs(gshp->ctl.GetFloat("line-width") - 3.0f) < 0.01f,
                   "cr15001: shape ghost fill/line-width replay");
             PlacedControl* gcp = ghostOf("color-picker");
-            check(gcp && gcp->ctl.IsValid() &&
+            const bool gcpOk = gcp && gcp->ctl.IsValid() &&
                       colorIs(gcp->ctl.GetColor("closed-text"), 0xFF, 0xEE, 0xDD) &&
                       gcp->ctl.GetInt("closed-font-size") == 14 &&
-                      gcp->ctl.GetBool("allow-expression"),
-                  "cr15001: color-picker ghost runtimeKey/color replay");
+                      gcp->ctl.GetBool("allow-expression");
+            if (!gcpOk) {
+                const UIColor c = (gcp && gcp->ctl.IsValid())
+                    ? gcp->ctl.GetColor("closed-text") : UIColor{0, 0, 0, 0};
+                std::printf("  [diag cr15001] gcp=%d valid=%d rgb=%u,%u,%u fs=%d expr=%d\n",
+                            gcp ? 1 : 0,
+                            (gcp && gcp->ctl.IsValid()) ? 1 : 0,
+                            (unsigned)c.r, (unsigned)c.g, (unsigned)c.b,
+                            (gcp && gcp->ctl.IsValid()) ? gcp->ctl.GetInt("closed-font-size") : -1,
+                            (gcp && gcp->ctl.IsValid()) ? gcp->ctl.GetBool("allow-expression") : -1);
+            }
+            check(gcpOk, "cr15001: color-picker ghost runtimeKey/color replay");
             PlacedControl* gimg = ghostOf("image");
             check(gimg && gimg->ctl.IsValid() &&
                       gimg->ctl.GetInt("alpha") == 128 &&
@@ -27871,6 +27983,1609 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             if (m_msgDlg.IsValid()) m_msgDlg.SetBool(PropertyNames::kVisible, 0);
         }
 
+        // 设计 19 阶段 A/G：名称白名单、主题包、组件包导出/导入/冲突改名、映射表生成
+        {
+            auto wfile = [&](const std::string& name, const std::string& content) {
+                return writeTextFileRaw(dir + "/" + name, content);
+            };
+            auto wjson = [&](const std::string& name, const nlohmann::json& j) {
+                return writeTextFileRaw(dir + "/" + name, j.dump(2));
+            };
+            auto rjson = [&](const std::string& name, nlohmann::json& out) {
+                std::string tx;
+                if (!readTextFileRaw(dir + "/" + name, tx)) return false;
+                out = nlohmann::json::parse(tx, nullptr, false);
+                return !out.is_discarded();
+            };
+            auto fexists = [&](const std::string& name) {
+                std::error_code ec;
+                return std::filesystem::exists(utf8Path(dir + "/" + name), ec);
+            };
+            // —— 名称白名单边界正负例（design/19 §5.2，与引擎共享口径）——
+            {
+                bool validOk = true;
+                for (const char* ok : { "Card", "A", "0", "_", "-", "A-Z_a-z-0-9", u8"卡片_1",
+                                        "A\xCC\x81", "menu-item" })
+                    if (!isValidComponentName(ok)) validOk = false;
+                check(validOk, "d19 name: valid ASCII/Unicode/L-N-M examples accepted");
+                bool invalidOk = true;
+                for (const char* bad : { "", "A B", "A.B", "A__B", "A$B", "A@B", "A#B", "A+B",
+                                         "A%B", "A&B", "A(B)", "A[B]", "A{B}", "A!B", "A?B",
+                                         "A,B", "A;B", "A=B", "A:B", "A/B", "A\\B", "A\"B",
+                                         "A'B", "A\tB", "A\nB", "\xEF\xBC\x81", "\xF0\x9F\x98\x80" })
+                    if (isValidComponentName(bad)) invalidOk = false;
+                check(invalidOk, "d19 name: ASCII punctuation/space/emoji/fullwidth rejected");
+                bool utf8Bad = !isValidComponentName(std::string("\xC0\xAF", 2)) &&
+                               !isValidComponentName(std::string("\xED\xA0\x80", 3)) &&
+                               !isValidComponentName(std::string("\xF4\x90\x80\x80", 4)) &&
+                               !isValidComponentName(std::string("A\xFF", 2));
+                check(utf8Bad, "d19 name: invalid/overlong/surrogate/out-of-range UTF-8 rejected");
+                check(isValidComponentName(std::string(64, 'a')) &&
+                      !isValidComponentName(std::string(65, 'a')),
+                      "d19 name: 64/65 codepoint boundary");
+                bool builtinRejected = true;
+                for (const auto& b : builtinControlTypes())
+                    if (isValidComponentName(b)) builtinRejected = false;
+                check(builtinRejected && !isValidComponentName("image-button"),
+                      "d19 name: builtin control types and image-button alias rejected");
+            }
+            // —— 主题包导出/导入/拒绝/撤销 ——
+            NewProject();
+            const nlohmann::json themeOriginal = {
+                { "variables", { { "--primary", "#112233FF" } } },
+                { "styles", nlohmann::json::array({
+                    { { "selector", "button" },
+                      { "declarations", { { "background", "var(--primary)" } } } } }) },
+                { "fonts", nlohmann::json::object() },
+                { "colors", nlohmann::json::object() },
+                { "x-unknown", { { "keep", true }, { "n", 7 } } },
+            };
+            m_theme = themeOriginal;
+            const std::string themePkgPath = dir + "/selftest_d19_theme.ctheme.json";
+            check(ExportThemePackage(themePkgPath), "d19 theme: export package");
+            nlohmann::json themePkgFile;
+            check(rjson("selftest_d19_theme.ctheme.json", themePkgFile), "d19 theme: package json");
+            check(themePkgFile.value("format", "") == "cornerstone.theme" &&
+                  themePkgFile.value("version", 0) == 1 &&
+                  themePkgFile.contains("meta") && themePkgFile["meta"].is_object() &&
+                  themePkgFile["meta"].value("id", "") == "selftest_d19_theme" &&
+                  themePkgFile["meta"].value("name", "") == "selftest_d19_theme" &&
+                  themePkgFile["meta"].value("version", "") == "1.0.0" &&
+                  themePkgFile.value("theme", nlohmann::json()) == themeOriginal,
+                  "d19 theme: package format/meta/theme preserved");
+            m_theme = nlohmann::json::object();
+            check(!ExportThemePackage(dir + "/selftest_d19_empty_theme.ctheme.json"),
+                  "d19 theme: empty project theme export rejected");
+            check(!fexists("selftest_d19_empty_theme.ctheme.json"),
+                  "d19 theme: rejected export creates no file");
+            m_theme = nlohmann::json::object();
+            resetUndo();
+            check(ApplyThemeFile(themePkgPath), "d19 theme: import package");
+            check(m_theme == themeOriginal, "d19 theme: imported theme equal + unknown fields kept");
+            check(Undo() && m_theme.empty(), "d19 theme: import undo restores prior theme");
+            check(Redo() && m_theme == themeOriginal, "d19 theme: import redo restores package theme");
+            m_theme = themeOriginal;
+            // 拒绝用例：每次保持 m_theme 不变
+            struct ThemeBad { const char* label; std::string content; };
+            const nlohmann::json baseThemePkg = {
+                { "format", "cornerstone.theme" }, { "version", 1 },
+                { "meta", defaultPackageMeta("bad") }, { "theme", themeOriginal },
+            };
+            std::vector<ThemeBad> themeBads;
+            {
+                nlohmann::json j = baseThemePkg; j["version"] = 2;
+                themeBads.push_back({ "d19 theme: reject version 2", j.dump() });
+                j = baseThemePkg; j["version"] = 1.0;
+                themeBads.push_back({ "d19 theme: reject float version", j.dump() });
+                j = baseThemePkg; j["version"] = "1";
+                themeBads.push_back({ "d19 theme: reject string version", j.dump() });
+                j = baseThemePkg; j["meta"] = "x";
+                themeBads.push_back({ "d19 theme: reject non-object meta", j.dump() });
+                j = baseThemePkg; j["meta"]["id"] = 1;
+                themeBads.push_back({ "d19 theme: reject non-string meta.id", j.dump() });
+                j = baseThemePkg; j["meta"]["version"] = 2;
+                themeBads.push_back({ "d19 theme: reject non-string meta.version", j.dump() });
+                j = baseThemePkg; j["theme"] = nlohmann::json::array();
+                themeBads.push_back({ "d19 theme: reject non-object theme", j.dump() });
+                j = baseThemePkg; j.erase("theme");
+                themeBads.push_back({ "d19 theme: reject missing theme", j.dump() });
+                j = baseThemePkg; j["format"] = "cornerstone.components";
+                themeBads.push_back({ "d19 theme: reject components package", j.dump() });
+                j = baseThemePkg; j["format"] = "other.format";
+                themeBads.push_back({ "d19 theme: reject unknown format", j.dump() });
+                themeBads.push_back({ "d19 theme: reject invalid JSON", "{not json" });
+            }
+            int tbIdx = 0;
+            for (const auto& tb : themeBads) {
+                const std::string bn = "selftest_d19_theme_bad" + std::to_string(tbIdx++) + ".json";
+                wfile(bn, tb.content);
+                const nlohmann::json before = m_theme;
+                check(!ApplyThemeFile(dir + "/" + bn), tb.label);
+                check(m_theme == before, "d19 theme: rejection leaves theme unchanged");
+            }
+            // 旧直接主题对象 / 旧布局 theme 字段兼容
+            wfile("selftest_d19_theme_legacy.json",
+                  R"({"fonts":{},"colors":{"background":"#112233FF"},"x-old":true})");
+            check(ApplyThemeFile(dir + "/selftest_d19_theme_legacy.json") &&
+                  m_theme.value("x-old", false) &&
+                  m_theme["colors"].value("background", "") == "#112233FF",
+                  "d19 theme: legacy direct theme object accepted");
+            wfile("selftest_d19_theme_layout.json",
+                  R"({"controls":[],"theme":{"colors":{"text":"#FFFFFFFF"}}})");
+            check(ApplyThemeFile(dir + "/selftest_d19_theme_layout.json") &&
+                  m_theme["colors"].value("text", "") == "#FFFFFFFF",
+                  "d19 theme: legacy layout theme field accepted");
+
+            // —— 组件包导出/导入/校验/冲突改名/槽字段重映射 ——
+            const nlohmann::json defLeaf = nlohmann::json::parse(R"JSON({
+              "props": { "title": { "type": "string" } },
+              "parts": { "btn1": { "id": "btn1", "schema": "button",
+                "include": ["caption"], "propertyMap": { "shadow.blur": "text-shadow-blur" } } },
+              "template": { "type": "panel", "id": "root", "layout": { "type": "h-flow" }, "children": [
+                { "type": "button", "id": "btn1", "caption": "OK" }
+              ] }
+            })JSON");
+            const nlohmann::json defCard = nlohmann::json::parse(R"JSON({
+              "props": { "caption": { "type": "string" } },
+              "parts": { "leaf1": { "id": "leaf1", "schema": "Leaf" } },
+              "template": { "type": "panel", "id": "root", "children": [
+                { "type": "Leaf", "id": "leaf1", "parts": { "btn1": { "caption": "{{caption}}" } } }
+              ] }
+            })JSON");
+            const nlohmann::json defSlotHost = nlohmann::json::parse(R"JSON({
+              "props": {},
+              "template": {
+                "type": "panel", "id": "root", "layout": { "type": "v-flow" },
+                "context-menu": { "items": [
+                  { "type": "separator" },
+                  { "caption": "Inline", "leadingControl": { "type": "Leaf", "id": "inlineMenuLead" } }
+                ] },
+                "children": [
+                  { "type": "menu-bar", "id": "menu1", "menus": [ { "caption": "M", "items": [
+                    { "type": "separator" },
+                    { "caption": "Go", "leadingControl": { "type": "Leaf", "id": "slotMenuLead" } },
+                    { "caption": "Sub", "items": [
+                      { "caption": "Deep", "leadingControl": { "type": "Leaf", "id": "menuDeepLead" } } ] }
+                  ] } ] },
+                  { "type": "tab-control", "id": "tabs1", "tabs": [ {
+                    "title": "T", "trailingControl": { "type": "Leaf", "id": "slotTrail" },
+                    "page": { "type": "panel", "id": "tabPage", "children": [
+                      { "type": "Card", "id": "cardInPage" } ] } } ] },
+                  { "type": "list-view", "id": "list1",
+                    "columns": [ { "title": "C", "leadingControl": { "type": "Leaf", "id": "colLead" } } ],
+                    "rows": [ { "id": "r0", "cells": ["a"],
+                      "leadingControl": { "type": "Leaf", "id": "rowLead" },
+                      "cellControls": [ { "col": 0, "layout": "fill",
+                        "control": { "type": "Leaf", "id": "cellLead" } } ] } ] },
+                  { "type": "tree-view", "id": "tree1", "items": [
+                    { "id": "n1", "label": "N",
+                      "leadingControl": { "type": "Leaf", "id": "treeLead" },
+                      "editorControl": { "type": "Leaf", "id": "treeEdit" },
+                      "children": [ { "id": "n2", "label": "N2",
+                        "leadingControl": { "type": "Leaf", "id": "treeChildLead" } } ] } ] },
+                  { "type": "status-bar", "id": "status1", "items": [
+                    { "text": "ok", "leadingControl": { "type": "Leaf", "id": "statusLead" } },
+                    { "text": "menu", "menu": { "items": [
+                      { "caption": "S", "leadingControl": { "type": "Leaf", "id": "statusMenuLead" } } ] } }
+                  ] },
+                  { "type": "image", "id": "img1", "source": "assets/pic.png" }
+                ]
+              }
+            })JSON");
+            auto mkSimple = [](const std::string& cap) {
+                return nlohmann::json{
+                    { "props", nlohmann::json::object() },
+                    { "template", {
+                        { "type", "panel" }, { "id", "root" }, { "children", nlohmann::json::array({
+                            { { "type", "label" }, { "id", "lbl" }, { "caption", cap } } }) } } },
+                };
+            };
+            nlohmann::json baseComps = nlohmann::json::object();
+            baseComps["Leaf"] = defLeaf;
+            baseComps["Card"] = defCard;
+            baseComps["SlotHost"] = defSlotHost;
+            baseComps["Unrelated"] = mkSimple("other");
+            NewProject();
+            m_components = baseComps;
+            syncToolboxComponents();
+            const std::string allPkgPath = dir + "/selftest_d19_all.ccomp.json";
+            check(ExportComponentPackage(allPkgPath), "d19 comp: export all package");
+            nlohmann::json allPkg;
+            check(rjson("selftest_d19_all.ccomp.json", allPkg), "d19 comp: export file json");
+            check(allPkg.value("format", "") == "cornerstone.components" &&
+                  allPkg.value("version", 0) == 1 &&
+                  allPkg["meta"].value("id", "") == "selftest_d19_all" &&
+                  allPkg["meta"].value("name", "") == "selftest_d19_all" &&
+                  allPkg["meta"].value("version", "") == "1.0.0" &&
+                  allPkg["components"] == baseComps,
+                  "d19 comp: all package content/meta correct");
+            check(EnterComponentEdit("SlotHost"), "d19 comp: enter edit for selected export");
+            const std::string selPkgPath = dir + "/selftest_d19_sel.ccomp.json";
+            check(ExportSelectedComponentPackage(selPkgPath), "d19 comp: export selected closure");
+            nlohmann::json selPkg;
+            check(rjson("selftest_d19_sel.ccomp.json", selPkg) &&
+                  selPkg["components"].size() == 3 &&
+                  selPkg["components"].contains("Leaf") &&
+                  selPkg["components"].contains("Card") &&
+                  selPkg["components"].contains("SlotHost") &&
+                  !selPkg["components"].contains("Unrelated"),
+                  "d19 comp: selected export carries dependency closure only");
+            ExitComponentEdit(false);
+            // 组件编辑模式下导出必须使用当前正在编辑的模板，而非旧 m_components 定义
+            {
+                NewProject();
+                m_components = baseComps;
+                syncToolboxComponents();
+                bool edited = false;
+                check(EnterComponentEdit("Leaf"), "d19 comp: enter edit for template export");
+                for (auto& it : m_items)
+                    if (it.model && it.model->props.type == "button") {
+                        it.model->props.extended["caption"] = "EDITED";
+                        edited = true;
+                        break;
+                    }
+                const std::string editPkgPath = dir + "/selftest_d19_edit_export.ccomp.json";
+                nlohmann::json editPkg;
+                check(edited && ExportSelectedComponentPackage(editPkgPath) &&
+                      rjson("selftest_d19_edit_export.ccomp.json", editPkg) &&
+                      editPkg["components"]["Leaf"]["template"]["children"][0]
+                              .value("caption", "") == "EDITED",
+                      "d19 comp: edit-mode selected export uses current template");
+                ExitComponentEdit(false);
+            }
+            // 导出拒绝：空集合/非法名/非 Panel 根/props/parts/外部类型/成环；失败不落盘
+            NewProject();
+            check(!ExportComponentPackage(dir + "/selftest_d19_bad_empty.ccomp.json") &&
+                  !fexists("selftest_d19_bad_empty.ccomp.json"),
+                  "d19 comp: empty component export rejected");
+            auto resetSeed = [&]() {
+                m_components = baseComps;
+            };
+            {
+                resetSeed();
+                m_components["Bad.Name"] = mkSimple("x");
+                check(!ExportComponentPackage(dir + "/selftest_d19_bad_name.ccomp.json") &&
+                      !fexists("selftest_d19_bad_name.ccomp.json"),
+                      "d19 comp: export invalid component name rejected");
+                resetSeed();
+                nlohmann::json badRoot = mkSimple("x");
+                badRoot["template"]["type"] = "button";
+                m_components["BadRoot"] = badRoot;
+                check(!ExportComponentPackage(dir + "/selftest_d19_bad_root.ccomp.json"),
+                      "d19 comp: export non-panel root rejected");
+                resetSeed();
+                nlohmann::json badProps = mkSimple("x");
+                badProps["props"]["bad"] = { { "type", "color" } };
+                m_components["BadProps"] = badProps;
+                check(!ExportComponentPackage(dir + "/selftest_d19_bad_props.ccomp.json"),
+                      "d19 comp: export invalid props rejected");
+                resetSeed();
+                nlohmann::json badParts = mkSimple("x");
+                badParts["parts"] = { { "p", { { "id", "nope" }, { "schema", "button" } } } };
+                m_components["BadParts"] = badParts;
+                check(!ExportComponentPackage(dir + "/selftest_d19_bad_parts.ccomp.json"),
+                      "d19 comp: export invalid parts rejected");
+                resetSeed();
+                nlohmann::json badType = mkSimple("x");
+                badType["template"]["children"].push_back(
+                    { { "type", "plugin-widget" }, { "id", "p1" } });
+                m_components["BadType"] = badType;
+                check(!ExportComponentPackage(dir + "/selftest_d19_bad_type.ccomp.json"),
+                      "d19 comp: export plugin/unknown type rejected");
+                resetSeed();
+                m_components["A"] = nlohmann::json::parse(
+                    R"({"template":{"type":"panel","id":"r","children":[{"type":"B","id":"b"}]}})");
+                m_components["B"] = nlohmann::json::parse(
+                    R"({"template":{"type":"panel","id":"r","children":[{"type":"A","id":"a"}]}})");
+                check(!ExportComponentPackage(dir + "/selftest_d19_cycle.ccomp.json"),
+                      "d19 comp: export dependency cycle rejected");
+                resetSeed();
+                m_components["SelfRef"] = nlohmann::json::parse(
+                    R"({"template":{"type":"panel","id":"r","children":[{"type":"SelfRef","id":"s"}]}})");
+                check(!ExportComponentPackage(dir + "/selftest_d19_selfref.ccomp.json"),
+                      "d19 comp: export self reference rejected");
+                resetSeed();
+                nlohmann::json corruptLeaf = mkSimple("bad");
+                corruptLeaf["props"]["bad"] = { { "type", "color" } };
+                m_components["Leaf"] = corruptLeaf;
+                const bool editOk = EnterComponentEdit("SlotHost");
+                const bool selBadOk = !ExportSelectedComponentPackage(
+                    dir + "/selftest_d19_sel_bad.ccomp.json");
+                if (editOk) ExitComponentEdit(false);
+                check(editOk && selBadOk && !fexists("selftest_d19_sel_bad.ccomp.json"),
+                      "d19 comp: selected export rejects invalid dependency in closure");
+            }
+            // 导入标准包（含幂等/撤销）/旧布局 components 兼容
+            NewProject();
+            resetUndo();
+            check(ImportComponentPackage(allPkgPath), "d19 comp: import standard package");
+            check(m_components == baseComps, "d19 comp: imported definitions equal package");
+            check(Undo() && !m_components.contains("Leaf"),
+                  "d19 comp: import undo removes imported components");
+            check(Redo() && m_components == baseComps,
+                  "d19 comp: import redo restores imported components");
+            check(ImportComponentPackage(allPkgPath) && m_components == baseComps,
+                  "d19 comp: idempotent import keeps definitions");
+            check(m_ui->TreeViewSelectNode(m_toolboxTree, "Leaf") &&
+                  m_ui->TreeViewGetSelectedId(m_toolboxTree) == "Leaf",
+                  "d19 comp: import refreshes toolbox component group");
+            {
+                const nlohmann::json legacy = nlohmann::json::parse(R"JSON({
+                  "viewport": { "width": 320, "height": 200 },
+                  "components": {
+                    "LegacyUsesCard": { "template": { "type": "panel", "id": "r",
+                      "children": [ { "type": "Card", "id": "c1" } ] } }
+                  }
+                })JSON");
+                wjson("selftest_d19_legacy.ccomp.json", legacy);
+                check(ImportComponentPackage(dir + "/selftest_d19_legacy.ccomp.json") &&
+                      m_components.contains("LegacyUsesCard"),
+                      "d19 comp: legacy layout components import allows project refs");
+                nlohmann::json legacyBad = legacy;
+                legacyBad["components"] = {
+                    { "Card.V2", { { "template", { { "type", "panel" }, { "id", "r" } } } } }
+                };
+                wjson("selftest_d19_legacy_bad.ccomp.json", legacyBad);
+                check(!ImportComponentPackage(dir + "/selftest_d19_legacy_bad.ccomp.json") &&
+                      !m_components.contains("Card.V2"),
+                      "d19 comp: legacy import rejects invalid legacy name");
+                nlohmann::json legacyBadMeta = legacy;
+                legacyBadMeta["meta"] = "x";
+                wjson("selftest_d19_legacy_badmeta.ccomp.json", legacyBadMeta);
+                const nlohmann::json beforeBadMeta = m_components;
+                check(!ImportComponentPackage(dir + "/selftest_d19_legacy_badmeta.ccomp.json") &&
+                      m_components == beforeBadMeta,
+                      "d19 comp: legacy import rejects non-object meta");
+            }
+            // 标准包校验拒绝（不修改当前工程）
+            {
+                auto mkPkg = [](const nlohmann::json& comps) {
+                    return nlohmann::json{
+                        { "format", "cornerstone.components" }, { "version", 1 },
+                        { "meta", defaultPackageMeta("reject") }, { "components", comps } };
+                };
+                const nlohmann::json simple = mkSimple("ok");
+                std::vector<std::pair<std::string, std::string>> badPkgs;
+                auto addBad = [&](const char* label, const nlohmann::json& pkg) {
+                    badPkgs.push_back({ label, pkg.dump() });
+                };
+                nlohmann::json p = mkPkg({ { "Good", simple } });
+                p["version"] = 2; addBad("d19 reject: package version 2", p);
+                p = mkPkg({ { "Good", simple } }); p["version"] = 1.0;
+                addBad("d19 reject: package float version", p);
+                p = mkPkg({ { "Good", simple } }); p["version"] = "1";
+                addBad("d19 reject: package string version", p);
+                p = mkPkg({ { "Good", simple } }); p["meta"] = "x";
+                addBad("d19 reject: package meta non-object", p);
+                p = mkPkg({ { "Good", simple } }); p["meta"]["id"] = 1;
+                addBad("d19 reject: package meta.id non-string", p);
+                p = mkPkg({ { "Good", simple } }); p["meta"]["version"] = 2;
+                addBad("d19 reject: package meta.version non-string", p);
+                addBad("d19 reject: empty components", mkPkg(nlohmann::json::object()));
+                p = mkPkg({ { "Bad.Name", simple } });
+                addBad("d19 reject: invalid component name dot", p);
+                p = mkPkg({ { "panel", simple } });
+                addBad("d19 reject: builtin component name", p);
+                p = mkPkg({ { "A__B", simple } });
+                addBad("d19 reject: double underscore name", p);
+                p = mkPkg({ { std::string(65, 'a'), simple } });
+                addBad("d19 reject: 65-codepoint name", p);
+                nlohmann::json badRoot = simple; badRoot["template"]["type"] = "button";
+                p = mkPkg({ { "BadRoot", badRoot } });
+                addBad("d19 reject: non-panel template root", p);
+                p = mkPkg({ { "NoTemplate", nlohmann::json::object() } });
+                addBad("d19 reject: missing template", p);
+                nlohmann::json badProps = simple;
+                badProps["props"] = { { "p", { { "type", "color" } } } };
+                p = mkPkg({ { "BadProps", badProps } });
+                addBad("d19 reject: invalid props type", p);
+                nlohmann::json badParts = simple;
+                badParts["parts"] = { { "p", { { "id", "lbl" }, { "schema", "label" },
+                    { "include", { "nope" } } } } };
+                p = mkPkg({ { "BadParts", badParts } });
+                addBad("d19 reject: invalid part include field", p);
+                nlohmann::json dupPart = simple;
+                dupPart["parts"] = {
+                    { "p1", { { "id", "lbl" }, { "schema", "label" } } },
+                    { "p2", { { "id", "lbl" }, { "schema", "label" } } } };
+                p = mkPkg({ { "DupPart", dupPart } });
+                addBad("d19 reject: duplicate part target id", p);
+                nlohmann::json rootChild = simple;
+                rootChild["template"]["children"][0]["id"] = "$root";
+                p = mkPkg({ { "RootChild", rootChild } });
+                addBad("d19 reject: direct child id $root", p);
+                nlohmann::json badLeafParts = simple;
+                badLeafParts["parts"] = { { "p", { { "id", "lbl" }, { "schema", "label" },
+                    { "parts", nlohmann::json::object() } } } };
+                p = mkPkg({ { "LeafParts", badLeafParts } });
+                addBad("d19 reject: leaf part with parts", p);
+                nlohmann::json unknownRef = simple;
+                unknownRef["template"]["children"].push_back(
+                    { { "type", "ExternalComp" }, { "id", "e1" } });
+                p = mkPkg({ { "UsesExternal", unknownRef } });
+                addBad("d19 reject: non-self-contained external ref", p);
+                nlohmann::json slotUnknown = simple;
+                slotUnknown["template"]["children"].push_back(
+                    { { "type", "menu-bar" }, { "id", "m1" }, { "menus", nlohmann::json::array({
+                        { { "caption", "M" }, { "items", nlohmann::json::array({
+                            { { "caption", "X" }, { "leadingControl",
+                              { { "type", "ExternalComp" }, { "id", "sl" } } } } }) } } }) } });
+                p = mkPkg({ { "SlotExternal", slotUnknown } });
+                addBad("d19 reject: slot external ref", p);
+                p = mkPkg({ { "SelfA", nlohmann::json::parse(
+                    R"({"template":{"type":"panel","id":"r","children":[{"type":"SelfA","id":"a"}]}})") } });
+                addBad("d19 reject: template self cycle", p);
+                p = mkPkg({
+                    { "CycA", nlohmann::json::parse(
+                        R"({"template":{"type":"panel","id":"r","children":[{"type":"CycB","id":"b"}]}})") },
+                    { "CycB", nlohmann::json::parse(
+                        R"({"template":{"type":"panel","id":"r","children":[{"type":"CycA","id":"a"}]}})") } });
+                addBad("d19 reject: template two-node cycle", p);
+                p = mkPkg({ { "UsesProject", nlohmann::json::parse(
+                    R"({"template":{"type":"panel","id":"r","children":[{"type":"Card","id":"c"}]}})") } });
+                addBad("d19 reject: standard package referencing current project", p);
+                nlohmann::json partIdNum = simple;
+                partIdNum["parts"] = { { "p", { { "id", 1 }, { "schema", "label" } } } };
+                p = mkPkg({ { "PartIdNum", partIdNum } });
+                addBad("d19 reject: non-string part id", p);
+                nlohmann::json partSchemaNum = simple;
+                partSchemaNum["parts"] = { { "p", { { "id", "lbl" }, { "schema", 2 } } } };
+                p = mkPkg({ { "PartSchemaNum", partSchemaNum } });
+                addBad("d19 reject: non-string part schema", p);
+                nlohmann::json targetA = mkSimple("a");
+                nlohmann::json targetB = nlohmann::json::parse(R"JSON({
+                  "parts": { "p": { "id": "a", "schema": "TargetA", "include": ["caption"] } },
+                  "template": { "type": "panel", "id": "r", "children": [ { "type": "TargetA", "id": "a" } ] }
+                })JSON");
+                p = mkPkg({ { "TargetA", targetA }, { "TargetB", targetB } });
+                addBad("d19 reject: component target part extra fields", p);
+                nlohmann::json targetC = nlohmann::json::parse(R"JSON({
+                  "parts": { "p": { "id": "a", "schema": "TargetA" } },
+                  "template": { "type": "panel", "id": "r", "children": [ { "type": "TargetB", "id": "a" } ] }
+                })JSON");
+                p = mkPkg({ { "TargetA", targetA }, { "TargetB", targetA }, { "TargetC", targetC } });
+                addBad("d19 reject: component target schema mismatch", p);
+                nlohmann::json partsCycA = nlohmann::json::parse(R"JSON({
+                  "parts": { "b": { "id": "b", "schema": "PartsCycB" } },
+                  "template": { "type": "panel", "id": "r", "children": [ { "type": "PartsCycB", "id": "b" } ] }
+                })JSON");
+                nlohmann::json partsCycB = nlohmann::json::parse(R"JSON({
+                  "parts": { "a": { "id": "a", "schema": "PartsCycA" } },
+                  "template": { "type": "panel", "id": "r", "children": [ { "type": "PartsCycA", "id": "a" } ] }
+                })JSON");
+                p = mkPkg({ { "PartsCycA", partsCycA }, { "PartsCycB", partsCycB } });
+                addBad("d19 reject: parts target cycle", p);
+                nlohmann::json ctxExternal = nlohmann::json::parse(R"JSON({
+                  "template": { "type": "panel", "id": "r",
+                    "context-menu": { "items": [ { "caption": "X",
+                      "leadingControl": { "type": "ExternalComp", "id": "ctxLead" } } ] } }
+                })JSON");
+                p = mkPkg({ { "CtxExternal", ctxExternal } });
+                addBad("d19 reject: inline context-menu external ref", p);
+                nlohmann::json statusExternal = nlohmann::json::parse(R"JSON({
+                  "template": { "type": "panel", "id": "r", "children": [
+                    { "type": "status-bar", "id": "sb", "items": [
+                      { "text": "s", "menu": { "items": [ { "caption": "X",
+                        "leadingControl": { "type": "ExternalComp", "id": "smLead" } } ] } } ] }
+                  ] }
+                })JSON");
+                p = mkPkg({ { "StatusExternal", statusExternal } });
+                addBad("d19 reject: status item menu external ref", p);
+                p = mkPkg({ { "Good", simple } }); p["format"] = "cornerstone.theme";
+                addBad("d19 reject: theme package passed to component import", p);
+                int pi = 0;
+                for (const auto& bp : badPkgs) {
+                    const std::string fname = "selftest_d19_badpkg" + std::to_string(pi++) + ".json";
+                    wfile(fname, bp.second);
+                    const nlohmann::json before = m_components;
+                    check(!ImportComponentPackage(dir + "/" + fname), bp.first.c_str());
+                    check(m_components == before, "d19 reject: failed import leaves project unchanged");
+                }
+                // 重复 JSON 键必须拒绝
+                wfile("selftest_d19_dupkey.json",
+                      R"({"format":"cornerstone.components","version":1,"components":{"Dup":{"template":{"type":"panel","id":"r"}},"Dup":{"template":{"type":"panel","id":"r"}}}})");
+                const nlohmann::json beforeDup = m_components;
+                check(!ImportComponentPackage(dir + "/selftest_d19_dupkey.json") &&
+                      m_components == beforeDup,
+                      "d19 reject: duplicate JSON keys rejected");
+            }
+            // 冲突改名（依赖感知迭代/包内原名占用/尾随 _/64 码点截断/62 码点多次碰撞）
+            {
+                NewProject();
+                m_components = nlohmann::json::object();
+                m_components["Leaf"] = defLeaf;
+                m_components["Card"] = defCard;
+                m_components["Tail_"] = mkSimple("oldTail");
+                const std::string name64(64, 'a');
+                const std::string name62(62, 'b');
+                const std::string name63(63, 'c');
+                m_components[name64] = mkSimple("oldA");
+                m_components[name62] = mkSimple("oldB");
+                m_components[name63] = mkSimple("oldC");
+                for (int k = 2; k <= 9; ++k) {
+                    m_components[name62 + "_" + std::to_string(k)] = mkSimple("oldB" + std::to_string(k));
+                    m_components[std::string(62, 'c') + "_" + std::to_string(k)] =
+                        mkSimple("oldC" + std::to_string(k));
+                }
+                const nlohmann::json oldLeaf = m_components["Leaf"];
+                const nlohmann::json oldCard = m_components["Card"];
+                nlohmann::json pkgComps = nlohmann::json::object();
+                nlohmann::json newLeaf = defLeaf;
+                newLeaf["template"]["children"][0]["caption"] = "NEW";
+                pkgComps["Leaf"] = newLeaf;
+                pkgComps["Card"] = defCard;
+                pkgComps["Card_2"] = mkSimple("pkgCard2");
+                pkgComps["Tail_"] = mkSimple("newTail");
+                pkgComps[name64] = mkSimple("newA");
+                pkgComps[name62] = mkSimple("newB");
+                pkgComps[name63] = mkSimple("newC");
+                nlohmann::json conflictPkg = {
+                    { "format", "cornerstone.components" }, { "version", 1 },
+                    { "meta", defaultPackageMeta("conflict") }, { "components", pkgComps } };
+                wjson("selftest_d19_conflict.ccomp.json", conflictPkg);
+                // 重新 resetUndo 前记录冲突后回滚测试随后单测
+                check(ImportComponentPackage(dir + "/selftest_d19_conflict.ccomp.json"),
+                      "d19 conflict: import conflict package");
+                check(m_components["Leaf"] == oldLeaf && m_components["Card"] == oldCard,
+                      "d19 conflict: existing components untouched");
+                check(m_components.contains("Leaf_2") && m_components["Leaf_2"] == newLeaf,
+                      "d19 conflict: Leaf renamed Leaf_2");
+                const std::string expect64 = std::string(62, 'a') + "_2";
+                check(m_components.contains("Card_3") &&
+                      m_components.contains("Card_2") &&
+                      m_components["Card_3"]["template"]["children"][0]["type"] == "Leaf_2" &&
+                      m_components["Card_3"]["parts"]["leaf1"]["schema"] == "Leaf_2" &&
+                      m_components["Card_3"]["template"]["children"][0]["parts"]["btn1"]["caption"] == "{{caption}}" &&
+                      m_components["Card_2"] == mkSimple("pkgCard2"),
+                      "d19 conflict: dependency remap iterates and avoids package original Card_2");
+                check(m_components.contains("Tail_2") && !m_components.contains("Tail__2"),
+                      "d19 conflict: trailing underscore rename no double underscore");
+                check(m_components.contains(expect64) && isValidComponentName(expect64),
+                      "d19 conflict: 64-codepoint name truncates + legal suffix");
+                const std::string expect62 = std::string(61, 'b') + "_10";
+                check(m_components.contains(expect62) && isValidComponentName(expect62),
+                      "d19 conflict: 62-codepoint repeated collision reaches k=10 and stays <=64");
+                const std::string expect63 = std::string(61, 'c') + "_10";
+                check(m_components.contains(expect63) && isValidComponentName(expect63),
+                      "d19 conflict: 63-codepoint repeated collision truncation stays <=64");
+            }
+            // 槽字段/依赖引用重映射往返（含内嵌 context-menu/status menu/tree editorControl）
+            {
+                NewProject();
+                m_components = nlohmann::json::object();
+                m_components["Leaf"] = mkSimple("oldLeaf");
+                m_components["Card"] = mkSimple("oldCard");
+                syncToolboxComponents();
+                placeControl("Leaf", 80.0f, 80.0f, false);
+                std::string instId;
+                for (auto& it : m_items)
+                    if (it.model && it.model->props.type == "Leaf" &&
+                        !it.model->props.extended.contains("_compGhost"))
+                        instId = it.model->props.id;
+                const size_t itemsBefore = m_items.size();
+                check(!instId.empty(), "d19 slot remap: existing instance placed");
+                check(ImportComponentPackage(allPkgPath),
+                      "d19 slot remap: import all package with Leaf/Card conflicts");
+                check(m_components.contains("Leaf_2") &&
+                      m_components["Leaf_2"] == defLeaf &&
+                      m_components.contains("Card_2") && m_components["Card"] == mkSimple("oldCard"),
+                      "d19 slot remap: Leaf/Card conflicts renamed Leaf_2/Card_2");
+                check(m_items.size() == itemsBefore &&
+                      findModel(instId) && findModel(instId)->props.type == "Leaf" &&
+                      !findModel(instId)->props.type.empty(),
+                      "d19 slot remap: existing canvas instances unchanged");
+                const auto& ch = m_components["Card_2"];
+                check(ch["template"]["children"][0]["type"] == "Leaf_2" &&
+                      ch["parts"]["leaf1"]["schema"] == "Leaf_2",
+                      "d19 slot remap: renamed Card template + component part schema remapped");
+                const auto& sh = m_components["SlotHost"]["template"];
+                check(sh.value("layout", nlohmann::json::object()).value("type", "") == "v-flow",
+                      "d19 slot remap: layout.type untouched");
+                const auto& menuItems = sh["children"][0]["menus"][0]["items"];
+                check(menuItems[0].value("type", "") == "separator" &&
+                      menuItems[1]["leadingControl"]["type"] == "Leaf_2" &&
+                      menuItems[2]["items"][0]["leadingControl"]["type"] == "Leaf_2",
+                      "d19 slot remap: menu separator kept + nested item leadingControl remapped");
+                check(sh["children"][1]["tabs"][0]["trailingControl"]["type"] == "Leaf_2" &&
+                      sh["children"][1]["tabs"][0]["page"]["children"][0]["type"] == "Card_2",
+                      "d19 slot remap: tab slot + tab page child remapped");
+                check(sh["children"][2]["columns"][0]["leadingControl"]["type"] == "Leaf_2" &&
+                      sh["children"][2]["rows"][0]["leadingControl"]["type"] == "Leaf_2" &&
+                      sh["children"][2]["rows"][0]["cellControls"][0]["control"]["type"] == "Leaf_2",
+                      "d19 slot remap: list columns/rows/cellControls remapped");
+                check(sh["children"][3]["items"][0]["leadingControl"]["type"] == "Leaf_2" &&
+                      sh["children"][3]["items"][0]["editorControl"]["type"] == "Leaf_2" &&
+                      sh["children"][3]["items"][0]["children"][0]["leadingControl"]["type"] == "Leaf_2",
+                      "d19 slot remap: tree leading/editor/child slots remapped");
+                check(sh["children"][4]["items"][0]["leadingControl"]["type"] == "Leaf_2" &&
+                      sh["children"][4]["items"][1]["menu"]["items"][0]["leadingControl"]["type"] == "Leaf_2" &&
+                      sh["children"][5].value("source", "") == "assets/pic.png",
+                      "d19 slot remap: status leading/menu slots remapped + resource path preserved");
+                const auto& inlineItems = sh["context-menu"]["items"];
+                check(inlineItems[0].value("type", "") == "separator" &&
+                      inlineItems[1]["leadingControl"]["type"] == "Leaf_2",
+                      "d19 slot remap: inline context-menu leadingControl remapped");
+            }
+            // —— 阶段 G：映射表生成 ——
+            {
+                NewProject();
+                const std::string beforeProj = serializeLayoutJson().dump();
+                const std::string map1 = dir + "/selftest_d19_map1.ccompmap.json";
+                check(GenerateComponentMapFromPackage(allPkgPath, map1),
+                      "d19 map: generate all-target mapping");
+                check(serializeLayoutJson().dump() == beforeProj,
+                      "d19 map: generation does not modify project data");
+                nlohmann::json mapFile;
+                check(rjson("selftest_d19_map1.ccompmap.json", mapFile) &&
+                      mapFile.value("format", "") == "cornerstone.component-map" &&
+                      mapFile.value("version", 0) == 1 &&
+                      mapFile.contains("bindings") && mapFile["bindings"].is_array() &&
+                      mapFile["bindings"].size() == 1,
+                      "d19 map: output format/version/bindings");
+                const auto& grp = mapFile["bindings"][0];
+                check(grp.value("package", "") == "selftest_d19_all" &&
+                      grp.value("packageVersion", "") == "1.0.0" &&
+                      grp["map"].value("Leaf", "") == "selftest_d19_all_Leaf" &&
+                      grp["map"].value("Card", "") == "selftest_d19_all_Card" &&
+                      grp["map"].value("SlotHost", "") == "selftest_d19_all_SlotHost" &&
+                      grp["map"].value("Unrelated", "") == "selftest_d19_all_Unrelated",
+                      "d19 map: normalized prefix targets");
+                const std::string map2 = dir + "/selftest_d19_map2.ccompmap.json";
+                check(GenerateComponentMapFromPackage(allPkgPath, map2),
+                      "d19 map: regenerate deterministic");
+                std::string t1, t2;
+                readTextFileRaw(map1, t1);
+                readTextFileRaw(map2, t2);
+                check(!t1.empty() && t1 == t2, "d19 map: repeated generation byte-identical");
+                // 当前项目组件名/目标名冲突避让
+                m_components["selftest_d19_all_Leaf"] = mkSimple("occupied");
+                check(GenerateComponentMapFromPackage(allPkgPath, map2) &&
+                      rjson("selftest_d19_map2.ccompmap.json", mapFile),
+                      "d19 map: regenerate with occupied target");
+                const std::string leafTarget = mapFile["bindings"][0]["map"].value("Leaf", "");
+                check(leafTarget == "selftest_d19_all_Leaf_2" && isValidComponentName(leafTarget),
+                      "d19 map: occupied target gets legal suffix");
+                // 仅冲突项：无冲突不写文件，有冲突只输出冲突条目
+                NewProject();
+                const std::string mapOnly = dir + "/selftest_d19_map_only.ccompmap.json";
+                wfile("selftest_d19_map_only.ccompmap.json", "{\"format\":\"stale\"}");
+                check(GenerateComponentMapFromPackage(allPkgPath, mapOnly, true) &&
+                      !fexists("selftest_d19_map_only.ccompmap.json"),
+                      "d19 map: only-conflicts no conflict removes stale output");
+                m_components["Leaf"] = mkSimple("current");
+                check(GenerateComponentMapFromPackage(allPkgPath, mapOnly, true) &&
+                      rjson("selftest_d19_map_only.ccompmap.json", mapFile),
+                      "d19 map: only-conflicts current project name conflict generated");
+                const auto& onlyMap = mapFile["bindings"][0]["map"];
+                check(onlyMap.size() == 1 && onlyMap.contains("Leaf") &&
+                      isValidComponentName(onlyMap.value("Leaf", "")),
+                      "d19 map: only-conflicts emits only conflicting component");
+                // 多包同名冲突：正反输入顺序输出一致，冲突包全部冲突组件有显式唯一目标
+                auto mkPkgDoc = [&](const std::string& id, const std::string& ver,
+                                    const nlohmann::json& comps) {
+                    return nlohmann::json{
+                        { "format", "cornerstone.components" }, { "version", 1 },
+                        { "meta", { { "id", id }, { "name", id }, { "version", ver } } },
+                        { "components", comps } };
+                };
+                const std::string pa = dir + "/selftest_d19_pkga.ccomp.json";
+                const std::string pb = dir + "/selftest_d19_pkgb.ccomp.json";
+                wjson("selftest_d19_pkga.ccomp.json", mkPkgDoc("pkg.a", "1.0.0", {
+                    { "Shared", mkSimple("shared") }, { "OnlyA", mkSimple("onlya") } }));
+                wjson("selftest_d19_pkgb.ccomp.json", mkPkgDoc("pkg.b", "1.0.0", {
+                    { "Shared", mkSimple("shared") }, { "OnlyB", mkSimple("onlyb") } }));
+                NewProject();
+                const std::string multi1 = dir + "/selftest_d19_multi1.ccompmap.json";
+                const std::string multi2 = dir + "/selftest_d19_multi2.ccompmap.json";
+                check(GenerateComponentMapFromPackages({ pa, pb }, multi1, true) &&
+                      GenerateComponentMapFromPackages({ pb, pa }, multi2, true),
+                      "d19 map: multi-package only-conflicts generation");
+                std::string m1, m2;
+                readTextFileRaw(multi1, m1);
+                readTextFileRaw(multi2, m2);
+                check(!m1.empty() && m1 == m2,
+                      "d19 map: multi-package output independent of input order");
+                check(rjson("selftest_d19_multi1.ccompmap.json", mapFile) &&
+                      mapFile["bindings"].size() == 2,
+                      "d19 map: both packages with shared component emitted");
+                std::set<std::string> sharedTargets;
+                for (const auto& grp2 : mapFile["bindings"]) {
+                    const auto& mp = grp2["map"];
+                    check(mp.size() == 1 && mp.contains("Shared"),
+                          "d19 map: only conflicting shared component in each group");
+                    const std::string tgt = mp.value("Shared", "");
+                    check(isValidComponentName(tgt) && sharedTargets.insert(tgt).second,
+                          "d19 map: shared targets unique and legal");
+                }
+                // 前缀规范化为空时同名冲突仍唯一确定
+                const std::string pc = dir + "/selftest_d19_pkgc.ccomp.json";
+                const std::string pd = dir + "/selftest_d19_pkgd.ccomp.json";
+                wjson("selftest_d19_pkgc.ccomp.json", mkPkgDoc("...", "1.0.0",
+                    { { "Shared", mkSimple("shared") } }));
+                wjson("selftest_d19_pkgd.ccomp.json", mkPkgDoc("///", "1.0.0",
+                    { { "Shared", mkSimple("shared") } }));
+                const std::string emptyPrefixMap = dir + "/selftest_d19_empty_prefix.ccompmap.json";
+                check(GenerateComponentMapFromPackages({ pc, pd }, emptyPrefixMap, true) &&
+                      rjson("selftest_d19_empty_prefix.ccompmap.json", mapFile) &&
+                      mapFile["bindings"].size() == 2,
+                      "d19 map: empty normalized prefix duplicate components");
+                std::set<std::string> epTargets;
+                for (const auto& grp3 : mapFile["bindings"])
+                    epTargets.insert(grp3["map"].value("Shared", ""));
+                bool epValid = epTargets.size() == 2 && epTargets.count("") == 0;
+                for (const auto& t : epTargets)
+                    if (!isValidComponentName(t)) epValid = false;
+                check(epValid, "d19 map: empty prefix yields unique legal targets");
+                const std::string allEmptyMap = dir + "/selftest_d19_empty_all.ccompmap.json";
+                check(GenerateComponentMapFromPackage(pc, allEmptyMap) &&
+                      rjson("selftest_d19_empty_all.ccompmap.json", mapFile) &&
+                      mapFile["bindings"][0]["map"].value("Shared", "") == "Shared_2",
+                      "d19 map: all-target mode avoids own original default binding name");
+                // 长前缀 + 64 码点组件名截断合法且稳定
+                const std::string pe = dir + "/selftest_d19_pkge.ccomp.json";
+                wjson("selftest_d19_pkge.ccomp.json", mkPkgDoc(std::string(40, 'P') + ".prefix",
+                    "1.0.0", { { std::string(64, 'a'), mkSimple("long") } }));
+                const std::string longMap1 = dir + "/selftest_d19_long1.ccompmap.json";
+                const std::string longMap2 = dir + "/selftest_d19_long2.ccompmap.json";
+                check(GenerateComponentMapFromPackage(pe, longMap1) &&
+                      GenerateComponentMapFromPackage(pe, longMap2) &&
+                      rjson("selftest_d19_long1.ccompmap.json", mapFile),
+                      "d19 map: long prefix + 64-codepoint component generation");
+                const std::string longTarget =
+                    mapFile["bindings"][0]["map"].value(std::string(64, 'a'), "");
+                check(!longTarget.empty() && longTarget.size() <= 64 &&
+                      isValidComponentName(longTarget),
+                      "d19 map: long prefix target truncated to legal <=64");
+                std::string lm1, lm2;
+                readTextFileRaw(longMap1, lm1);
+                readTextFileRaw(longMap2, lm2);
+                check(!lm1.empty() && lm1 == lm2, "d19 map: long prefix generation deterministic");
+                // 前缀规范化：非法字符替换/合并连续下划线/去首尾下划线/保留 Unicode L/N/M
+                const std::string pg = dir + "/selftest_d19_pkgg.ccomp.json";
+                wjson("selftest_d19_pkgg.ccomp.json",
+                      mkPkgDoc(u8"__weird..id__with space/符号__", "1.0.0",
+                               { { "Card", mkSimple("norm") } }));
+                const std::string normMap = dir + "/selftest_d19_norm.ccompmap.json";
+                check(GenerateComponentMapFromPackage(pg, normMap) &&
+                      rjson("selftest_d19_norm.ccompmap.json", mapFile) &&
+                      mapFile["bindings"][0]["map"].value("Card", "") ==
+                          u8"weird_id_with_space_符号_Card",
+                      "d19 map: prefix normalization replaces/merges/trims preserves L/N/M");
+                // 预览确认对话框：多包预览与仅冲突项切换
+                const std::string previewOut = dir + "/selftest_d19_preview.ccompmap.json";
+                ShowGenerateComponentMapDialog({ pa, pb }, previewOut);
+                check(m_mapDlg.IsValid() && m_mapPreview.IsValid() &&
+                      m_mapPreview.GetString(PropertyNames::kTextContent) == m_mapPreviewAllText &&
+                      m_mapPreviewAllText.find("pkg.a") != std::string::npos &&
+                      m_mapPreviewAllText.find("pkg.b") != std::string::npos &&
+                      m_mapPreviewAllText.find("Shared") != std::string::npos,
+                      "d19 map: preview dialog shows multi-package mapping");
+                if (m_mapOnlyChk.IsValid()) {
+                    m_mapOnlyChk.SetBool(PropertyNames::kChecked, 1);
+                    updateComponentMapPreview();
+                    check(m_mapPreview.GetString(PropertyNames::kTextContent) ==
+                              m_mapPreviewOnlyText &&
+                          m_mapPreviewOnlyText.find("OnlyA") == std::string::npos &&
+                          m_mapPreviewOnlyText.find("Shared") != std::string::npos,
+                          "d19 map: preview checkbox switches to conflict-only preview");
+                }
+                if (m_mapDlg.IsValid()) m_mapDlg.SetBool(PropertyNames::kVisible, 0);
+                // 缺包身份报错且不生成输出
+                const std::string pf = dir + "/selftest_d19_pkgf.ccomp.json";
+                nlohmann::json noIdent = mkPkgDoc("x", "1.0.0", { { "A", mkSimple("a") } });
+                noIdent["meta"].erase("version");
+                wjson("selftest_d19_pkgf.ccomp.json", noIdent);
+                const std::string badOut = dir + "/selftest_d19_noident.ccompmap.json";
+                std::error_code ecBad;
+                std::filesystem::remove(utf8Path(badOut), ecBad);
+                check(!GenerateComponentMapFromPackage(pf, badOut) &&
+                      !fexists("selftest_d19_noident.ccompmap.json"),
+                      "d19 map: missing package identity rejected without output");
+                ShowGenerateComponentMapDialog(
+                    { pf }, dir + "/selftest_d19_noident_dlg.ccompmap.json");
+                check(m_msgDlg.IsValid() && m_msgDlg.GetBool(PropertyNames::kVisible) &&
+                      m_msgLabel.GetString(PropertyNames::kCaption).find(
+                          u8"生成组件映射表失败") != std::string::npos,
+                      "d19 map: generation error shown as popup dialog");
+                if (m_msgDlg.IsValid()) m_msgDlg.SetBool(PropertyNames::kVisible, 0);
+            }
+            // 阶段 R 设计器联调：设计器导出包/映射表 → 引擎运行时加载/绑定/解析/子视口隔离/旧布局兼容
+            {
+                auto runtime = UICornerstone::UICornerstone::Create(
+                    UICornerstone::UICornerstone::Config{}
+                        .WithBackend("sdl3")
+                        .WithWindow("DesignerStageRCheck", 320, 240)
+                        .WithWindowFlags(UIWindowFlags::Hidden));
+                check(runtime != nullptr, "d19 runtime: temporary engine instance created");
+                if (runtime) {
+                    auto pkgRes = runtime->LoadComponentPackageFromFile(allPkgPath);
+                    if (!pkgRes.ok)
+                        std::printf("  [d19 runtime] LoadComponentPackage errorCode=%d\n",
+                                    pkgRes.errorCode);
+                    check(pkgRes.ok && !pkgRes.idempotent &&
+                          pkgRes.package == "selftest_d19_all" &&
+                          pkgRes.packageVersion == "1.0.0" &&
+                          pkgRes.contentHash.size() == 64 && pkgRes.bindings.size() == 4 &&
+                          pkgRes.diagnostics.empty(),
+                          "d19 runtime: designer standard package accepted with default bindings");
+                    auto pkgIdem = runtime->LoadComponentPackageFromFile(allPkgPath);
+                    check(pkgIdem.ok && pkgIdem.idempotent && pkgIdem.bindings.empty() &&
+                          pkgIdem.diagnostics.empty() && pkgIdem.contentHash == pkgRes.contentHash,
+                          "d19 runtime: idempotent load returns same hash and empty additions");
+                    const char* layoutDefault = R"JSON({
+                      "viewport": { "width": 320, "height": 240 },
+                      "controls": [
+                        { "type": "Leaf", "id": "l1", "rect": { "x": 4, "y": 4, "w": 100, "h": 40 } },
+                        { "type": "Leaf", "id": "l2", "rect": { "x": 4, "y": 50, "w": 100, "h": 40 } }
+                      ]
+                    })JSON";
+                    check(runtime->LoadLayout(layoutDefault) &&
+                          runtime->FindControl("l1").IsValid() &&
+                          runtime->FindControl("l2").IsValid() &&
+                          runtime->FindControl("l1__btn1").IsValid(),
+                          "d19 runtime: default package name resolves in layout");
+                    // 稀疏映射表：单组件显式别名，默认原名绑定继续保留
+                    const nlohmann::json sparseMap = {
+                        { "format", "cornerstone.component-map" }, { "version", 1 },
+                        { "bindings", nlohmann::json::array({
+                            { { "package", "selftest_d19_all" },
+                              { "packageVersion", "1.0.0" },
+                              { "map", { { "Leaf", "App_Leaf" } } } } }) }
+                    };
+                    auto sparseRes = runtime->BindComponentMap(sparseMap.dump());
+                    check(sparseRes.ok && !sparseRes.idempotent &&
+                          sparseRes.bindings.size() == 1 &&
+                          sparseRes.bindings[0].sourceName == "Leaf" &&
+                          sparseRes.bindings[0].targetName == "App_Leaf" &&
+                          !sparseRes.bindings[0].isDefault,
+                          "d19 runtime: sparse designer-format map binds explicit alias");
+                    const char* layoutAlias = R"JSON({
+                      "viewport": { "width": 320, "height": 240 },
+                      "controls": [
+                        { "type": "App_Leaf", "id": "a1", "rect": { "x": 4, "y": 4, "w": 100, "h": 40 } },
+                        { "type": "Leaf", "id": "a2", "rect": { "x": 4, "y": 50, "w": 100, "h": 40 } }
+                      ]
+                    })JSON";
+                    check(runtime->LoadLayout(layoutAlias) &&
+                          runtime->FindControl("a1").IsValid() &&
+                          runtime->FindControl("a2").IsValid() &&
+                          runtime->FindControl("a1__btn1").IsValid(),
+                          "d19 runtime: explicit alias + retained default both resolve");
+                    auto sparseIdem = runtime->BindComponentMap(sparseMap.dump());
+                    check(sparseIdem.ok && sparseIdem.idempotent && sparseIdem.bindings.empty(),
+                          "d19 runtime: repeated sparse map is idempotent");
+                    nlohmann::json conflictMap = sparseMap;
+                    conflictMap["bindings"][0]["map"]["Leaf"] = "Other_Leaf";
+                    auto conflictRes = runtime->BindComponentMap(conflictMap.dump());
+                    check(!conflictRes.ok &&
+                          conflictRes.errorCode == UI_COMPONENT_ERR_BINDING_CONFLICT,
+                          "d19 runtime: explicit rebind conflict rejected atomically");
+                    const char* layoutOtherAlias = R"JSON({
+                      "viewport": { "width": 320, "height": 240 },
+                      "controls": [ { "type": "Other_Leaf", "id": "o1", "rect": { "x": 4, "y": 4, "w": 100, "h": 40 } } ]
+                    })JSON";
+                    const bool otherLoaded = runtime->LoadLayout(layoutOtherAlias);
+                    check(!otherLoaded || !runtime->FindControl("o1").IsValid(),
+                          "d19 runtime: failed conflict map does not add rejected alias");
+                    check(runtime->LoadLayout(layoutAlias) &&
+                          runtime->FindControl("a1").IsValid() &&
+                          runtime->FindControl("a1__btn1").IsValid(),
+                          "d19 runtime: existing alias binding intact after failed conflict map");
+                    // 旧布局内嵌 components 宽松兼容
+                    const char* oldLayout = R"JSON({
+                      "viewport": { "width": 320, "height": 240 },
+                      "components": { "OldComp": { "template": { "type": "panel", "id": "oldRoot",
+                        "children": [ { "type": "label", "id": "txt", "caption": "old" } ] } } },
+                      "controls": [ { "type": "OldComp", "id": "old1",
+                        "rect": { "x": 4, "y": 4, "w": 120, "h": 40 } } ]
+                    })JSON";
+                    check(runtime->LoadLayout(oldLayout) &&
+                          runtime->FindControl("old1").IsValid() &&
+                          runtime->FindControl("old1__txt").IsValid(),
+                          "d19 runtime: old layout embedded components still load");
+                    auto badPkg = runtime->LoadComponentPackage(
+                        R"({"format":"cornerstone.components","version":1,"meta":{"id":"bad.x","version":"1"},"components":{}})");
+                    check(!badPkg.ok && badPkg.errorCode == UI_COMPONENT_ERR_COMPONENTS,
+                          "d19 runtime: engine strict rejects invalid standard package");
+                    // 子视口独立：不继承 owner 包/绑定；独立加载后用设计器生成映射表
+                    {
+                        auto vp = runtime->CreateViewport(0.0f, 0.0f, 160.0f, 80.0f);
+                        check(vp != nullptr, "d19 runtime: child viewport created");
+                        if (vp) {
+                            const char* childLeafLayout = R"JSON({
+                              "viewport": { "width": 160, "height": 80 },
+                              "controls": [ { "type": "Leaf", "id": "vleaf",
+                                "rect": { "x": 0, "y": 0, "w": 40, "h": 20 } } ]
+                            })JSON";
+                            const bool childBefore = vp->LoadLayout(childLeafLayout);
+                            check(!childBefore || !vp->FindControl("vleaf").IsValid(),
+                                  "d19 runtime: child viewport does not inherit owner package");
+                            auto vpPkg = vp->LoadComponentPackageFromFile(allPkgPath);
+                            const std::string designerMapPath =
+                                dir + "/selftest_d19_map1.ccompmap.json";
+                            auto vpMap = vp->BindComponentMapFromFile(designerMapPath);
+                            if (!vpPkg.ok || !vpMap.ok)
+                                std::printf("  [d19 runtime] child package/map errorCode=%d/%d\n",
+                                            vpPkg.errorCode, vpMap.errorCode);
+                            check(vpPkg.ok && vpMap.ok && vpMap.bindings.size() == 4,
+                                  "d19 runtime: child viewport loads package + designer map independently");
+                            const char* childCardLayout = R"JSON({
+                              "viewport": { "width": 320, "height": 240 },
+                              "controls": [ { "type": "selftest_d19_all_Card", "id": "advCard",
+                                "rect": { "x": 4, "y": 4, "w": 220, "h": 120 } } ]
+                            })JSON";
+                            check(vp->LoadLayout(childCardLayout) &&
+                                  vp->FindControl("advCard").IsValid() &&
+                                  vp->FindControl("advCard__leaf1").IsValid(),
+                                  "d19 runtime: child viewport resolves designer map alias and nested component");
+                            const char* ownerCardLayout = R"JSON({
+                              "viewport": { "width": 320, "height": 240 },
+                              "controls": [ { "type": "selftest_d19_all_Card", "id": "ownerCard",
+                                "rect": { "x": 4, "y": 4, "w": 220, "h": 120 } } ]
+                            })JSON";
+                            const bool ownerAfterChild = runtime->LoadLayout(ownerCardLayout);
+                            check(!ownerAfterChild || !runtime->FindControl("ownerCard").IsValid(),
+                                  "d19 runtime: child viewport map/bindings do not leak to owner");
+                        }
+                    }
+                }
+            }
+            NewProject();
+
+            // 标准包严格校验对齐（design/19 §5.2；引擎 CR20261228001 §4/§5.4 上限与严格结构）
+            {
+                namespace CPV = ComponentPackageValidation;
+                auto strictPkg = [](const nlohmann::json& comps) {
+                    return nlohmann::json{
+                        { "format", "cornerstone.components" }, { "version", 1 },
+                        { "meta", defaultPackageMeta("strict") },
+                        { "components", comps } };
+                };
+                auto strictBad = [&](const char* label, const char* fname,
+                                     const nlohmann::json& pkg) {
+                    wjson(fname, pkg);
+                    const nlohmann::json before = m_components;
+                    check(!ImportComponentPackage(dir + "/" + fname) &&
+                          m_components == before, label);
+                };
+                auto strictOk = [&](const char* label, const char* fname,
+                                    const nlohmann::json& pkg) {
+                    wjson(fname, pkg);
+                    check(ImportComponentPackage(dir + "/" + fname), label);
+                    NewProject();
+                };
+                auto compDef = [](const nlohmann::json& tpl) {
+                    return nlohmann::json{ { "template", tpl } };
+                };
+                const nlohmann::json leafComp = nlohmann::json::parse(R"JSON({
+                  "parts": { "p": { "id": "lbl", "schema": "label", "include": ["caption"] } },
+                  "template": { "type": "panel", "id": "r",
+                    "children": [ { "type": "label", "id": "lbl" } ] }
+                })JSON");
+                {
+                    nlohmann::json parsed;
+                    std::string perr;
+                    check(CPV::ParseStrictJson("{\"a\":1}", 64, parsed, perr) &&
+                          parsed.value("a", 0) == 1,
+                          "d19 strict: ParseStrictJson basic object");
+                    check(!CPV::ParseStrictJson(
+                              std::string(CPV::Limits::kPackageMaxBytes + 1, ' '),
+                              CPV::Limits::kPackageMaxBytes, parsed, perr),
+                          "d19 strict: ParseStrictJson package size limit rejected");
+                    nlohmann::json deep = 1;
+                    for (int i = 0; i < 64; ++i) deep = nlohmann::json::array({ deep });
+                    check(CPV::ParseStrictJson(deep.dump(), 1024 * 1024, parsed, perr),
+                          "d19 strict: ParseStrictJson depth 64 accepted");
+                    nlohmann::json deeper = 1;
+                    for (int i = 0; i < 65; ++i) deeper = nlohmann::json::array({ deeper });
+                    check(!CPV::ParseStrictJson(deeper.dump(), 1024 * 1024, parsed, perr),
+                          "d19 strict: ParseStrictJson depth 65 rejected");
+                    check(!CPV::ParseStrictJson(
+                              std::string("{\"a\":\"") + static_cast<char>(0xFF) + "\"}",
+                              1024, parsed, perr),
+                          "d19 strict: ParseStrictJson invalid UTF-8 rejected");
+                    check(CPV::ParseStrictJson(std::string("\xEF\xBB\xBF{\"a\":1}"), 64,
+                                               parsed, perr) &&
+                          parsed.value("a", 0) == 1,
+                          "d19 strict: ParseStrictJson BOM accepted");
+                    check(!CPV::ParseStrictJson("{\"a\":1,\"a\":2}", 64, parsed, perr),
+                          "d19 strict: ParseStrictJson duplicate key rejected");
+                }
+                NewProject();
+                {
+                    nlohmann::json comp = compDef(nlohmann::json{
+                        { "type", "panel" }, { "id", "r" } });
+                    nlohmann::json dv = 1;
+                    for (int i = 0; i < 61; ++i) dv = nlohmann::json::array({ dv });
+                    comp["x-deep"] = dv;
+                    strictOk("d19 strict: package JSON depth 64 accepted",
+                             "selftest_d19_strict_deep64.ccomp.json",
+                             strictPkg({ { "DeepOk", comp } }));
+                    comp["x-deep"] = nlohmann::json::array({ dv });
+                    wjson("selftest_d19_strict_deep65.ccomp.json",
+                          strictPkg({ { "DeepBad", comp } }));
+                    check(!ImportComponentPackage(dir + "/selftest_d19_strict_deep65.ccomp.json"),
+                          "d19 strict: package JSON depth 65 rejected");
+                    NewProject();
+                    nlohmann::json exportDeep = compDef(nlohmann::json{
+                        { "type", "panel" }, { "id", "r" } });
+                    exportDeep["x-deep"] = dv;
+                    m_components = { { "ExportDeep64", exportDeep } };
+                    check(ExportComponentPackage(dir +
+                              "/selftest_d19_strict_exportdeep64.ccomp.json"),
+                          "d19 strict: export package JSON depth 64 accepted");
+                    exportDeep["x-deep"] = nlohmann::json::array({ dv });
+                    m_components = { { "ExportDeep65", exportDeep } };
+                    check(!ExportComponentPackage(dir +
+                              "/selftest_d19_strict_exportdeep65.ccomp.json"),
+                          "d19 strict: export package JSON depth 65 rejected");
+                }
+                {
+                    auto hostDef = [&](const nlohmann::json& defaults) {
+                        return nlohmann::json{ { "template", {
+                            { "type", "panel" }, { "id", "r" },
+                            { "children", nlohmann::json::array({
+                                { { "type", "A" }, { "id", "a" },
+                                  { "parts", defaults } } }) } } } };
+                    };
+                    auto withDefaults = [&](const nlohmann::json& defaults) {
+                        return strictPkg({ { "A", leafComp }, { "B", hostDef(defaults) } });
+                    };
+                    strictOk("d19 strict: valid template default parts placeholder accepted",
+                             "selftest_d19_strict_defok.ccomp.json",
+                             withDefaults({ { "p", { { "caption", "{{title}}" } } } }));
+                    strictOk("d19 strict: default parts placeholder on unknown field accepted",
+                             "selftest_d19_strict_defph.ccomp.json",
+                             withDefaults({ { "p", { { "unknown-field", "{{x}}" } } } }));
+                    strictBad("d19 strict: default parts non-object value rejected",
+                              "selftest_d19_strict_baddef1.ccomp.json",
+                              withDefaults({ { "p", "bad" } }));
+                    strictBad("d19 strict: default parts undeclared part rejected",
+                              "selftest_d19_strict_baddef2.ccomp.json",
+                              withDefaults({ { "nope", { { "caption", "x" } } } }));
+                    strictBad("d19 strict: default parts invalid leaf value rejected",
+                              "selftest_d19_strict_baddef3.ccomp.json",
+                              withDefaults({ { "p", { { "caption", 123 } } } }));
+                    strictBad("d19 strict: default parts unknown leaf field rejected",
+                              "selftest_d19_strict_baddef4.ccomp.json",
+                              withDefaults({ { "p", { { "nope", "x" } } } }));
+                    strictBad("d19 strict: default parts include violation rejected",
+                              "selftest_d19_strict_baddef5.ccomp.json",
+                              withDefaults({ { "p", { { "font-size", 16 } } } }));
+                    strictBad("d19 strict: default leaf parts key rejected even placeholder",
+                              "selftest_d19_strict_baddef6.ccomp.json",
+                              withDefaults({ { "p", { { "parts", "{{x}}" } } } }));
+                }
+                {
+                    const nlohmann::json compCarrier = nlohmann::json::parse(R"JSON({
+                      "parts": { "p": { "id": "a", "schema": "A" } },
+                      "template": { "type": "panel", "id": "r",
+                        "children": [ { "type": "A", "id": "a" } ] }
+                    })JSON");
+                    auto nestedHost = [&](const nlohmann::json& pval) {
+                        nlohmann::json host = nlohmann::json{
+                            { "template", { { "type", "panel" }, { "id", "r" },
+                                { "children", nlohmann::json::array({
+                                    { { "type", "C" }, { "id", "c" },
+                                      { "parts", { { "p", pval } } } } }) } } } };
+                        return strictPkg({ { "A", leafComp }, { "C", compCarrier },
+                                           { "Host", host } });
+                    };
+                    strictOk("d19 strict: nested component default parts accepted",
+                             "selftest_d19_strict_nestok.ccomp.json",
+                             nestedHost({ { "parts", { { "p", { { "caption", "ok" } } } } } }));
+                    strictBad("d19 strict: component target default part only allows parts",
+                              "selftest_d19_strict_nestextra.ccomp.json",
+                              nestedHost({ { "parts", { { "p", { { "caption", "ok" } } } } },
+                                           { "caption", "x" } }));
+                    wjson("selftest_d19_strict_nestnull.ccomp.json",
+                          nestedHost({ { "parts", { { "p", { { "caption", "ok" } } },
+                                                    { "extra", nullptr } } } }));
+                    const nlohmann::json beforeNull = m_components;
+                    check(!ImportComponentPackage(dir +
+                              "/selftest_d19_strict_nestnull.ccomp.json") &&
+                          m_components == beforeNull &&
+                          StatusHintText().find(u8"嵌套 parts 不能包含 null") !=
+                              std::string::npos,
+                          "d19 strict: nested parts rejects null");
+                }
+                {
+                    const nlohmann::json imgLeaf = nlohmann::json::parse(R"JSON({
+                      "parts": { "p": { "id": "img", "schema": "image",
+                        "include": ["image", "image-resource"] } },
+                      "template": { "type": "panel", "id": "r",
+                        "children": [ { "type": "image", "id": "img" } ] }
+                    })JSON");
+                    auto imgHost = [&](const nlohmann::json& val) {
+                        nlohmann::json host = nlohmann::json{
+                            { "template", { { "type", "panel" }, { "id", "r" },
+                                { "children", nlohmann::json::array({
+                                    { { "type", "ImgA" }, { "id", "a" },
+                                      { "parts", { { "p", val } } } } }) } } } };
+                        return strictPkg({ { "ImgA", imgLeaf }, { "ImgHost", host } });
+                    };
+                    strictOk("d19 strict: image default part placeholder accepted",
+                             "selftest_d19_strict_imgok.ccomp.json",
+                             imgHost({ { "image", "{{src}}" } }));
+                    strictBad("d19 strict: image/image-resource exclusion before placeholder",
+                              "selftest_d19_strict_imgbad.ccomp.json",
+                              imgHost({ { "image", "{{a}}" },
+                                        { "image-resource", "{{b}}" } }));
+                }
+                {
+                    auto depthPkg = [&](int n) {
+                        nlohmann::json comps = nlohmann::json::object();
+                        comps["C0"] = leafComp;
+                        nlohmann::json val = { { "p", { { "caption", "hi" } } } };
+                        for (int k = 1; k <= n; ++k) {
+                            const std::string cur = "C" + std::to_string(k);
+                            const std::string prev = "C" + std::to_string(k - 1);
+                            comps[cur] = nlohmann::json{
+                                { "parts", { { "p", { { "id", "c" },
+                                                       { "schema", prev } } } } },
+                                { "template", { { "type", "panel" }, { "id", "r" },
+                                    { "children", nlohmann::json::array({
+                                        { { "type", prev }, { "id", "c" } } }) } } } };
+                            val = { { "p", { { "parts", val } } } };
+                        }
+                        comps["X"] = nlohmann::json{
+                            { "template", { { "type", "panel" }, { "id", "r" },
+                                { "children", nlohmann::json::array({
+                                    { { "type", "C" + std::to_string(n) }, { "id", "x" },
+                                      { "parts", val } } }) } } } };
+                        return strictPkg(comps);
+                    };
+                    strictOk("d19 strict: nested parts depth 8 boundary accepted",
+                             "selftest_d19_strict_depth8.ccomp.json", depthPkg(8));
+                    strictBad("d19 strict: nested parts depth 9 rejected",
+                              "selftest_d19_strict_depth9.ccomp.json", depthPkg(9));
+                }
+                {
+                    NewProject();
+                    nlohmann::json oldProj = compDef(nlohmann::json::parse(R"JSON({
+                      "type": "panel", "id": "r",
+                      "children": [ { "type": "label", "id": "lbl" } ]
+                    })JSON"));
+                    oldProj["parts"] = { { "p", { { "id", "lbl" }, { "schema", "label" },
+                        { "include", nlohmann::json::array({ "caption", "rect" }) } } } };
+                    m_components = nlohmann::json::object();
+                    m_components["OldProj"] = oldProj;
+                    const nlohmann::json legacyPkg = nlohmann::json::parse(R"JSON({
+                      "components": {
+                        "LegacyHost": {
+                          "template": { "type": "panel", "id": "r",
+                            "children": [ { "type": "OldProj", "id": "o",
+                              "parts": { "p": { "caption": "{{text}}" } } } ] }
+                        }
+                      }
+                    })JSON");
+                    wjson("selftest_d19_strict_legacyext.ccomp.json", legacyPkg);
+                    check(ImportComponentPackage(dir +
+                              "/selftest_d19_strict_legacyext.ccomp.json") &&
+                          m_components.contains("LegacyHost"),
+                          "d19 strict: legacy external component old descriptor parts tolerated");
+                    NewProject();
+                }
+                {
+                    NewProject();
+                    m_components = nlohmann::json::object();
+                    m_components["label"] = compDef(nlohmann::json{
+                        { "type", "panel" }, { "id", "r" } });
+                    m_components["panel"] = compDef(nlohmann::json{
+                        { "type", "panel" }, { "id", "r" } });
+                    m_components["GoodSel"] = compDef(nlohmann::json::parse(R"JSON({
+                      "type": "panel", "id": "r",
+                      "children": [ { "type": "label", "id": "l" } ]
+                    })JSON"));
+                    syncToolboxComponents();
+                    const bool entered = EnterComponentEdit("GoodSel");
+                    const std::string selOut =
+                        dir + "/selftest_d19_strict_selskip.ccomp.json";
+                    const bool selectedExported =
+                        entered && ExportSelectedComponentPackage(selOut);
+                    if (entered) ExitComponentEdit(false);
+                    nlohmann::json selPkg;
+                    check(selectedExported &&
+                          rjson("selftest_d19_strict_selskip.ccomp.json", selPkg) &&
+                          selPkg["components"].size() == 1 &&
+                          selPkg["components"].contains("GoodSel"),
+                          "d19 strict: selected export ignores builtin-named stale components");
+                    NewProject();
+                }
+                {
+                    NewProject();
+                    nlohmann::json stale = compDef(nlohmann::json::parse(R"JSON({
+                      "type": "panel", "id": "r",
+                      "children": [ { "type": "edit-box", "id": "area_10" } ]
+                    })JSON"));
+                    stale["parts"] = {
+                        { "area_10", { { "id", "area_10" }, { "schema", "text-area" } } } };
+                    m_components = { { "StaleSchema", stale } };
+                    const std::string staleOut =
+                        dir + "/selftest_d19_strict_stale.ccomp.json";
+                    std::error_code ecStale;
+                    std::filesystem::remove(utf8Path(staleOut), ecStale);
+                    check(!ExportComponentPackage(staleOut) &&
+                          StatusHintText().find(u8"schema 与目标控件类型不匹配") !=
+                              std::string::npos &&
+                          StatusHintText().find(u8"组件部件…") != std::string::npos &&
+                          !fexists("selftest_d19_strict_stale.ccomp.json"),
+                          "d19 strict: stale part schema rejects export with fix guidance");
+                    nlohmann::json fixed = m_components["StaleSchema"];
+                    fixed["parts"]["area_10"]["schema"] = "edit-box";
+                    m_components["StaleSchema"] = fixed;
+                    check(ExportComponentPackage(
+                              dir + "/selftest_d19_strict_stalefixed.ccomp.json"),
+                          "d19 strict: updating part schema to target type allows export");
+                    NewProject();
+                }
+                NewProject();
+                {
+                    nlohmann::json tplBuiltParts = nlohmann::json::parse(R"JSON({
+                      "type": "panel", "id": "r",
+                      "children": [ { "type": "label", "id": "l", "parts": {} } ]
+                    })JSON");
+                    strictBad("d19 strict: builtin control node parts rejected",
+                              "selftest_d19_strict_builtparts.ccomp.json",
+                              strictPkg({ { "P", compDef(tplBuiltParts) } }));
+                    nlohmann::json tplData = nlohmann::json::parse(R"JSON({
+                      "type": "panel", "id": "r",
+                      "children": [ { "type": "list-view", "id": "lv",
+                        "columns": [ { "title": "C", "type": "not-a-control",
+                          "children": [ { "type": "AlsoNot", "page": 5 } ] } ] } ]
+                    })JSON");
+                    strictOk("d19 strict: data type/children/page not controls",
+                             "selftest_d19_strict_dataok.ccomp.json",
+                             strictPkg({ { "DataOk", compDef(tplData) } }));
+                    nlohmann::json tplDataBad = nlohmann::json::parse(R"JSON({
+                      "type": "panel", "id": "r",
+                      "children": [ { "type": "list-view", "id": "lv",
+                        "columns": [ { "title": "C", "leadingControl": "bad" } ] } ]
+                    })JSON");
+                    strictBad("d19 strict: data subtree slot non-object rejected",
+                              "selftest_d19_strict_databad.ccomp.json",
+                              strictPkg({ { "DataBad", compDef(tplDataBad) } }));
+                    nlohmann::json tplTabsOk = nlohmann::json::parse(R"JSON({
+                      "type": "panel", "id": "r",
+                      "children": [ { "type": "tab-control", "id": "t",
+                        "tabs": [ { "title": "T1" } ] } ]
+                    })JSON");
+                    strictOk("d19 strict: tab without page accepted",
+                             "selftest_d19_strict_tabsok.ccomp.json",
+                             strictPkg({ { "TabsOk", compDef(tplTabsOk) } }));
+                    nlohmann::json tplTabsBad = nlohmann::json::parse(R"JSON({
+                      "type": "panel", "id": "r",
+                      "children": [ { "type": "tab-control", "id": "t",
+                        "tabs": [ { "title": "T1", "page": "bad" } ] } ]
+                    })JSON");
+                    strictBad("d19 strict: tab non-object page rejected",
+                              "selftest_d19_strict_tabsbad.ccomp.json",
+                              strictPkg({ { "TabsBad", compDef(tplTabsBad) } }));
+                    nlohmann::json tplSlotBad = nlohmann::json::parse(R"JSON({
+                      "type": "panel", "id": "r",
+                      "children": [ { "type": "button", "id": "b",
+                        "leadingControl": "bad" } ]
+                    })JSON");
+                    strictBad("d19 strict: slot field non-object rejected",
+                              "selftest_d19_strict_slotbad.ccomp.json",
+                              strictPkg({ { "SlotBad", compDef(tplSlotBad) } }));
+                    nlohmann::json tplCellBad = nlohmann::json::parse(R"JSON({
+                      "type": "panel", "id": "r",
+                      "children": [ { "type": "list-view", "id": "lv",
+                        "cellControls": [ { "col": 0 } ] } ]
+                    })JSON");
+                    strictBad("d19 strict: invalid cellControls rejected",
+                              "selftest_d19_strict_cellbad.ccomp.json",
+                              strictPkg({ { "CellBad", compDef(tplCellBad) } }));
+                    nlohmann::json tplInst = nlohmann::json::parse(R"JSON({
+                      "type": "panel", "id": "r",
+                      "children": [ { "type": "A", "id": "a",
+                        "leadingControl": "prop-string", "trailingControl": 5,
+                        "children": "prop-children", "cellControls": "bad" } ]
+                    })JSON");
+                    strictOk("d19 strict: component instance props not scanned as slots",
+                             "selftest_d19_strict_instprops.ccomp.json",
+                             strictPkg({ { "A", compDef(nlohmann::json{
+                                              { "type", "panel" }, { "id", "r" } }) },
+                                         { "B", compDef(tplInst) } }));
+                    nlohmann::json tplChildrenType = nlohmann::json::parse(R"JSON({
+                      "type": "panel", "id": "r", "children": "bad"
+                    })JSON");
+                    strictBad("d19 strict: non-array children rejected",
+                              "selftest_d19_strict_childtype.ccomp.json",
+                              strictPkg({ { "ChildType", compDef(tplChildrenType) } }));
+                    nlohmann::json tplChildNonObj = nlohmann::json::parse(R"JSON({
+                      "type": "panel", "id": "r", "children": [ 1 ]
+                    })JSON");
+                    strictBad("d19 strict: non-object child control rejected",
+                              "selftest_d19_strict_childobj.ccomp.json",
+                              strictPkg({ { "ChildObj", compDef(tplChildNonObj) } }));
+                }
+                NewProject();
+                {
+                    nlohmann::json comps = nlohmann::json::object();
+                    const nlohmann::json panelDef = compDef(nlohmann::json{
+                        { "type", "panel" }, { "id", "r" } });
+                    for (int i = 0; i < 1024; ++i)
+                        comps["C" + std::to_string(i)] = panelDef;
+                    m_components = comps;
+                    check(ExportComponentPackage(dir + "/selftest_d19_strict_comp1024.ccomp.json"),
+                          "d19 strict: 1024 components boundary accepted");
+                    comps["C1024"] = panelDef;
+                    m_components = comps;
+                    check(!ExportComponentPackage(dir + "/selftest_d19_strict_comp1025.ccomp.json"),
+                          "d19 strict: 1025 components rejected by limit");
+                }
+                {
+                    auto partsComp = [](int n) {
+                        nlohmann::json ch = nlohmann::json::array();
+                        nlohmann::json parts = nlohmann::json::object();
+                        for (int i = 0; i < n; ++i) {
+                            const std::string id = "l" + std::to_string(i);
+                            ch.push_back({ { "type", "label" }, { "id", id } });
+                            parts["p" + std::to_string(i)] = {
+                                { "id", id }, { "schema", "label" },
+                                { "include", nlohmann::json::array({ "caption" }) } };
+                        }
+                        return nlohmann::json{ { "parts", parts },
+                            { "template", { { "type", "panel" }, { "id", "r" },
+                                { "children", ch } } } };
+                    };
+                    m_components = { { "Parts1024", partsComp(1024) } };
+                    check(ExportComponentPackage(dir + "/selftest_d19_strict_parts1024.ccomp.json"),
+                          "d19 strict: 1024 parts boundary accepted");
+                    m_components = { { "Parts1025", partsComp(1025) } };
+                    check(!ExportComponentPackage(dir + "/selftest_d19_strict_parts1025.ccomp.json"),
+                          "d19 strict: 1025 parts rejected by limit");
+                }
+                {
+                    auto nodeComp = [](int childrenCount) {
+                        nlohmann::json ch = nlohmann::json::array();
+                        for (int i = 0; i < childrenCount; ++i)
+                            ch.push_back({ { "type", "label" },
+                                           { "id", "l" + std::to_string(i) } });
+                        return nlohmann::json{ { "template", { { "type", "panel" },
+                            { "id", "r" }, { "children", ch } } } };
+                    };
+                    m_components = { { "Nodes16384", nodeComp(16383) } };
+                    check(ExportComponentPackage(dir + "/selftest_d19_strict_nodes16384.ccomp.json"),
+                          "d19 strict: 16384 control nodes boundary accepted");
+                    m_components = { { "Nodes16385", nodeComp(16384) } };
+                    check(!ExportComponentPackage(dir + "/selftest_d19_strict_nodes16385.ccomp.json"),
+                          "d19 strict: 16385 control nodes rejected by limit");
+                }
+                NewProject();
+                {
+                    nlohmann::json comps = nlohmann::json::object();
+                    const nlohmann::json panelDef = compDef(nlohmann::json{
+                        { "type", "panel" }, { "id", "r" } });
+                    for (int i = 0; i < 900; ++i)
+                        comps["M" + std::to_string(i)] = panelDef;
+                    std::vector<std::string> pkgs;
+                    for (int pIdx = 0; pIdx < 5; ++pIdx) {
+                        nlohmann::json pkg = {
+                            { "format", "cornerstone.components" }, { "version", 1 },
+                            { "meta", { { "id", "map.pk" + std::to_string(pIdx) },
+                                        { "version", "1.0.0" } } },
+                            { "components", comps } };
+                        const std::string fn = "selftest_d19_strict_mapentry" +
+                                               std::to_string(pIdx) + ".ccomp.json";
+                        wjson(fn, pkg);
+                        pkgs.push_back(dir + "/" + fn);
+                    }
+                    const std::string mapOut =
+                        dir + "/selftest_d19_strict_mapentries.ccompmap.json";
+                    std::error_code ecMap;
+                    std::filesystem::remove(utf8Path(mapOut), ecMap);
+                    check(!GenerateComponentMapFromPackages(pkgs, mapOut, true) &&
+                          !fexists("selftest_d19_strict_mapentries.ccompmap.json"),
+                          "d19 strict: map entries over 4096 rejected without output");
+                }
+                NewProject();
+            }
+        }
+
+        // 组件重命名：定义/引用/实例/幽灵刷新/校验/撤销（含旧非法名迁正）
+        {
+            NewProject();
+            nlohmann::json leafComp = {
+                { "template", { { "type", "panel" }, { "id", "leafRoot" },
+                    { "children", nlohmann::json::array({
+                        { { "type", "label" }, { "id", "leafLbl" } } }) } } } };
+            m_components = nlohmann::json::object();
+            m_components["A"] = leafComp;
+            m_components["B"] = {
+                { "parts", { { "a", { { "id", "aInst" }, { "schema", "A" } } } } },
+                { "template", { { "type", "panel" }, { "id", "bRoot" },
+                    { "children", nlohmann::json::array({
+                        { { "type", "A" }, { "id", "aInst" } } }) } } } };
+            syncToolboxComponents();
+            placeControl("A", 100, 100, false);
+            placeControl("B", 300, 100, false);
+            std::string aInstId, bInstId;
+            for (auto& it : m_items) {
+                if (it.model && it.model->props.type == "A") aInstId = it.model->props.id;
+                if (it.model && it.model->props.type == "B") bInstId = it.model->props.id;
+            }
+            check(!aInstId.empty() && !bInstId.empty(), "comp rename: placed fixtures");
+            std::string err;
+            check(!renameComponent("A", "Bad.Name", err) && !err.empty(),
+                  "comp rename: invalid new name rejected");
+            check(!renameComponent("A", "panel", err),
+                  "comp rename: builtin/reserved name rejected");
+            check(!renameComponent("A", "B", err),
+                  "comp rename: existing component name rejected");
+            check(!renameComponent("A", "A", err), "comp rename: same name rejected");
+            check(!renameComponent("NoSuch", "X", err),
+                  "comp rename: missing component rejected");
+            const size_t sigBefore = m_ghostSig.count(aInstId)
+                ? m_ghostSig[aInstId] : 0;
+            check(renameComponent("A", "A2", err), "comp rename: valid rename succeeds");
+            check(m_components.contains("A2") && !m_components.contains("A") &&
+                  m_components["B"]["template"]["children"][0].value("type", "") == "A2" &&
+                  m_components["B"]["parts"]["a"].value("schema", "") == "A2",
+                  "comp rename: definition and references remapped");
+            bool instRenamed = false;
+            for (auto& it : m_items)
+                if (it.model && it.model->props.id == aInstId &&
+                    it.model->props.type == "A2") instRenamed = true;
+            check(instRenamed, "comp rename: placed instance type updated");
+            int ghostCount = 0;
+            for (auto& it : m_items)
+                if (it.model && it.model->props.extended.value("_compGhost", "") == aInstId)
+                    ++ghostCount;
+            const bool ghostSigUpdated = m_ghostSig.count(aInstId) &&
+                m_ghostSig[aInstId] != sigBefore;
+            check(ghostCount > 0 && ghostSigUpdated,
+                  "comp rename: instance ghost expanded with new name");
+            ShowRenameComponentDialog("A2");
+            check(m_compRenameDlg.IsValid() && m_compRenameEdit.IsValid() &&
+                  m_compRenameEdit.GetString(PropertyNames::kTextContent) == "A2",
+                  "comp rename: dialog prefilled with old name");
+            if (m_compRenameDlg.IsValid())
+                m_compRenameDlg.SetBool(PropertyNames::kVisible, 0);
+            check(Undo() && m_components.contains("A") && !m_components.contains("A2") &&
+                  m_components["B"]["template"]["children"][0].value("type", "") == "A" &&
+                  m_components["B"]["parts"]["a"].value("schema", "") == "A",
+                  "comp rename: undo restores definition and references");
+            bool instRestored = false;
+            for (auto& it : m_items)
+                if (it.model && it.model->props.id == aInstId &&
+                    it.model->props.type == "A") instRestored = true;
+            check(instRestored, "comp rename: undo restores placed instance type");
+            check(Redo() && m_components.contains("A2") &&
+                  m_components["B"]["template"]["children"][0].value("type", "") == "A2",
+                  "comp rename: redo restores renamed definition and references");
+            m_pendingRenameOld = "A2";
+            m_pendingRenameNew = "A3";
+            TickInput();
+            check(m_components.contains("A3") && !m_components.contains("A2") &&
+                  m_components["B"]["template"]["children"][0].value("type", "") == "A3",
+                  "comp rename: deferred confirmation applies in TickInput");
+            m_pendingRenameOld = "A3";
+            m_pendingRenameNew = "Bad.Name";
+            TickInput();
+            check(m_components.contains("A3") && m_msgDlg.IsValid() &&
+                  m_msgDlg.GetBool(PropertyNames::kVisible),
+                  "comp rename: deferred failure shows popup and keeps state");
+            if (m_msgDlg.IsValid()) m_msgDlg.SetBool(PropertyNames::kVisible, 0);
+            m_components["Bad.Name"] = leafComp;
+            m_components["UsesBad"] = {
+                { "template", { { "type", "panel" }, { "id", "uBadRoot" },
+                    { "children", nlohmann::json::array({
+                        { { "type", "Bad.Name" }, { "id", "uBadInst" } } }) } } } };
+            syncToolboxComponents();
+            placeControl("Bad.Name", 100, 200, false);
+            std::string badInstId;
+            for (auto& it : m_items)
+                if (it.model && it.model->props.type == "Bad.Name")
+                    badInstId = it.model->props.id;
+            check(!badInstId.empty() &&
+                  renameComponent("Bad.Name", "GoodName", err) &&
+                  m_components.contains("GoodName") &&
+                  !m_components.contains("Bad.Name") &&
+                  m_components["UsesBad"]["template"]["children"][0].value("type", "") ==
+                      "GoodName" &&
+                  findModel(badInstId) &&
+                  findModel(badInstId)->props.type == "GoodName",
+                  "comp rename: legacy invalid old name migrates with refs and instance");
+            m_components["button"] = leafComp;
+            check(!renameComponent("button", "GoodBuiltinOld", err) &&
+                  m_components.contains("button"),
+                  "comp rename: builtin-named legacy old rejected safely");
+            m_components["BrokenDef"] = 42;
+            check(!renameComponent("BrokenDef", "X", err) &&
+                  err.find(u8"组件定义无效") != std::string::npos,
+                  "comp rename: non-object definition rejected");
+            NewProject();
+        }
+
+        // 状态栏选中状态同步 + 网格间距 5px/10px 可配置（最小 5px）
+        {
+            NewProject();
+            SetCanvasSize(800.0f, 600.0f);
+            placeControl("tBtn", 100.0f, 100.0f, false);
+            std::string id1 = m_items.empty() ? std::string() : m_items.back().model->props.id;
+            placeControl("tLabel", 300.0f, 100.0f, false);
+            std::string id2 = m_items.empty() ? std::string() : m_items.back().model->props.id;
+            check(!id1.empty() && !id2.empty(), "status selection: placed fixtures");
+            selectItem(id1);
+            check(m_statusSelectionText == u8"已选中 1 个控件",
+                  "status selection: single selection text updated");
+            if (!id2.empty()) setSelection({ id1, id2 });
+            check(m_statusSelectionText == u8"已选中 2 个控件",
+                  "status selection: multi selection text updated");
+            selectItem("");
+            check(m_statusSelectionText == u8"未选中控件",
+                  "status selection: cleared text updated");
+            check(createComponentFromSelection("StatusComp", id1),
+                  "status selection: component fixture created");
+            const bool enteredStatusComp = EnterComponentEdit("StatusComp");
+            if (enteredStatusComp) ExitComponentEdit(true);
+            check(enteredStatusComp && !IsEditingComponent(),
+                  "status selection: enter/exit component edit");
+            check(m_statusSelectionText == u8"未选中控件",
+                  "status selection: cleared after component edit return");
+            placeControl("StatusComp", 400.0f, 200.0f, false);
+            check(m_statusSelectionText == u8"已选中 1 个控件",
+                  "status selection: selecting after component edit updates text");
+            const float g0 = m_gridCell;
+            SetGridCellSize(5.0f);
+            check(std::fabs(m_gridCell - 5.0f) < 0.01f,
+                  "grid cell: 5px configurable");
+            SetGridCellSize(2.0f);
+            check(std::fabs(m_gridCell - 5.0f) < 0.01f,
+                  "grid cell: below 5px clamped to minimum");
+            SetGridCellSize(10.0f);
+            check(std::fabs(m_gridCell - 10.0f) < 0.01f,
+                  "grid cell: 10px configurable");
+            SetGridCellSize(g0);
+            NewProject();
+        }
+
+        // 组件编辑返回：定义变化触发未保存标记（退出保存判断依据）
+        {
+            NewProject();
+            placeControl("tBtn", 100.0f, 100.0f, false);
+            std::string bid = m_items.empty() ? std::string() : m_items.back().model->props.id;
+            check(createComponentFromSelection("DirtyComp", bid),
+                  "comp dirty: fixture created");
+            auto savedDirtyFn = m_dirtyFn;
+            int dirtyCalls = 0;
+            m_dirtyFn = [&]() { ++dirtyCalls; };
+            const bool entered1 = EnterComponentEdit("DirtyComp");
+            if (entered1 && !m_items.empty() && m_items.front().model)
+                m_items.front().model->props.rect.w += 3.0f;
+            if (entered1) ExitComponentEdit(true);
+            check(entered1 && dirtyCalls == 1,
+                  "comp dirty: changed template marks dirty on exit apply");
+            const bool entered2 = EnterComponentEdit("DirtyComp");
+            if (entered2) ExitComponentEdit(true);
+            check(entered2 && dirtyCalls == 1,
+                  "comp dirty: unchanged template does not re-mark dirty");
+            m_dirtyFn = savedDirtyFn;
+            const bool entered3 = EnterComponentEdit("DirtyComp");
+            bool multiRootRejected = false;
+            if (entered3) {
+                selectItem("");
+                placeControl("tBtn", 900.0f, 700.0f, false);
+                size_t rootCount = 0;
+                for (const auto& it : m_items)
+                    if (it.parentId.empty()) ++rootCount;
+                if (rootCount >= 2) {
+                    ExitComponentEdit(true);
+                    multiRootRejected =
+                        IsEditingComponent() && m_msgDlg.IsValid() &&
+                        m_msgDlg.GetBool(PropertyNames::kVisible);
+                    if (m_msgDlg.IsValid()) m_msgDlg.SetBool(PropertyNames::kVisible, 0);
+                }
+                if (IsEditingComponent()) ExitComponentEdit(false);
+            }
+            check(entered3 && multiRootRejected && !IsEditingComponent(),
+                  "comp dirty: multi-root template apply rejected and keeps edit state");
+            NewProject();
+        }
+
         // B2 退出生命周期夹具：保留 dirty 缓冲 + 关闭窗口确认框，App 退出时先销毁 CanvasPane/CodeEditor 再 Shutdown 引擎
         check(OpenProjectDocument(convertedCopyManifest, err) && IsProjectMode() &&
               ProjectInfo().name == "converted_copy",
@@ -28377,6 +30092,14 @@ void CanvasPane::mountResourceProviders() {
     m_viewport->LoadLayout(j.dump());
 }
 
+void CanvasPane::refreshStatusSelection() {
+    std::string txt = m_selIds.empty()
+        ? std::string(u8"未选中控件")
+        : (u8"已选中 " + std::to_string(m_selIds.size()) + u8" 个控件");
+    m_statusSelectionText = txt;
+    writeStatusItem("statusSelection", txt);
+}
+
 // 状态栏右段：缩放/设计尺寸/控件数/网格（缩放/画布尺寸/网格开关/增删控件时刷新）。
 void CanvasPane::refreshStatusRight() {
     std::string txt = u8"缩放 " + std::to_string((int)std::lround(m_zoom * 100.0f)) + "%"
@@ -28405,7 +30128,7 @@ void CanvasPane::SetPreviewMode(bool on) {
         if (m_alignV.IsValid()) m_alignV.SetBool(PropertyNames::kVisible, 0);
         if (m_alignH.IsValid()) m_alignH.SetBool(PropertyNames::kVisible, 0);
         m_pendingPlaceTool.clear();
-        if (m_dragGhost.IsValid()) { m_dragGhost.Destroy(); m_dragGhost = Control(); }
+        DialogFocus::destroyControl(m_dragGhost);
         m_dragId.clear();
         m_dragParentId.clear();
         m_dragCtl = Control();
@@ -29167,8 +30890,7 @@ void CanvasPane::SetEventPanelVisible(bool visible) {
     m_evTabActive = visible;
     if (!visible) {
         if (m_evList.IsValid()) {
-            m_evList.Destroy();
-            m_evList = Control();
+            DialogFocus::destroyControl(m_evList);
         }
         if (m_evMenuTree.IsValid()) m_evMenuTree.SetBool(PropertyNames::kVisible, false);
         if (m_evHost.IsValid()) { const UIRect r = m_evHost.GetRect(); m_evHost.SetRect(r.x, r.y, r.w, r.h); }
@@ -29861,7 +31583,7 @@ void CanvasPane::refreshEventPanel() {
     m_selectedMenuPath.clear();
     if (m_evTabActive) ensureEventList();
     for (auto& r : m_evRows)
-        if (r.IsValid()) r.Destroy();
+        DialogFocus::destroyControl(r);
     m_evRows.clear();
     m_seenEvW = 0.0f;
     m_evTypeItems.clear();
@@ -29940,7 +31662,7 @@ void CanvasPane::refreshEventPanel() {
     if (auto note = m_ui->FindControl("evtNote"); note.IsValid())
         note.SetBool(PropertyNames::kVisible, false);
     for (auto& r : m_evRows)
-        if (r.IsValid()) r.Destroy();
+        DialogFocus::destroyControl(r);
     m_evRows.clear();
     if (m_evList.IsValid()) {
         while (m_evListRows > 0) {
@@ -30061,9 +31783,7 @@ void CanvasPane::deleteSelected() {
     // 反向（后代先删）：控件销毁（视口内）+ 模型条目移除 + 树节点移除
     for (auto rit = toRemove.rbegin(); rit != toRemove.rend(); ++rit) {
         if (PlacedControl* pc = placedById(*rit)) {
-            if (pc->ctl.IsValid()) {
-                pc->ctl.Destroy();
-            }
+            DialogFocus::destroyControl(pc->ctl);
         }
         for (auto it = m_items.begin(); it != m_items.end(); ++it)
             if (it->model->props.id == *rit) { m_items.erase(it); break; }
@@ -31490,6 +33210,594 @@ static void stripGhostJson(nlohmann::json& j) {
     }
 }
 
+// ── 设计 19 阶段 A/G：包格式、名称白名单、控件树遍历与生成器公共助手 ──
+namespace {
+
+constexpr std::size_t kComponentNameMaxCodepoints = 64;
+constexpr std::size_t kComponentMapPrefixMaxCodepoints = 24;
+constexpr unsigned kComponentMapFallbackHashDigits = 12;
+constexpr unsigned kComponentMapFallbackMaxHexDigits = 16;
+constexpr unsigned kComponentMapFallbackHexStep = 4;
+constexpr std::int64_t kMaxThemePackageVersion = 1;
+constexpr std::int64_t kMaxComponentPackageVersion = 1;
+constexpr const char* kDefaultPackageVersion = "1.0.0";
+
+std::string trimText(const std::string& s) {
+    std::size_t b = 0, e = s.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+    return s.substr(b, e - b);
+}
+
+bool hasSuffixNoCase(const std::string& s, const std::string& suffix) {
+    if (suffix.size() > s.size()) return false;
+    const std::size_t off = s.size() - suffix.size();
+    for (std::size_t i = 0; i < suffix.size(); ++i) {
+        const unsigned char a = static_cast<unsigned char>(s[off + i]);
+        const unsigned char b = static_cast<unsigned char>(suffix[i]);
+        if (std::tolower(a) != std::tolower(b)) return false;
+    }
+    return true;
+}
+
+bool decodeUtf8Strict(const std::string& s, std::vector<std::uint32_t>& out) {
+    out.clear();
+    out.reserve(s.size());
+    std::size_t i = 0;
+    const std::size_t n = s.size();
+    while (i < n) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) {
+            out.push_back(static_cast<std::uint32_t>(c));
+            ++i;
+            continue;
+        }
+        std::uint32_t cp = 0;
+        std::size_t need = 0;
+        std::uint32_t minCp = 0;
+        if (c >= 0xC2 && c <= 0xDF) { cp = c & 0x1F; need = 1; minCp = 0x80; }
+        else if (c >= 0xE0 && c <= 0xEF) { cp = c & 0x0F; need = 2; minCp = 0x800; }
+        else if (c >= 0xF0 && c <= 0xF4) { cp = c & 0x07; need = 3; minCp = 0x10000; }
+        else return false;
+        if (i + need >= n) return false;
+        for (std::size_t k = 1; k <= need; ++k) {
+            const unsigned char cc = static_cast<unsigned char>(s[i + k]);
+            if ((cc & 0xC0) != 0x80) return false;
+            cp = (cp << 6) | (cc & 0x3F);
+        }
+        if (cp < minCp || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
+        out.push_back(cp);
+        i += need + 1;
+    }
+    return true;
+}
+
+void appendUtf8(std::string& out, std::uint32_t cp) {
+    if (cp <= 0x7F) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FF) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp <= 0xFFFF) {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+}
+
+bool truncateUtf8Codepoints(const std::string& s, std::size_t maxCp, std::string& out) {
+    std::vector<std::uint32_t> cps;
+    if (!decodeUtf8Strict(s, cps)) return false;
+    out.clear();
+    const std::size_t take = (std::min)(cps.size(), maxCp);
+    for (std::size_t i = 0; i < take; ++i) appendUtf8(out, cps[i]);
+    return true;
+}
+
+const std::set<std::string>& builtinControlTypes() {
+    static const std::set<std::string> kTypes = {
+        "label", "button", "edit-box", "combo-box", "text-area", "code-editor",
+        "check-box", "progress-bar", "slider", "scroll-bar", "panel", "win-frame",
+        "color-picker", "popup", "confirm-popup", "dialog", "context-menu", "menu-bar",
+        "numeric-up-down", "splitter", "tree-view", "list-view", "tab-control",
+        "image", "animation", "shape", "status-bar",
+        // 历史别名保留占用（design/19 §5.2）
+        "image-button",
+    };
+    return kTypes;
+}
+
+bool isBuiltinControlType(const std::string& type) {
+    return builtinControlTypes().count(type) != 0;
+}
+
+bool isAllowedComponentNameCodepoint(std::uint32_t cp) {
+    if (cp < 0x80) {
+        return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') ||
+               (cp >= '0' && cp <= '9') || cp == '_' || cp == '-';
+    }
+    return Designer::UnicodeNameCategories::isLnm(cp);
+}
+
+bool isValidComponentName(const std::string& name, std::string* why) {
+    auto reject = [&](std::string reason) {
+        if (why) *why = std::move(reason);
+        return false;
+    };
+    std::vector<std::uint32_t> cps;
+    if (!decodeUtf8Strict(name, cps)) return reject(u8"不是合法 UTF-8");
+    if (cps.empty() || cps.size() > kComponentNameMaxCodepoints)
+        return reject(u8"长度必须为 1–" + std::to_string(kComponentNameMaxCodepoints) +
+                      u8" 个 Unicode 码点");
+    bool prevUnderscore = false;
+    for (std::uint32_t cp : cps) {
+        if (!isAllowedComponentNameCodepoint(cp)) return reject(u8"包含不允许的字符");
+        if (cp == '_') {
+            if (prevUnderscore) return reject(u8"不得包含连续下划线 __");
+            prevUnderscore = true;
+        } else {
+            prevUnderscore = false;
+        }
+    }
+    if (isBuiltinControlType(name)) return reject(u8"与内建控件类型同名");
+    return true;
+}
+
+bool isJsonPositiveInt(const nlohmann::json& v, std::int64_t maxVal, std::int64_t& out) {
+    if (!v.is_number_integer()) return false;
+    if (v.is_number_unsigned()) {
+        const std::uint64_t u = v.get<std::uint64_t>();
+        if (u == 0 || u > static_cast<std::uint64_t>(maxVal)) return false;
+        out = static_cast<std::int64_t>(u);
+        return true;
+    }
+    const std::int64_t i = v.get<std::int64_t>();
+    if (i < 1 || i > maxVal) return false;
+    out = i;
+    return true;
+}
+
+class DuplicateKeySax : public nlohmann::json_sax<nlohmann::json> {
+public:
+    bool null() override { return true; }
+    bool boolean(bool) override { return true; }
+    bool number_integer(number_integer_t) override { return true; }
+    bool number_unsigned(number_unsigned_t) override { return true; }
+    bool number_float(number_float_t, const string_t&) override { return true; }
+    bool string(string_t&) override { return true; }
+    bool binary(binary_t&) override { return true; }
+    bool start_object(std::size_t) override {
+        m_frames.push_back(Frame{ true, {} });
+        return true;
+    }
+    bool key(string_t& val) override {
+        if (!m_frames.empty() && m_frames.back().object) {
+            if (!m_frames.back().keys.insert(val).second) {
+                m_duplicate = true;
+                m_duplicateKey = val;
+                return false;
+            }
+        }
+        return true;
+    }
+    bool end_object() override {
+        if (!m_frames.empty()) m_frames.pop_back();
+        return true;
+    }
+    bool start_array(std::size_t) override {
+        m_frames.push_back(Frame{ false, {} });
+        return true;
+    }
+    bool end_array() override {
+        if (!m_frames.empty()) m_frames.pop_back();
+        return true;
+    }
+    bool parse_error(std::size_t, const std::string&,
+                     const nlohmann::detail::exception& ex) override {
+        m_parseError = ex.what();
+        return false;
+    }
+
+    bool hadDuplicate() const { return m_duplicate; }
+    const std::string& duplicateKey() const { return m_duplicateKey; }
+    const std::string& parseError() const { return m_parseError; }
+
+private:
+    struct Frame {
+        bool object = false;
+        std::set<std::string> keys;
+    };
+    std::vector<Frame> m_frames;
+    bool m_duplicate = false;
+    std::string m_duplicateKey;
+    std::string m_parseError;
+};
+
+bool parseJsonNoDuplicates(const std::string& text, nlohmann::json& out, std::string& err) {
+    std::string body = text;
+    if (body.size() >= 3 && body.compare(0, 3, "\xEF\xBB\xBF") == 0) body.erase(0, 3);
+    DuplicateKeySax sax;
+    const bool ok = nlohmann::json::sax_parse(body, &sax);
+    if (sax.hadDuplicate()) {
+        err = u8"重复的 JSON 对象键：" + sax.duplicateKey();
+        return false;
+    }
+    if (!ok) {
+        err = sax.parseError().empty() ? std::string(u8"JSON 解析失败") : sax.parseError();
+        return false;
+    }
+    out = nlohmann::json::parse(body, nullptr, false);
+    if (out.is_discarded()) {
+        err = u8"JSON 解析失败";
+        return false;
+    }
+    return true;
+}
+
+bool readTextFileRaw(const std::string& path, std::string& out) {
+    std::ifstream f(utf8Path(path), std::ios::binary);
+    if (!f) return false;
+    out.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return true;
+}
+
+bool readTextFileLimited(const std::string& path, std::size_t maxBytes,
+                         std::string& out, std::string& err) {
+    std::ifstream probe(utf8Path(path), std::ios::binary);
+    if (!probe) {
+        err = u8"无法读取文件 " + path;
+        return false;
+    }
+    probe.seekg(0, std::ios::end);
+    const std::streamoff sz = probe.tellg();
+    if (sz < 0) {
+        err = u8"无法读取文件 " + path;
+        return false;
+    }
+    if (static_cast<std::uint64_t>(sz) > static_cast<std::uint64_t>(maxBytes)) {
+        err = u8"文件超过大小上限（" + std::to_string(maxBytes) + u8" 字节）：" + path;
+        return false;
+    }
+    probe.close();
+    if (!readTextFileRaw(path, out)) {
+        err = u8"无法读取文件 " + path;
+        return false;
+    }
+    return true;
+}
+
+bool writeTextFileRaw(const std::string& path, const std::string& text) {
+    std::ofstream f(utf8Path(path), std::ios::binary);
+    if (!f) return false;
+    f.write(text.data(), static_cast<std::streamsize>(text.size()));
+    return f.good();
+}
+
+std::string packageFileStem(const std::string& path) {
+    std::string stem = std::filesystem::u8path(path).filename().u8string();
+    static const char* kExts[] = { ".ccompmap.json", ".ctheme.json", ".ccomp.json", ".json" };
+    for (const char* ext : kExts) {
+        if (hasSuffixNoCase(stem, ext)) {
+            stem.erase(stem.size() - std::strlen(ext));
+            break;
+        }
+    }
+    return stem;
+}
+
+bool validatePackageMetaTypes(const nlohmann::json& root, std::string& err) {
+    if (!root.contains("meta")) return true;
+    const auto& meta = root["meta"];
+    if (!meta.is_object()) {
+        err = u8"meta 必须是 object";
+        return false;
+    }
+    if (meta.contains("id") && !meta["id"].is_string()) {
+        err = u8"meta.id 必须是字符串";
+        return false;
+    }
+    if (meta.contains("version") && !meta["version"].is_string()) {
+        err = u8"meta.version 必须是字符串";
+        return false;
+    }
+    return true;
+}
+
+nlohmann::json defaultPackageMeta(const std::string& stem) {
+    return nlohmann::json{
+        { "id", stem },
+        { "name", stem },
+        { "version", kDefaultPackageVersion },
+        { "author", "" },
+        { "description", "" },
+        { "tags", nlohmann::json::array() },
+        { "license", "" },
+    };
+}
+
+// 控件节点树遍历（design/19 §5.1/§5.2/§5.3；与引擎 CR20261228001 visitControl/scanStructure 同口径）：
+// - 真实控制节点才处理 type/children/tabs.page/槽字段；组件实例节点的其余字段是 props 值，不扫描；
+// - 数据/结构子树（items/columns/rows/cells/menus/... 任意嵌套）只递归发现槽控件
+//   leadingControl/trailingControl/editorControl/cellControls[].control，不把数据对象自身
+//   type/children/tabs/page 当控制节点；props/parts/events/bind 子树跳过。
+template <typename Json, typename Fn>
+void walkComponentControlNode(Json& node, Fn& fn);
+
+template <typename Json, typename Fn>
+void walkComponentCellControls(Json& v, Fn& fn) {
+    if (!v.is_array()) return;
+    for (auto& el : v) {
+        if (!el.is_object()) continue;
+        auto ct = el.find("control");
+        if (ct != el.end() && ct->is_object()) walkComponentControlNode(*ct, fn);
+    }
+}
+
+template <typename Json, typename Fn>
+void walkComponentSlotStructure(Json& value, Fn& fn, const char* skipTopKey = nullptr) {
+    if (value.is_array()) {
+        for (auto& el : value) walkComponentSlotStructure(el, fn);
+        return;
+    }
+    if (!value.is_object()) return;
+    for (auto it = value.begin(); it != value.end(); ++it) {
+        const std::string key = it.key();
+        if (skipTopKey && key == skipTopKey) continue;
+        if (key == "leadingControl" || key == "trailingControl" || key == "editorControl") {
+            if (it.value().is_object()) walkComponentControlNode(it.value(), fn);
+            continue;
+        }
+        if (key == "cellControls") {
+            walkComponentCellControls(it.value(), fn);
+            continue;
+        }
+        if (key == "props" || key == "parts" || key == "events" || key == "bind") continue;
+        walkComponentSlotStructure(it.value(), fn);
+    }
+}
+
+template <typename Json, typename Fn>
+void walkComponentControlNode(Json& node, Fn& fn) {
+    if (!node.is_object()) return;
+    const bool hasType = node.contains("type") && node["type"].is_string();
+    const std::string typeBefore =
+        hasType ? node["type"].template get<std::string>() : std::string();
+    const bool builtin = hasType && builtinControlTypes().count(typeBefore) != 0;
+    fn(node);
+    if (!builtin) return;   // 组件实例节点（或未知类型）：其余字段为 props 值，不扫描
+    if (node.contains("children") && node["children"].is_array())
+        for (auto& ch : node["children"])
+            if (ch.is_object()) walkComponentControlNode(ch, fn);
+    if (node.contains("tabs") && node["tabs"].is_array())
+        for (auto& tab : node["tabs"]) {
+            if (!tab.is_object()) continue;
+            auto pg = tab.find("page");
+            if (pg != tab.end() && pg->is_object()) walkComponentControlNode(*pg, fn);
+            walkComponentSlotStructure(tab, fn, "page");
+        }
+    for (auto it = node.begin(); it != node.end(); ++it) {
+        const std::string key = it.key();
+        if (key == "children" || key == "tabs" || key == "props" || key == "parts" ||
+            key == "events" || key == "bind")
+            continue;
+        if (key == "leadingControl" || key == "trailingControl" || key == "editorControl") {
+            if (it.value().is_object()) walkComponentControlNode(it.value(), fn);
+            continue;
+        }
+        if (key == "cellControls") {
+            walkComponentCellControls(it.value(), fn);
+            continue;
+        }
+        walkComponentSlotStructure(it.value(), fn);
+    }
+}
+
+template <typename Json, typename Fn>
+void walkComponentTemplateControls(Json& tpl, Fn fn) {
+    walkComponentControlNode(tpl, fn);
+}
+
+void collectDefinitionComponentRefs(const nlohmann::json& def, std::set<std::string>& out) {
+    if (!def.is_object()) return;
+    auto tplIt = def.find("template");
+    if (tplIt != def.end() && tplIt->is_object()) {
+        const nlohmann::json& tpl = *tplIt;
+        walkComponentTemplateControls(tpl, [&](const nlohmann::json& node) {
+            if (!node.is_object()) return;
+            auto t = node.find("type");
+            if (t != node.end() && t->is_string()) {
+                const std::string type = t->get<std::string>();
+                if (!isBuiltinControlType(type)) out.insert(type);
+            }
+        });
+    }
+    auto partsIt = def.find("parts");
+    if (partsIt != def.end() && partsIt->is_object()) {
+        for (auto it = partsIt->begin(); it != partsIt->end(); ++it) {
+            if (!it.value().is_object()) continue;
+            auto s = it.value().find("schema");
+            if (s != it.value().end() && s->is_string()) {
+                const std::string schema = s->get<std::string>();
+                if (!isBuiltinControlType(schema)) out.insert(schema);
+            }
+        }
+    }
+}
+
+void remapDefinitionComponentRefs(nlohmann::json& def,
+                                  const std::map<std::string, std::string>& renames) {
+    if (!def.is_object() || renames.empty()) return;
+    auto remapType = [&](std::string& type) {
+        auto it = renames.find(type);
+        if (it != renames.end()) type = it->second;
+    };
+    auto tplIt = def.find("template");
+    if (tplIt != def.end() && tplIt->is_object()) {
+        walkComponentTemplateControls(*tplIt, [&](nlohmann::json& node) {
+            if (!node.is_object()) return;
+            auto t = node.find("type");
+            if (t != node.end() && t->is_string()) {
+                std::string type = t->get<std::string>();
+                remapType(type);
+                *t = type;
+            }
+        });
+    }
+    auto partsIt = def.find("parts");
+    if (partsIt != def.end() && partsIt->is_object()) {
+        for (auto it = partsIt->begin(); it != partsIt->end(); ++it) {
+            if (!it.value().is_object()) continue;
+            auto s = it.value().find("schema");
+            if (s != it.value().end() && s->is_string()) {
+                std::string schema = s->get<std::string>();
+                remapType(schema);
+                *s = schema;
+            }
+        }
+    }
+}
+
+bool checkComponentDependencyCycles(const std::map<std::string, nlohmann::json>& defs,
+                                    const std::set<std::string>& starts, std::string& err) {
+    std::map<std::string, int> state;
+    std::vector<std::string> stack;
+    std::function<bool(const std::string&)> dfs = [&](const std::string& cur) -> bool {
+        state[cur] = 1;
+        stack.push_back(cur);
+        std::set<std::string> refs;
+        const auto dit = defs.find(cur);
+        if (dit != defs.end()) collectDefinitionComponentRefs(dit->second, refs);
+        for (const auto& ref : refs) {
+            if (defs.find(ref) == defs.end()) continue;
+            if (state[ref] == 1) {
+                std::string chain;
+                bool onChain = false;
+                for (const auto& n : stack) {
+                    if (n == ref) onChain = true;
+                    if (onChain) {
+                        if (!chain.empty()) chain += " -> ";
+                        chain += n;
+                    }
+                }
+                if (!chain.empty()) chain += " -> ";
+                chain += ref;
+                err = u8"组件依赖存在循环或自引用：" + chain;
+                return false;
+            }
+            if (state[ref] == 0 && !dfs(ref)) return false;
+        }
+        stack.pop_back();
+        state[cur] = 2;
+        return true;
+    };
+    for (const auto& s : starts)
+        if (defs.find(s) != defs.end() && state[s] == 0)
+            if (!dfs(s)) return false;
+    return true;
+}
+
+std::uint64_t fnv1a64Text(const std::string& s) {
+    std::uint64_t h = 1469598103934665603ULL;
+    for (unsigned char c : s) {
+        h ^= static_cast<std::uint64_t>(c);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+std::string allocateUniqueComponentName(const std::string& original,
+                                        const std::set<std::string>& occupied) {
+    std::vector<std::uint32_t> cps;
+    if (!decodeUtf8Strict(original, cps) || cps.empty()) {
+        cps.clear();
+        cps.push_back('C');
+    }
+    for (std::uint64_t k = 2;; ++k) {
+        const std::string suffix = (!original.empty() && original.back() == '_')
+            ? std::to_string(k) : ("_" + std::to_string(k));
+        if (suffix.size() >= kComponentNameMaxCodepoints) {
+            const std::string key = original + "#" + std::to_string(k);
+            const std::uint64_t h = fnv1a64Text(key);
+            for (unsigned digits = kComponentMapFallbackHashDigits;
+                 digits <= kComponentMapFallbackMaxHexDigits; digits += kComponentMapFallbackHexStep) {
+                const std::uint64_t mask = digits >= kComponentMapFallbackMaxHexDigits
+                    ? ~0ULL : ((1ULL << (digits * 4)) - 1);
+                char buf[32];
+                std::snprintf(buf, sizeof(buf), "C_%0*llx", static_cast<int>(digits),
+                              static_cast<unsigned long long>(h & mask));
+                const std::string candidate(buf);
+                if (isValidComponentName(candidate) && !occupied.count(candidate))
+                    return candidate;
+            }
+            continue;
+        }
+        const std::size_t maxBase = kComponentNameMaxCodepoints - suffix.size();
+        std::string base;
+        const std::size_t take = (std::min)(cps.size(), maxBase);
+        for (std::size_t i = 0; i < take; ++i) appendUtf8(base, cps[i]);
+        if (base.empty()) base = "C";
+        if (!base.empty() && base.back() == '_' && !suffix.empty() && suffix[0] == '_') {
+            while (!base.empty() && base.back() == '_') base.pop_back();
+        }
+        const std::string candidate = base + suffix;
+        if (isValidComponentName(candidate) && !occupied.count(candidate)) return candidate;
+    }
+}
+
+std::string normalizeComponentMapPrefix(const std::string& raw) {
+    std::vector<std::uint32_t> cps;
+    if (!decodeUtf8Strict(raw, cps)) return {};
+    std::string out;
+    bool prevUnderscore = false;
+    for (std::uint32_t cp : cps) {
+        const bool allowed = isAllowedComponentNameCodepoint(cp) && cp != '_';
+        if (allowed) {
+            appendUtf8(out, cp);
+            prevUnderscore = false;
+        } else {
+            if (!prevUnderscore) out.push_back('_');
+            prevUnderscore = true;
+        }
+    }
+    while (!out.empty() && out.front() == '_') out.erase(out.begin());
+    while (!out.empty() && out.back() == '_') out.pop_back();
+    std::string truncated;
+    if (!truncateUtf8Codepoints(out, kComponentMapPrefixMaxCodepoints, truncated))
+        truncated.clear();
+    while (!truncated.empty() && truncated.back() == '_') truncated.pop_back();
+    return truncated;
+}
+
+std::string makeComponentMapBase(const std::string& prefix, const std::string& componentName) {
+    std::string base;
+    if (prefix.empty()) base = componentName;
+    else if (!componentName.empty() && componentName.front() == '_') base = prefix + componentName;
+    else base = prefix + "_" + componentName;
+    std::vector<std::uint32_t> cps;
+    if (!decodeUtf8Strict(base, cps)) cps.clear();
+    std::string result;
+    if (cps.size() > kComponentNameMaxCodepoints) {
+        if (!truncateUtf8Codepoints(base, kComponentNameMaxCodepoints, result))
+            result = componentName;
+        while (!result.empty() && result.back() == '_') result.pop_back();
+    } else {
+        result = base;
+    }
+    if (result.empty()) result = "C";
+    if (!isValidComponentName(result)) {
+        std::string cleaned = normalizeComponentMapPrefix(result);
+        result = cleaned.empty() ? std::string("C") : cleaned;
+    }
+    return result;
+}
+
+}  // namespace
+
 std::string CanvasPane::ProjectThemeText() const {
     return m_theme.is_object() ? m_theme.dump() : std::string("{}");
 }
@@ -31506,16 +33814,93 @@ bool CanvasPane::ApplyThemeFile(const std::string& path) {
     }
     std::string text((std::istreambuf_iterator<char>(f)),
                      std::istreambuf_iterator<char>());
+    if (text.size() >= 3 && text.compare(0, 3, "\xEF\xBB\xBF") == 0) text.erase(0, 3);
     nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
     if (j.is_discarded() || !j.is_object()) {
         setStatusHint(u8"主题文件不是合法 JSON 对象");
         return false;
     }
-    // 允许直接给主题对象，也允许从布局 JSON 的 theme 字段加载。
-    if (j.contains("theme") && j["theme"].is_object()) j = j["theme"];
+    std::string packageName;
+    if (j.contains("format")) {
+        const auto& fmt = j["format"];
+        if (!fmt.is_string()) {
+            setStatusHint(u8"主题包格式不合法：format 必须是字符串");
+            return false;
+        }
+        const std::string fs = fmt.get<std::string>();
+        if (fs == "cornerstone.components") {
+            setStatusHint(u8"这是组件包（cornerstone.components），不能作为主题导入");
+            return false;
+        }
+        if (fs != "cornerstone.theme") {
+            setStatusHint(u8"主题包格式不受支持：" + fs);
+            return false;
+        }
+        std::int64_t ver = 0;
+        if (!j.contains("version") || !isJsonPositiveInt(j["version"], kMaxThemePackageVersion, ver)) {
+            setStatusHint(u8"主题包 version 必须是正整数且不超过当前支持版本 1");
+            return false;
+        }
+        std::string metaErr;
+        if (!validatePackageMetaTypes(j, metaErr)) {
+            setStatusHint(u8"主题包校验失败：" + metaErr);
+            return false;
+        }
+        if (!j.contains("theme") || !j["theme"].is_object()) {
+            setStatusHint(u8"主题包缺少合法 theme 对象");
+            return false;
+        }
+        if (j.contains("meta") && j["meta"].is_object()) {
+            const auto& meta = j["meta"];
+            if (meta.contains("name") && meta["name"].is_string())
+                packageName = meta["name"].get<std::string>();
+            if (packageName.empty() && meta.contains("id") && meta["id"].is_string())
+                packageName = meta["id"].get<std::string>();
+        }
+        j = j["theme"];
+    } else if (j.contains("theme") && j["theme"].is_object()) {
+        // 兼容旧布局 JSON 的 theme 字段；同时兼容直接主题对象。
+        j = j["theme"];
+    }
+    if (!j.is_object()) {
+        setStatusHint(u8"主题文件不是合法 JSON 对象");
+        return false;
+    }
     m_theme = std::move(j);
     commitUndo("theme");
-    setStatusHint(u8"主题已加载：" + path + u8"（预览/导出生效）");
+    if (!packageName.empty())
+        setStatusHint(u8"主题包已加载：" + packageName + u8"（" + path + u8"；预览/导出生效）");
+    else
+        setStatusHint(u8"主题已加载：" + path + u8"（预览/导出生效）");
+    return true;
+}
+
+bool CanvasPane::ExportThemePackage(const std::string& path) {
+    if (IsEditingComponent()) {
+        setStatusHint(u8"组件编辑中：请先返回画布再导出主题包");
+        return false;
+    }
+    if (!m_theme.is_object() || m_theme.empty()) {
+        setStatusHint(u8"当前项目没有主题样式可导出");
+        return false;
+    }
+    std::string stem = packageFileStem(path);
+    if (trimText(stem).empty()) stem = SuggestedConvertProjectName();
+    if (trimText(stem).empty()) {
+        setStatusHint(u8"导出主题包失败：无法从文件名或项目名生成 meta.id");
+        return false;
+    }
+    nlohmann::json pkg = {
+        { "format", "cornerstone.theme" },
+        { "version", 1 },
+        { "meta", defaultPackageMeta(stem) },
+        { "theme", m_theme },
+    };
+    if (!writeTextFileRaw(path, pkg.dump(2))) {
+        setStatusHint(u8"导出主题包失败：无法写入文件 " + path);
+        return false;
+    }
+    setStatusHint(u8"已导出主题包：" + path);
     return true;
 }
 
@@ -31891,7 +34276,7 @@ void CanvasPane::clearSlotGhosts(const std::string& hostId) {
             case SlotGhostKind::HostOwned:
                 break;   // 宿主持有 shared_ptr；随后宿主 sync 替换/删除，这里只清保活池引用
         }
-        g.ctl.Destroy();
+        DialogFocus::destroyControl(g.ctl);
     }
     m_slotGhosts.erase(it);
 }
@@ -31991,14 +34376,14 @@ void CanvasPane::syncSlotGhosts(ControlModel& m) {
 
         if (t.kind == "tree") {
             const std::string nodeId = target->value("id", "");
-            if (nodeId.empty()) { ghost.Destroy(); continue; }
+            if (nodeId.empty()) { DialogFocus::destroyControl(ghost); continue; }
             if (t.slotKey == "leadingControl") {
                 host.SetString(PropertyNames::kTreeItemId, nodeId);
                 host.SetPtr(PropertyNames::kTreeItemLeadingControl, ghost.Handle());
                 remember(SlotGhostKind::TreeLeading, ghost, host, nodeId, t);
             } else if (t.slotKey == "editorControl") {
                 if (!m_viewport->TreeViewSetNodeEditorControl(host, nodeId, &ghost)) {
-                    ghost.Destroy();
+                    DialogFocus::destroyControl(ghost);
                     continue;
                 }
                 const float ew = target->value("editorWidth", 0.0f);
@@ -32011,13 +34396,13 @@ void CanvasPane::syncSlotGhosts(ControlModel& m) {
                 if (rh > 0.0f) m_viewport->TreeViewSetNodeRowHeight(host, nodeId, rh);
                 remember(SlotGhostKind::TreeEditor, ghost, host, nodeId, t);
             } else {
-                ghost.Destroy();
+                DialogFocus::destroyControl(ghost);
             }
         } else if (t.kind == "list-column") {
             int ci = -1;
             if (!pathIndex(t.path, 1, ci) ||
                 !m_viewport->ListViewSetColumnIcon(host, ci, ghost)) {
-                ghost.Destroy();
+                DialogFocus::destroyControl(ghost);
                 continue;
             }
             remember(SlotGhostKind::HostOwned, ghost, Control(), std::string(), t);
@@ -32025,25 +34410,25 @@ void CanvasPane::syncSlotGhosts(ControlModel& m) {
             int ri = -1;
             if (!pathIndex(t.path, 1, ri) ||
                 !m_viewport->ListViewSetRowLeadingControl(host, ri, ghost)) {
-                ghost.Destroy();
+                DialogFocus::destroyControl(ghost);
                 continue;
             }
             remember(SlotGhostKind::HostOwned, ghost, Control(), std::string(), t);
         } else if (t.kind == "list-cell") {
             int ri = -1, ci = t.cellCol;
-            if (!pathIndex(t.path, 1, ri) || ci < 0) { ghost.Destroy(); continue; }
+            if (!pathIndex(t.path, 1, ri) || ci < 0) { DialogFocus::destroyControl(ghost); continue; }
             const std::string layout = target->value("layout", "leading");
             const bool fill = (layout == "fill");
             const bool ok = fill
                 ? m_viewport->ListViewSetCellControl(host, ri, ci, ghost, UI_LIST_CELL_LAYOUT_FILL)
                 : m_viewport->ListViewSetCellLeadingControl(host, ri, ci, ghost);
-            if (!ok) { ghost.Destroy(); continue; }
+            if (!ok) { DialogFocus::destroyControl(ghost); continue; }
             remember(SlotGhostKind::HostOwned, ghost, Control(), std::string(), t);
         } else if (t.kind == "tab") {
             int ti = -1;
             if (!pathIndex(t.path, 1, ti) ||
                 !m_viewport->TabSetTabLeadingControl(host, ti, ghost)) {
-                ghost.Destroy();
+                DialogFocus::destroyControl(ghost);
                 continue;
             }
             // CR20261126002：CABI 挂槽默认 legacy；画布 ghost 按声明式语义抑制页签切换
@@ -32055,7 +34440,7 @@ void CanvasPane::syncSlotGhosts(ControlModel& m) {
             const std::string itemId = target->value("id", "");
             if (itemId.empty() ||
                 !m_viewport->StatusBarSetItemIcon(host, itemId, ghost)) {
-                ghost.Destroy();
+                DialogFocus::destroyControl(ghost);
                 continue;
             }
             // CR20261126002：CABI 挂槽默认 legacy；画布 ghost 按声明式语义抑制段点击
@@ -32065,7 +34450,7 @@ void CanvasPane::syncSlotGhosts(ControlModel& m) {
             remember(SlotGhostKind::HostOwned, ghost, Control(), std::string(), t);
         } else {
             // menu-bar 由 syncMenus 挂载；context-menu 等引擎 C ABI 缺失 → 预览查看
-            ghost.Destroy();
+            DialogFocus::destroyControl(ghost);
         }
     }
     if (auto it = m_slotGhosts.find(hostId);
@@ -32221,6 +34606,7 @@ bool CanvasPane::beginSlotPropEdit(const std::string& hostId, const SlotTargetIn
     m_selectedId = m_slotPropTempId;
     m_selIds = { m_slotPropTempId };
     m_benchSelected = false;
+    refreshStatusSelection();
     if (m_alignCombo.IsValid()) m_alignCombo.SetBool(PropertyNames::kEnabled, false);
     detachSelHandle();
     for (auto& o : m_selOutlines)
@@ -32256,6 +34642,7 @@ void CanvasPane::endSlotPropEdit(bool restoreHostSelection) {
     if (m_selectedId == tempId) {
         m_selectedId.clear();
         m_selIds.clear();
+        refreshStatusSelection();
     }
     m_slotPropEditClosing = false;
     if (restoreHostSelection) {
@@ -33573,7 +35960,7 @@ void CanvasPane::clearComponentGhosts(const std::string& instanceId) {
     if (auto it = m_ghostFallback.find(instanceId); it != m_ghostFallback.end()) {
         if (it->second.IsValid()) {
             if (panel.IsValid()) panel.RemoveChild(it->second);
-            it->second.Destroy();
+            DialogFocus::destroyControl(it->second);
         }
         m_ghostFallback.erase(it);
     }
@@ -33582,6 +35969,12 @@ void CanvasPane::clearComponentGhosts(const std::string& instanceId) {
         if (it.model &&
             it.model->props.extended.value("_compGhost", std::string()) == instanceId)
             clearSlotGhosts(it.model->props.id);
+    // 幽灵子树随根销毁，子控件包装不会收到 Destroy：先全部解除跟踪，
+    // 避免 DialogFocus 强引用把已释放句柄留在绑定缓存里污染后续新控件。
+    for (auto& it : m_items)
+        if (it.model &&
+            it.model->props.extended.value("_compGhost", std::string()) == instanceId)
+            DialogFocus::untrackControl(it.ctl);
     std::vector<Control> roots;
     for (auto& it : m_items)
         if (it.parentId == instanceId && it.model &&
@@ -33589,7 +35982,7 @@ void CanvasPane::clearComponentGhosts(const std::string& instanceId) {
             roots.push_back(it.ctl);
     for (auto& c : roots) {
         if (panel.IsValid()) panel.RemoveChild(c);
-        c.Destroy();
+        DialogFocus::destroyControl(c);
     }
     m_items.erase(std::remove_if(m_items.begin(), m_items.end(),
         [&](const PlacedControl& it) {
@@ -33753,7 +36146,12 @@ Control CanvasPane::createComponentPlaceholder(const std::string& name, float x,
 bool CanvasPane::createComponentFromSelection(const std::string& name,
                                               const std::string& sourceId) {
     const std::string id = sourceId.empty() ? m_selectedId : sourceId;
-    if (name.empty() || m_components.contains(name) || id.empty()) return false;
+    std::string nameWhy;
+    if (!isValidComponentName(name, &nameWhy)) {
+        setStatusHint(u8"组件名不合法：" + nameWhy);
+        return false;
+    }
+    if (m_components.contains(name) || id.empty()) return false;
     PlacedControl* pc = placedById(id);
     if (!pc || !pc->ctl.IsValid()) return false;
     // 模板 = 选中控件的布局节点（含子树副本 ✗）——**画布保持不变**（非破坏式 ✓）
@@ -33871,6 +36269,144 @@ void CanvasPane::DeleteComponentByName(const std::string& name) {
         return;
     }
     ConfirmDeleteComponent(name);
+}
+
+void CanvasPane::RenameSelectedComponent() {
+    if (IsEditingComponent()) {
+        setStatusHint(u8"组件编辑中：请先返回画布");
+        return;
+    }
+    PlacedControl* pc = placedById(m_selectedId);
+    if (!pc || !pc->model || !isComponentType(pc->model->props.type)) {
+        setStatusHint(u8"请选中一个组件实例（或从工具箱右键重命名）");
+        return;
+    }
+    ShowRenameComponentDialog(pc->model->props.type);
+}
+
+void CanvasPane::RenameComponentByName(const std::string& name) {
+    if (IsEditingComponent()) {
+        setStatusHint(u8"组件编辑中：请先返回画布");
+        return;
+    }
+    ShowRenameComponentDialog(name);
+}
+
+void CanvasPane::ShowRenameComponentDialog(const std::string& oldName) {
+    if (!m_ui) return;
+    if (m_previewMode) {
+        setStatusHint(u8"预览模式下不能重命名组件：请先退出预览");
+        return;
+    }
+    if (IsEditingComponent()) {
+        setStatusHint(u8"组件编辑中：请先返回画布");
+        return;
+    }
+    if (oldName.empty() || !m_components.contains(oldName)) {
+        setStatusHint(u8"组件不存在：" + oldName);
+        return;
+    }
+    if (!m_components[oldName].is_object()) {
+        setStatusHint(u8"组件定义无效：" + oldName);
+        return;
+    }
+    if (!m_compRenameDlg.IsValid()) {
+        m_compRenameDlg = m_ui->CreateDialog(u8"重命名", u8"取消", 0, 0, 460, 170);
+        if (!m_compRenameDlg.IsValid()) return;
+        DialogStyle::styleDialogChrome(m_ui, m_compRenameDlg);
+        auto lbl = m_ui->CreateLabel(u8"新组件名", 16.0f, 20, 29, 90, 28);
+        DialogStyle::styleLabel(lbl);
+        m_compRenameEdit = m_ui->CreateEditBox(120, 27, 320, kDlgEditH);
+        DialogStyle::styleInput(m_compRenameEdit);
+        if (lbl.IsValid()) m_compRenameDlg.AddChild(lbl);
+        if (m_compRenameEdit.IsValid()) m_compRenameDlg.AddChild(m_compRenameEdit);
+        DialogFocus::registerDialogInputs(m_compRenameDlg, {m_compRenameEdit});
+        m_compRenameDlg.SetCallback(PropertyNames::kEventClose, [this](const Event& e) {
+            DialogFocus::releaseAfterDialogClose(m_ui, m_compRenameDlg);
+            if (e.GetCloseResult() != 1) return;
+            std::string n = m_compRenameEdit.IsValid()
+                ? m_compRenameEdit.GetString(PropertyNames::kTextContent) : std::string();
+            while (!n.empty() && std::isspace((unsigned char)n.front())) n.erase(n.begin());
+            while (!n.empty() && std::isspace((unsigned char)n.back())) n.pop_back();
+            // 关闭回调内不销毁/重建控件/幽灵/树：延迟到 TickInput 执行
+            m_pendingRenameOld = m_compRenameOld;
+            m_pendingRenameNew = std::move(n);
+        });
+    }
+    m_compRenameOld = oldName;
+    if (m_compRenameEdit.IsValid())
+        m_compRenameEdit.SetString(PropertyNames::kTextContent, oldName);
+    m_compRenameDlg.SetBool(PropertyNames::kVisible, 1);
+    setStatusHint(u8"重命名组件：" + oldName);
+}
+
+bool CanvasPane::renameComponent(const std::string& oldName, const std::string& newName,
+                                 std::string& err) {
+    err.clear();
+    if (IsEditingComponent()) {
+        err = u8"组件编辑中：请先返回画布";
+        return false;
+    }
+    if (m_previewMode) {
+        err = u8"预览模式下不能重命名组件：请先退出预览";
+        return false;
+    }
+    if (oldName.empty() || !m_components.contains(oldName)) {
+        err = u8"组件不存在：" + oldName;
+        return false;
+    }
+    if (!m_components[oldName].is_object()) {
+        err = u8"组件定义无效：" + oldName;
+        return false;
+    }
+    if (isBuiltinControlType(oldName)) {
+        err = u8"旧组件名与内建控件类型同名，无法安全重命名：请重建该组件";
+        return false;
+    }
+    if (newName.empty()) {
+        err = u8"新组件名不能为空";
+        return false;
+    }
+    if (newName == oldName) {
+        err = u8"新组件名与原名称相同";
+        return false;
+    }
+    std::string why;
+    if (!isValidComponentName(newName, &why)) {
+        err = u8"组件名不合法：" + (why.empty() ? newName : why);
+        return false;
+    }
+    if (m_components.contains(newName)) {
+        err = u8"组件名已存在：" + newName;
+        return false;
+    }
+    const std::map<std::string, std::string> renames{ { oldName, newName } };
+    nlohmann::json defs = m_components;
+    nlohmann::json renamedDef = defs.contains(oldName)
+        ? defs[oldName] : nlohmann::json::object();
+    remapDefinitionComponentRefs(renamedDef, renames);
+    defs.erase(oldName);
+    for (auto it = defs.begin(); it != defs.end(); ++it)
+        remapDefinitionComponentRefs(it.value(), renames);
+    defs[newName] = std::move(renamedDef);
+    m_components = std::move(defs);
+    for (auto& it : m_items) {
+        if (!it.model || it.model->props.extended.contains("_compGhost")) continue;
+        if (it.model->props.type != oldName) continue;
+        it.model->props.type = newName;
+        syncTreeRename(it.model->props.id,
+                       u8"[组件] " + newName + " " + it.model->props.id);
+    }
+    syncToolboxComponents();
+    expandAllComponentGhosts();
+    if (!m_selectedId.empty() && placedById(m_selectedId)) {
+        const std::string sel = m_selectedId;
+        selectItem("");
+        selectItem(sel);
+    }
+    commitUndo("component:rename");
+    setStatusHint(u8"已重命名组件：" + oldName + u8" → " + newName);
+    return true;
 }
 
 void CanvasPane::EditComponentByName(const std::string& name) {
@@ -34126,6 +36662,11 @@ void CanvasPane::ExitComponentEdit(bool apply) {
     if (!IsEditingComponent()) return;
     const std::string name = m_editingComponent;
     nlohmann::json saved = nlohmann::json::parse(m_compEditSaved, nullptr, false);
+    nlohmann::json oldDef;
+    if (saved.is_object() && saved.contains("components") &&
+        saved["components"].is_object() && saved["components"].contains(name))
+        oldDef = saved["components"][name];
+    bool defChanged = false;
     if (apply) {
         nlohmann::json lay = serializeLayoutJson();
         const size_t nroot = lay.contains("controls") && lay["controls"].is_array()
@@ -34138,6 +36679,7 @@ void CanvasPane::ExitComponentEdit(bool apply) {
             return;
         }
         m_components[name]["template"] = lay["controls"][0];
+        defChanged = oldDef.is_null() || oldDef != m_components[name];
         if (saved.is_object()) saved["components"] = m_components;
     } else if (saved.is_object()) {
         m_components = saved.value("components", nlohmann::json::object());
@@ -34151,6 +36693,7 @@ void CanvasPane::ExitComponentEdit(bool apply) {
     selectItem("");
     setCompBarVisible(false, std::string());
     syncToolboxComponents();
+    if (apply && defChanged && m_dirtyFn) m_dirtyFn();
     setStatusHint(apply ? (u8"已应用组件模板：" + name) : (u8"已取消组件编辑：" + name));
 }
 
@@ -34303,21 +36846,29 @@ bool CanvasPane::applyComponentPropsText(const std::string& text) {
     return true;
 }
 
-void CanvasPane::refreshComponentPartSummary() {
-    if (!m_compPartsSummary.IsValid()) return;
-    std::string text;
-    if (m_compPartsDraft.is_object()) {
-        std::set<std::string> childIds(m_compPartsChildIds.begin(), m_compPartsChildIds.end());
-        for (auto it = m_compPartsDraft.begin(); it != m_compPartsDraft.end(); ++it) {
-            if (!it.value().is_object()) continue;
-            if (!text.empty()) text += "；";
-            text += it.key() + "(" + it.value().value("id", std::string()) + ")";
-            if (!childIds.count(it.value().value("id", std::string())))
-                text += u8"[目标缺失]";
-        }
+void CanvasPane::refreshComponentPartsList() {
+    if (!m_compPartsList.IsValid() || !m_ui) return;
+    for (int i = m_compPartsListRows - 1; i >= 0; --i)
+        m_ui->ListViewRemoveRow(m_compPartsList, i);
+    m_compPartsListRows = 0;
+    if (!m_compPartsDraft.is_object()) return;
+    std::map<std::string, std::string> childTypes;
+    for (size_t i = 0; i < m_compPartsChildIds.size() && i < m_compPartsChildTypes.size(); ++i)
+        childTypes[m_compPartsChildIds[i]] = m_compPartsChildTypes[i];
+    int rowIdx = 0;
+    for (auto it = m_compPartsDraft.begin(); it != m_compPartsDraft.end(); ++it) {
+        if (!it.value().is_object()) continue;
+        const std::string id = it.value().value("id", std::string());
+        const std::string schema = it.value().value("schema", std::string());
+        std::string status = schema;
+        auto cit = childTypes.find(id);
+        if (cit == childTypes.end()) status += u8" [目标缺失]";
+        else if (schema != cit->second)
+            status += u8" [类型不匹配: " + cit->second + u8"]";
+        m_ui->ListViewAddRow(m_compPartsList, "part_" + std::to_string(rowIdx++),
+                             { it.key(), id, status });
+        ++m_compPartsListRows;
     }
-    m_compPartsSummary.SetString(PropertyNames::kCaption,
-                                 wrapDialogText(text.empty() ? u8"（未声明部件）" : (u8"已声明：" + text), 30));
 }
 
 void CanvasPane::loadComponentPartEditor(int index) {
@@ -34364,9 +36915,8 @@ void CanvasPane::loadComponentPartEditor(int index) {
         m_compPartsChecks[(size_t)i].SetBool(PropertyNames::kEnabled,
                                              !componentTarget && fieldAllowed);
         if (componentTarget) {
-            m_compPartsChecks[(size_t)i].SetBool(PropertyNames::kVisible, true);
-            m_compPartsChecks[(size_t)i].SetRect(
-                150 + (i % 2) * 190, 100 + (i / 2) * 30, 175, 26);
+            // 组件目标不选字段（子部件由目标组件定义），隐藏全部字段框避免越界覆盖列表/按钮
+            m_compPartsChecks[(size_t)i].SetBool(PropertyNames::kVisible, false);
         } else {
             m_compPartsChecks[(size_t)i].SetBool(PropertyNames::kVisible, fieldAllowed);
             if (fieldAllowed) {
@@ -34376,7 +36926,7 @@ void CanvasPane::loadComponentPartEditor(int index) {
             }
         }
     }
-    refreshComponentPartSummary();
+    refreshComponentPartsList();
 }
 
 void CanvasPane::saveComponentPartFromEditor() {
@@ -34436,7 +36986,7 @@ void CanvasPane::saveComponentPartFromEditor() {
         ensurePartRuntimeMap(pd);
         m_compPartsDraft[name] = std::move(pd);
     }
-    refreshComponentPartSummary();
+    refreshComponentPartsList();
     std::string hint = componentTarget
         ? u8"已保存组件目标部件：" + name + u8"(" + id + u8")；子部件由目标组件定义"
         : u8"已保存组件部件：" + name + u8"(" + id + u8")";
@@ -34455,7 +37005,7 @@ void CanvasPane::deleteComponentPartFromEditor() {
     if (name.empty()) name = m_compPartsName.GetString(PropertyNames::kTextContent);
     if (!name.empty() && m_compPartsDraft.contains(name)) {
         m_compPartsDraft.erase(name);
-        refreshComponentPartSummary();
+        refreshComponentPartsList();
         setStatusHint(u8"已删除组件部件：" + name);
     }
 }
@@ -34474,6 +37024,7 @@ void CanvasPane::ShowComponentPartsDialog() {
     }
     m_compPartsChildIds.clear();
     m_compPartsChildTypes.clear();
+    // 模板根 $root 固定第一位；其余目标按控件 id（忽略大小写）排序，便于查找。
     if (tmpl.is_object() && tmpl.value("type", std::string()) == "panel") {
         const PartTypeInfo* rootInfo = findPartType("panel");
         if (rootInfo && rootInfo->root) {
@@ -34481,6 +37032,7 @@ void CanvasPane::ShowComponentPartsDialog() {
             m_compPartsChildTypes.push_back("panel");
         }
     }
+    std::vector<std::pair<std::string, std::string>> childTargets;
     if (tmpl.is_object() && tmpl.contains("children") && tmpl["children"].is_array()) {
         for (const auto& ch : tmpl["children"]) {
             if (!ch.is_object()) continue;
@@ -34492,16 +37044,32 @@ void CanvasPane::ShowComponentPartsDialog() {
             const PartTypeInfo* info = findPartType(type);
             const bool leafTarget = info && info->child;
             if (!leafTarget && !componentTarget) continue;
-            m_compPartsChildIds.push_back(id);
-            m_compPartsChildTypes.push_back(type);
+            childTargets.emplace_back(id, type);
         }
+    }
+    auto lowerId = [](std::string s) {
+        for (char& c : s)
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        return s;
+    };
+    std::stable_sort(childTargets.begin(), childTargets.end(),
+                     [&](const std::pair<std::string, std::string>& a,
+                         const std::pair<std::string, std::string>& b) {
+        const std::string la = lowerId(a.first);
+        const std::string lb = lowerId(b.first);
+        if (la != lb) return la < lb;
+        return a.first < b.first;
+    });
+    for (const auto& ct : childTargets) {
+        m_compPartsChildIds.push_back(ct.first);
+        m_compPartsChildTypes.push_back(ct.second);
     }
     if (m_compPartsChildIds.empty()) {
         setStatusHint(u8"组件模板没有可声明的目标（模板根/直接子控件/子组件）");
         return;
     }
     if (!m_compPartsDlg.IsValid()) {
-        m_compPartsDlg = m_ui->CreateDialog(u8"完成", u8"取消", 0, 0, 560, 640);
+        m_compPartsDlg = m_ui->CreateDialog(u8"完成", u8"取消", 0, 0, 600, 740);
         if (!m_compPartsDlg.IsValid()) return;
         DialogStyle::styleDialogChrome(m_ui, m_compPartsDlg);
         auto addLabel = [&](const char* text, float x, float y, float w) {
@@ -34510,11 +37078,11 @@ void CanvasPane::ShowComponentPartsDialog() {
             if (lb.IsValid()) m_compPartsDlg.AddChild(lb);
         };
         addLabel(u8"目标子控件", 20, 19, 130);
-        m_compPartsChild = m_ui->CreateComboBox(150, 17, 370, 30);
+        m_compPartsChild = m_ui->CreateComboBox(150, 17, 430, 30);
         DialogStyle::styleInput(m_compPartsChild);
         if (m_compPartsChild.IsValid()) m_compPartsDlg.AddChild(m_compPartsChild);
         addLabel(u8"部件名称", 20, 58, 130);
-        m_compPartsName = m_ui->CreateEditBox(150, 55, 370, kDlgEditH);
+        m_compPartsName = m_ui->CreateEditBox(150, 55, 430, kDlgEditH);
         DialogStyle::styleInput(m_compPartsName);
         if (m_compPartsName.IsValid()) m_compPartsDlg.AddChild(m_compPartsName);
         DialogFocus::registerDialogInputs(m_compPartsDlg, {m_compPartsChild, m_compPartsName});
@@ -34539,24 +37107,34 @@ void CanvasPane::ShowComponentPartsDialog() {
                 m_compPartsChecks.push_back(cb);
             }
         }
-        m_compPartsSummary = m_ui->CreateLabel(u8"", 16.0f, 20, 496, 520, 76);
-        DialogStyle::styleLabel(m_compPartsSummary);
-        if (m_compPartsSummary.IsValid()) m_compPartsDlg.AddChild(m_compPartsSummary);
-        Control save = m_ui->CreateButton(u8"保存部件", 150, 580, 120, 30);
-        DialogStyle::styleButton(save);
-        if (save.IsValid()) {
-            save.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
+        addLabel(u8"已声明部件", 20, 492, 180);
+        // 引擎 ListView 已做表头/数据分层裁剪（CR20261229002）：恢复默认原生表头，不再使用外部列标题或 1px 遮罩。
+        m_compPartsList = m_ui->CreateListView(20, 520, 560, 132);
+        if (m_compPartsList.IsValid()) {
+            m_compPartsList.SetFloat(PropertyNames::kRowHeight, 28.0f);
+            m_compPartsList.SetBool(PropertyNames::kGridlines, true);
+            DialogStyle::styleInput(m_compPartsList);
+            m_ui->ListViewAddColumn(m_compPartsList, u8"部件", 150);
+            m_ui->ListViewAddColumn(m_compPartsList, u8"目标控件", 160);
+            m_ui->ListViewAddColumn(m_compPartsList, u8"状态", 240);
+            m_compPartsDlg.AddChild(m_compPartsList);
+        }
+        m_compPartsListRows = 0;
+        m_compPartsSaveBtn = m_ui->CreateButton(u8"保存部件", 20, 660, 120, 30);
+        DialogStyle::styleButton(m_compPartsSaveBtn);
+        if (m_compPartsSaveBtn.IsValid()) {
+            m_compPartsSaveBtn.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
                 saveComponentPartFromEditor();
             });
-            m_compPartsDlg.AddChild(save);
+            m_compPartsDlg.AddChild(m_compPartsSaveBtn);
         }
-        Control del = m_ui->CreateButton(u8"删除部件", 290, 580, 120, 30);
-        DialogStyle::styleButton(del);
-        if (del.IsValid()) {
-            del.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
+        m_compPartsDelBtn = m_ui->CreateButton(u8"删除部件", 150, 660, 120, 30);
+        DialogStyle::styleButton(m_compPartsDelBtn);
+        if (m_compPartsDelBtn.IsValid()) {
+            m_compPartsDelBtn.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
                 deleteComponentPartFromEditor();
             });
-            m_compPartsDlg.AddChild(del);
+            m_compPartsDlg.AddChild(m_compPartsDelBtn);
         }
         if (m_compPartsChild.IsValid()) {
             m_compPartsChild.SetCallback(PropertyNames::kEventSelectionChanged,
@@ -34788,8 +37366,9 @@ void CanvasPane::ShowCreateComponentDialog() {
                 ? m_compDlgName.GetString(PropertyNames::kTextContent) : std::string();
             while (!n.empty() && std::isspace((unsigned char)n.front())) n.erase(n.begin());
             while (!n.empty() && std::isspace((unsigned char)n.back())) n.pop_back();
-            if (n.empty() || n.find_first_of(" \t\r\n\"/\\") != std::string::npos) {
-                setStatusHint(u8"组件名不合法（不能含空白/引号/斜杠）");
+            std::string nameWhy;
+            if (!isValidComponentName(n, &nameWhy)) {
+                setStatusHint(u8"组件名不合法：" + std::string(nameWhy));
                 return;
             }
             if (m_components.contains(n)) {
@@ -34804,12 +37383,749 @@ void CanvasPane::ShowCreateComponentDialog() {
     m_compDlg.SetBool(PropertyNames::kVisible, 1);
 }
 
+std::vector<ComponentPackageValidation::PartTypeSpec>
+CanvasPane::partTypeValidationCatalog() const {
+    std::vector<ComponentPackageValidation::PartTypeSpec> out;
+    out.reserve(m_partTypeInfos.size());
+    for (const auto& t : m_partTypeInfos) {
+        ComponentPackageValidation::PartTypeSpec spec;
+        spec.schema = t.schema;
+        spec.root = t.root;
+        spec.child = t.child;
+        spec.propertyMap = t.propertyMap;
+        spec.fields.reserve(t.fieldInfos.size());
+        for (const auto& f : t.fieldInfos) {
+            ComponentPackageValidation::PartFieldSpec fs;
+            fs.path = f.path;
+            fs.type = f.type;
+            fs.typeRef = f.typeRef;
+            fs.enumValues = f.enums;
+            spec.fields.push_back(std::move(fs));
+        }
+        out.push_back(std::move(spec));
+    }
+    return out;
+}
+
+bool CanvasPane::validateComponentPackageStrict(
+    const nlohmann::json& components,
+    const std::map<std::string, const nlohmann::json*>& externalComponents,
+    std::string& err) const {
+    if (m_partTypeInfos.empty()) {
+        err = u8"part-types.json 未加载，无法校验组件包";
+        return false;
+    }
+    return ComponentPackageValidation::ValidateComponentSet(
+        components, externalComponents, partTypeValidationCatalog(), err);
+}
+
+bool CanvasPane::exportComponentPackageSet(const std::set<std::string>& names,
+                                           const std::string& path,
+                                           const std::string& overrideName,
+                                           const nlohmann::json* overrideDef) {
+    if (names.empty()) {
+        setStatusHint(u8"当前项目没有组件可导出");
+        return false;
+    }
+    std::string stem = packageFileStem(path);
+    if (trimText(stem).empty()) stem = SuggestedConvertProjectName();
+    if (trimText(stem).empty()) {
+        setStatusHint(u8"导出组件包失败：无法生成非空 meta.id/meta.version");
+        return false;
+    }
+    nlohmann::json outComps = nlohmann::json::object();
+    for (const auto& n : names) {
+        if (overrideDef && n == overrideName) {
+            nlohmann::json def = *overrideDef;
+            stripGhostJson(def);
+            outComps[n] = std::move(def);
+            continue;
+        }
+        if (!m_components.contains(n)) continue;
+        nlohmann::json def = m_components[n];
+        stripGhostJson(def);
+        outComps[n] = std::move(def);
+    }
+    // 待导出集合完整校验（design/19 §5.1，与引擎标准包严格校验同口径）
+    {
+        std::string verr;
+        if (!validateComponentPackageStrict(outComps, {}, verr)) {
+            setStatusHint(u8"导出组件包失败：" + verr);
+            return false;
+        }
+    }
+    nlohmann::json pkg = {
+        { "format", "cornerstone.components" },
+        { "version", 1 },
+        { "meta", defaultPackageMeta(stem) },
+        { "components", outComps },
+    };
+    const std::string pkgText = pkg.dump(2);
+    {
+        nlohmann::json checked;
+        std::string perr;
+        if (!ComponentPackageValidation::ParseStrictJson(
+                pkgText, ComponentPackageValidation::Limits::kPackageMaxBytes,
+                checked, perr)) {
+            setStatusHint(u8"导出组件包失败：" + perr);
+            return false;
+        }
+    }
+    if (!writeTextFileRaw(path, pkgText)) {
+        setStatusHint(u8"导出组件包失败：无法写入文件 " + path);
+        return false;
+    }
+    setStatusHint(u8"已导出组件包：" + path + u8"（" +
+                  std::to_string(outComps.size()) + u8" 个组件）");
+    return true;
+}
+
+bool CanvasPane::ExportComponentPackage(const std::string& path) {
+    if (IsEditingComponent()) {
+        setStatusHint(u8"组件编辑中：请先返回画布再导出组件包");
+        return false;
+    }
+    if (!m_components.is_object() || m_components.empty()) {
+        setStatusHint(u8"当前项目没有组件可导出");
+        return false;
+    }
+    std::set<std::string> exportNames;
+    for (auto it = m_components.begin(); it != m_components.end(); ++it)
+        exportNames.insert(it.key());
+    return exportComponentPackageSet(exportNames, path, std::string(), nullptr);
+}
+
+bool CanvasPane::ExportSelectedComponentPackage(const std::string& path) {
+    if (m_previewMode) {
+        setStatusHint(u8"预览模式下不能导出组件包：请先退出预览");
+        return false;
+    }
+    std::string rootName;
+    if (IsEditingComponent()) {
+        rootName = m_editingComponent;
+    } else {
+        const PlacedControl* pc = placedById(m_selectedId);
+        if (!pc || !pc->model || !isComponentType(pc->model->props.type)) {
+            setStatusHint(u8"请先选中一个组件实例（或在组件编辑模式下导出当前组件）");
+            return false;
+        }
+        rootName = pc->model->props.type;
+    }
+    if (rootName.empty() || !m_components.contains(rootName)) {
+        setStatusHint(u8"要导出的组件不存在：" + rootName);
+        return false;
+    }
+    // 组件编辑模式下导出“当前正在编辑”的模板：从当前画布序列化根节点覆盖旧定义。
+    nlohmann::json editDef;
+    std::string overrideName;
+    const nlohmann::json* overrideDef = nullptr;
+    if (IsEditingComponent()) {
+        const nlohmann::json lay = serializeLayoutJson();
+        if (!lay.contains("controls") || !lay["controls"].is_array() ||
+            lay["controls"].size() != 1) {
+            setStatusHint(u8"导出组件包失败：组件模板只能有一个根控件");
+            return false;
+        }
+        editDef = m_components[rootName];
+        editDef["template"] = lay["controls"][0];
+        overrideName = rootName;
+        overrideDef = &editDef;
+    }
+    auto defOf = [&](const std::string& n) -> const nlohmann::json* {
+        if (overrideDef && n == overrideName) return overrideDef;
+        if (!m_components.contains(n)) return nullptr;
+        return &m_components[n];
+    };
+    // 依赖闭包：模板控件节点树 type + parts[*].schema；visited 防环，环由导出校验拒绝。
+    std::set<std::string> names;
+    std::vector<std::string> todo{ rootName };
+    while (!todo.empty()) {
+        const std::string n = todo.back();
+        todo.pop_back();
+        if (names.count(n)) continue;
+        const nlohmann::json* def = defOf(n);
+        if (!def) continue;
+        names.insert(n);
+        std::set<std::string> refs;
+        collectDefinitionComponentRefs(*def, refs);
+        for (const auto& r : refs)
+            if (defOf(r) != nullptr && !names.count(r)) todo.push_back(r);
+    }
+    return exportComponentPackageSet(names, path, overrideName, overrideDef);
+}
+
+bool CanvasPane::ImportComponentPackage(const std::string& path) {
+    if (!m_ui || m_previewMode || IsEditingComponent()) {
+        setStatusHint(u8"当前模式不能导入组件包：请退出预览/组件编辑");
+        return false;
+    }
+    std::string text, perr;
+    if (!readTextFileLimited(path, ComponentPackageValidation::Limits::kPackageMaxBytes,
+                             text, perr)) {
+        setStatusHint(u8"导入组件包失败：" + perr);
+        return false;
+    }
+    nlohmann::json root;
+    if (!ComponentPackageValidation::ParseStrictJson(
+            text, ComponentPackageValidation::Limits::kPackageMaxBytes, root, perr)) {
+        setStatusHint(u8"导入组件包失败：" + perr);
+        return false;
+    }
+    if (!root.is_object()) {
+        setStatusHint(u8"导入组件包失败：顶层必须是 JSON 对象");
+        return false;
+    }
+    bool standard = false;
+    if (root.contains("format")) {
+        const auto& fmt = root["format"];
+        if (!fmt.is_string()) {
+            setStatusHint(u8"导入组件包失败：format 必须是字符串");
+            return false;
+        }
+        const std::string fs = fmt.get<std::string>();
+        if (fs == "cornerstone.theme") {
+            setStatusHint(u8"这是主题包（cornerstone.theme），不能作为组件包导入");
+            return false;
+        }
+        if (fs == "cornerstone.components") standard = true;
+        else {
+            setStatusHint(u8"导入组件包失败：未知 format：" + fs);
+            return false;
+        }
+    } else if (!root.contains("components") || !root["components"].is_object()) {
+        setStatusHint(u8"导入组件包失败：缺少 components 对象或 format（v1 不支持单组件文件）");
+        return false;
+    }
+    {
+        std::string metaErr;
+        if (!validatePackageMetaTypes(root, metaErr)) {
+            setStatusHint(u8"导入组件包失败：" + metaErr);
+            return false;
+        }
+    }
+    if (standard) {
+        std::int64_t ver = 0;
+        if (!root.contains("version") || !isJsonPositiveInt(root["version"], kMaxComponentPackageVersion, ver)) {
+            setStatusHint(u8"导入组件包失败：version 必须是 JSON 整型正整数且不超过当前支持版本 " +
+                          std::to_string(kMaxComponentPackageVersion));
+            return false;
+        }
+    }
+    if (!root.contains("components") || !root["components"].is_object()) {
+        setStatusHint(u8"导入组件包失败：缺少 components object");
+        return false;
+    }
+    const auto& srcComps = root["components"];
+    if (srcComps.empty()) {
+        setStatusHint(u8"导入组件包失败：components 不能为空对象");
+        return false;
+    }
+    std::map<std::string, nlohmann::json> pkg;
+    for (auto it = srcComps.begin(); it != srcComps.end(); ++it) {
+        std::string why;
+        if (!isValidComponentName(it.key(), &why)) {
+            setStatusHint(u8"导入组件包失败：组件名不合法 " + it.key() + u8"（" +
+                          std::string(why) + u8"）");
+            return false;
+        }
+        if (!it.value().is_object()) {
+            setStatusHint(u8"导入组件包失败：组件 " + it.key() + u8" 定义必须是 object");
+            return false;
+        }
+        nlohmann::json def = it.value();
+        stripGhostJson(def);
+        pkg[it.key()] = std::move(def);
+    }
+    std::set<std::string> origNames;
+    for (const auto& kv : pkg) origNames.insert(kv.first);
+    std::map<std::string, const nlohmann::json*> projectExternal;
+    if (!standard && m_components.is_object()) {
+        for (auto it = m_components.begin(); it != m_components.end(); ++it)
+            if (it.value().is_object()) projectExternal[it.key()] = &it.value();
+    }
+    {
+        nlohmann::json pkgJson = nlohmann::json::object();
+        for (const auto& kv : pkg) pkgJson[kv.first] = kv.second;
+        std::string verr;
+        if (!validateComponentPackageStrict(pkgJson, projectExternal, verr)) {
+            setStatusHint(u8"导入组件包失败：" + verr);
+            return false;
+        }
+    }
+    // 冲突策略（design/19 §5.3）：先改名原始不同者，再按重映射后依赖差异迭代改名。
+    std::set<std::string> occupied;
+    for (auto it = m_components.begin(); it != m_components.end(); ++it) occupied.insert(it.key());
+    for (const auto& n : origNames) occupied.insert(n);
+    for (const auto& t : builtinControlTypes()) occupied.insert(t);
+    std::map<std::string, std::string> renameOf;
+    for (const auto& n : origNames) {
+        if (!m_components.contains(n)) continue;
+        if (m_components[n] == pkg[n]) continue;
+        const std::string nn = allocateUniqueComponentName(n, occupied);
+        occupied.insert(nn);
+        renameOf[n] = nn;
+    }
+    for (;;) {
+        for (auto& kv : pkg) remapDefinitionComponentRefs(kv.second, renameOf);
+        bool added = false;
+        for (const auto& n : origNames) {
+            if (renameOf.count(n)) continue;
+            if (!m_components.contains(n)) continue;
+            if (m_components[n] == pkg[n]) continue;
+            const std::string nn = allocateUniqueComponentName(n, occupied);
+            occupied.insert(nn);
+            renameOf[n] = nn;
+            added = true;
+        }
+        if (!added) break;
+    }
+    std::map<std::string, std::string> finalOf;
+    std::set<std::string> finalNames;
+    for (const auto& n : origNames) {
+        const std::string fn = renameOf.count(n) ? renameOf[n] : n;
+        std::string why;
+        if (!isValidComponentName(fn, &why)) {
+            setStatusHint(u8"导入组件包失败：改名后组件名不合法 " + fn + u8"（" +
+                          std::string(why) + u8"）");
+            return false;
+        }
+        if (!finalNames.insert(fn).second) {
+            setStatusHint(u8"导入组件包失败：改名后组件名冲突：" + fn);
+            return false;
+        }
+        finalOf[n] = fn;
+    }
+    {
+        nlohmann::json remapped = nlohmann::json::object();
+        for (const auto& n : origNames) remapped[finalOf[n]] = pkg[n];
+        std::string verr;
+        if (!validateComponentPackageStrict(remapped, projectExternal, verr)) {
+            setStatusHint(u8"导入组件包失败：" + verr);
+            return false;
+        }
+    }
+    if (!standard) {
+        std::map<std::string, nlohmann::json> cycleDefs;
+        for (auto it = m_components.begin(); it != m_components.end(); ++it)
+            if (it.value().is_object()) cycleDefs[it.key()] = it.value();
+        for (const auto& n : origNames) cycleDefs[finalOf[n]] = pkg[n];
+        std::string cycleErr;
+        if (!checkComponentDependencyCycles(cycleDefs, finalNames, cycleErr)) {
+            setStatusHint(u8"导入组件包失败：" + cycleErr);
+            return false;
+        }
+    }
+    int addedCount = 0, renamedCount = 0, unchangedCount = 0;
+    std::string renameList;
+    for (const auto& n : origNames) {
+        const std::string& fn = finalOf[n];
+        if (renameOf.count(n)) {
+            m_components[fn] = pkg[n];
+            ++renamedCount;
+            if (!renameList.empty()) renameList += u8"、";
+            renameList += n + u8"→" + fn;
+        } else if (!m_components.contains(n)) {
+            m_components[n] = pkg[n];
+            ++addedCount;
+        } else {
+            ++unchangedCount;
+        }
+    }
+    syncToolboxComponents();
+    commitUndo("component:import");
+    std::string msg = u8"已导入组件包：" + path + u8"（新增 " +
+                      std::to_string(addedCount) + u8" 个，改名 " +
+                      std::to_string(renamedCount) + u8" 个，已存在相同 " +
+                      std::to_string(unchangedCount) + u8" 个）";
+    if (!renameList.empty()) msg += u8"；" + renameList;
+    setStatusHint(msg);
+    return true;
+}
+
+bool CanvasPane::GenerateComponentMapFromPackage(const std::string& packagePath,
+                                                 const std::string& outPath) {
+    return GenerateComponentMapFromPackages({ packagePath }, outPath, false);
+}
+
+bool CanvasPane::GenerateComponentMapFromPackage(const std::string& packagePath,
+                                                 const std::string& outPath,
+                                                 bool onlyConflicts) {
+    return GenerateComponentMapFromPackages({ packagePath }, outPath, onlyConflicts);
+}
+
+bool CanvasPane::buildComponentMapTable(const std::vector<std::string>& packagePaths,
+                                        bool onlyConflicts, nlohmann::json& table,
+                                        bool& noEntries) {
+    noEntries = false;
+    table = nlohmann::json::object();
+    if (packagePaths.empty()) {
+        setStatusHint(u8"生成组件映射表失败：未选择组件包");
+        return false;
+    }
+    struct MapPackage {
+        std::string id;
+        std::string version;
+        std::string prefix;
+        std::map<std::string, nlohmann::json> comps;
+    };
+    std::vector<MapPackage> packages;
+    std::set<std::pair<std::string, std::string>> seenIdentity;
+    for (const auto& path : packagePaths) {
+        std::string text, perr;
+        if (!readTextFileLimited(path, ComponentPackageValidation::Limits::kPackageMaxBytes,
+                                 text, perr)) {
+            setStatusHint(u8"生成组件映射表失败：" + perr);
+            return false;
+        }
+        nlohmann::json root;
+        if (!ComponentPackageValidation::ParseStrictJson(
+                text, ComponentPackageValidation::Limits::kPackageMaxBytes, root, perr)) {
+            setStatusHint(u8"生成组件映射表失败：" + path + u8"：" + perr);
+            return false;
+        }
+        if (!root.is_object()) {
+            setStatusHint(u8"生成组件映射表失败：组件包顶层必须是 JSON 对象 " + path);
+            return false;
+        }
+        if (!root.contains("format") || !root["format"].is_string() ||
+            root["format"].get<std::string>() != "cornerstone.components") {
+            setStatusHint(u8"生成组件映射表失败：不是标准组件包（cornerstone.components）：" + path);
+            return false;
+        }
+        std::int64_t ver = 0;
+        if (!root.contains("version") || !isJsonPositiveInt(root["version"], kMaxComponentPackageVersion, ver)) {
+            setStatusHint(u8"生成组件映射表失败：组件包 version 非法 " + path);
+            return false;
+        }
+        std::string metaErr;
+        if (!validatePackageMetaTypes(root, metaErr)) {
+            setStatusHint(u8"生成组件映射表失败：" + path + u8"：" + metaErr);
+            return false;
+        }
+        if (!root.contains("meta") || !root["meta"].is_object() ||
+            !root["meta"].contains("id") || !root["meta"]["id"].is_string() ||
+            !root["meta"].contains("version") || !root["meta"]["version"].is_string()) {
+            setStatusHint(u8"生成组件映射表失败：组件包缺少 meta.id/meta.version 包身份，请先补全：" + path);
+            return false;
+        }
+        MapPackage pkg;
+        pkg.id = trimText(root["meta"]["id"].get<std::string>());
+        pkg.version = trimText(root["meta"]["version"].get<std::string>());
+        if (pkg.id.empty() || pkg.version.empty()) {
+            setStatusHint(u8"生成组件映射表失败：组件包 meta.id/meta.version 不能为空，请先补全：" + path);
+            return false;
+        }
+        if (!seenIdentity.insert({ pkg.id, pkg.version }).second) {
+            setStatusHint(u8"生成组件映射表失败：重复的包组身份（" + pkg.id + u8" / " +
+                          pkg.version + u8"）");
+            return false;
+        }
+        if (!root.contains("components") || !root["components"].is_object() ||
+            root["components"].empty()) {
+            setStatusHint(u8"生成组件映射表失败：组件包 components 不能为空：" + path);
+            return false;
+        }
+        for (auto it = root["components"].begin(); it != root["components"].end(); ++it) {
+            std::string why;
+            if (!isValidComponentName(it.key(), &why)) {
+                setStatusHint(u8"生成组件映射表失败：组件名不合法 " + it.key() + u8"（" +
+                              std::string(why) + u8"）");
+                return false;
+            }
+            if (!it.value().is_object()) {
+                setStatusHint(u8"生成组件映射表失败：组件 " + it.key() + u8" 定义必须是 object");
+                return false;
+            }
+            nlohmann::json def = it.value();
+            stripGhostJson(def);
+            pkg.comps[it.key()] = std::move(def);
+        }
+        {
+            nlohmann::json pkgJson = nlohmann::json::object();
+            for (const auto& kv : pkg.comps) pkgJson[kv.first] = kv.second;
+            std::string verr;
+            if (!validateComponentPackageStrict(pkgJson, {}, verr)) {
+                setStatusHint(u8"生成组件映射表失败：组件包严格校验失败（" + path +
+                              u8"）：" + verr);
+                return false;
+            }
+        }
+        pkg.prefix = normalizeComponentMapPrefix(pkg.id);
+        packages.push_back(std::move(pkg));
+    }
+    std::sort(packages.begin(), packages.end(), [](const MapPackage& a, const MapPackage& b) {
+        if (a.id != b.id) return a.id < b.id;
+        return a.version < b.version;
+    });
+    std::map<std::string, int> originalCount;
+    for (const auto& pkg : packages)
+        for (const auto& kv : pkg.comps) ++originalCount[kv.first];
+    std::set<std::string> currentProjectNames;
+    for (auto it = m_components.begin(); it != m_components.end(); ++it)
+        currentProjectNames.insert(it.key());
+    std::set<std::string> allocatedTargets;
+    {
+        std::size_t projectedEntries = 0;
+        std::size_t projectedGroups = 0;
+        for (const auto& pkg : packages) {
+            bool any = false;
+            for (const auto& kv : pkg.comps) {
+                if (onlyConflicts) {
+                    const std::string& name = kv.first;
+                    const bool conflict = originalCount[name] > 1 ||
+                                          currentProjectNames.count(name) != 0 ||
+                                          isBuiltinControlType(name);
+                    if (!conflict) continue;
+                }
+                any = true;
+                if (++projectedEntries >
+                    ComponentPackageValidation::Limits::kMapMaxEntries) {
+                    setStatusHint(u8"生成组件映射表失败：映射条目数超过上限 4096");
+                    return false;
+                }
+            }
+            if (any) ++projectedGroups;
+        }
+        if (projectedGroups > ComponentPackageValidation::Limits::kMapMaxGroups) {
+            setStatusHint(u8"生成组件映射表失败：映射组数超过上限 1024");
+            return false;
+        }
+    }
+    nlohmann::json bindings = nlohmann::json::array();
+    int totalEntries = 0;
+    for (const auto& pkg : packages) {
+        nlohmann::json mapObj = nlohmann::json::object();
+        for (const auto& kv : pkg.comps) {
+            const std::string& name = kv.first;
+            if (onlyConflicts) {
+                const bool conflict = originalCount[name] > 1 ||
+                                      currentProjectNames.count(name) != 0 ||
+                                      isBuiltinControlType(name);
+                if (!conflict) continue;
+            }
+            const std::string base = makeComponentMapBase(pkg.prefix, name);
+            std::set<std::string> occupied = builtinControlTypes();
+            occupied.insert(currentProjectNames.begin(), currentProjectNames.end());
+            occupied.insert(allocatedTargets.begin(), allocatedTargets.end());
+            for (const auto& oc : originalCount) occupied.insert(oc.first);
+            std::string target;
+            if (isValidComponentName(base) && !occupied.count(base)) target = base;
+            else target = allocateUniqueComponentName(base, occupied);
+            if (!isValidComponentName(target) || occupied.count(target) ||
+                allocatedTargets.count(target)) {
+                setStatusHint(u8"生成组件映射表失败：无法为组件 " + name + u8" 分配合法目标名");
+                return false;
+            }
+            allocatedTargets.insert(target);
+            mapObj[name] = target;
+            ++totalEntries;
+        }
+        if (!mapObj.empty()) {
+            bindings.push_back(nlohmann::json{
+                { "package", pkg.id },
+                { "packageVersion", pkg.version },
+                { "map", std::move(mapObj) },
+            });
+        }
+    }
+    if (totalEntries == 0) {
+        noEntries = true;
+        return true;
+    }
+    if (bindings.size() > ComponentPackageValidation::Limits::kMapMaxGroups) {
+        setStatusHint(u8"生成组件映射表失败：映射组数超过上限 1024");
+        return false;
+    }
+    if (static_cast<std::size_t>(totalEntries) >
+        ComponentPackageValidation::Limits::kMapMaxEntries) {
+        setStatusHint(u8"生成组件映射表失败：映射条目数超过上限 4096");
+        return false;
+    }
+    table = nlohmann::json{
+        { "format", "cornerstone.component-map" },
+        { "version", 1 },
+        { "bindings", std::move(bindings) },
+    };
+    if (table.dump(2).size() > ComponentPackageValidation::Limits::kMapMaxBytes) {
+        setStatusHint(u8"生成组件映射表失败：映射表超过 4 MiB 上限");
+        return false;
+    }
+    return true;
+}
+
+std::string CanvasPane::mapTablePreviewText(const nlohmann::json& table, bool noEntries) const {
+    if (noEntries)
+        return u8"（无冲突项：可直接按原名使用组件包，无需生成映射表）";
+    if (!table.is_object() || !table.contains("bindings") || !table["bindings"].is_array())
+        return table.dump(2);
+    std::string out;
+    for (const auto& grp : table["bindings"]) {
+        if (!grp.is_object()) continue;
+        if (!out.empty()) out += "\n";
+        out += u8"包：" + grp.value("package", std::string()) + u8" / " +
+               grp.value("packageVersion", std::string()) + "\n";
+        if (grp.contains("map") && grp["map"].is_object())
+            for (auto it = grp["map"].begin(); it != grp["map"].end(); ++it)
+                out += "  " + it.key() + u8" → " + it.value().get<std::string>() + "\n";
+    }
+    out += "\n" + table.dump(2);
+    return out;
+}
+
+void CanvasPane::updateComponentMapPreview() {
+    if (!m_mapPreview.IsValid() || !m_mapOnlyChk.IsValid()) return;
+    const bool only = m_mapOnlyChk.GetBool(PropertyNames::kChecked);
+    m_mapPreview.SetString(PropertyNames::kTextContent,
+                           only ? m_mapPreviewOnlyText : m_mapPreviewAllText);
+}
+
+void CanvasPane::ShowGenerateComponentMapDialog(const std::string& packagePath,
+                                                const std::string& outPath) {
+    ShowGenerateComponentMapDialog(std::vector<std::string>{ packagePath }, outPath);
+}
+
+void CanvasPane::ShowGenerateComponentMapDialog(const std::vector<std::string>& packagePaths,
+                                                const std::string& outPath) {
+    if (!m_ui || packagePaths.empty()) return;
+    nlohmann::json tableAll, tableOnly;
+    bool noAll = false, noOnly = false;
+    if (!buildComponentMapTable(packagePaths, false, tableAll, noAll)) {
+        const std::string msg = StatusHintText();
+        ShowMessageDialog(msg.empty() ? u8"生成组件映射表失败" : msg);
+        return;
+    }
+    if (!buildComponentMapTable(packagePaths, true, tableOnly, noOnly)) {
+        const std::string msg = StatusHintText();
+        ShowMessageDialog(msg.empty() ? u8"生成组件映射表失败" : msg);
+        return;
+    }
+    m_mapPreviewAllText = mapTablePreviewText(tableAll, noAll);
+    m_mapPreviewOnlyText = mapTablePreviewText(tableOnly, noOnly);
+    if (!m_mapDlg.IsValid()) {
+        m_mapDlg = m_ui->CreateDialog(u8"确认保存", u8"取消", 0, 0, 680, 520);
+        if (!m_mapDlg.IsValid()) return;
+        DialogStyle::styleDialogChrome(m_ui, m_mapDlg);
+        auto lb = m_ui->CreateLabel(
+            u8"组件映射表预览（支持一个或多个组件包；确认后写入独立 .ccompmap.json，不修改工程）",
+            16.0f, 20, 18, 620, 28);
+        DialogStyle::styleLabel(lb);
+        if (lb.IsValid()) m_mapDlg.AddChild(lb);
+        m_mapOnlyChk = m_ui->CreateCheckBox(
+            u8"仅生成冲突项（未冲突的组件继续按原名可用）", 20, 52, 620, 28);
+        DialogStyle::styleInput(m_mapOnlyChk);
+        if (m_mapOnlyChk.IsValid()) {
+            m_mapDlg.AddChild(m_mapOnlyChk);
+            m_mapOnlyChk.SetCallback(PropertyNames::kEventCheckChanged, [this](const Event&) {
+                updateComponentMapPreview();
+            });
+        }
+        m_mapPreview = m_ui->CreateTextArea(20, 90, 640, 370);
+        DialogStyle::styleInput(m_mapPreview);
+        if (m_mapPreview.IsValid()) {
+            m_mapPreview.SetBool(PropertyNames::kReadOnly, 1);
+            m_mapPreview.SetBool(PropertyNames::kAutoScroll, 1);
+            m_mapDlg.AddChild(m_mapPreview);
+            DialogFocus::registerDialogInputs(m_mapDlg, { m_mapPreview });
+        }
+        m_mapDlg.SetCallback(PropertyNames::kEventClose, [this](const Event& e) {
+            DialogFocus::releaseAfterDialogClose(m_ui, m_mapDlg);
+            if (e.GetCloseResult() != 1) return;
+            const bool only = m_mapOnlyChk.IsValid() &&
+                              m_mapOnlyChk.GetBool(PropertyNames::kChecked);
+            nlohmann::json table;
+            bool noEntries = false;
+            if (!buildComponentMapTable(m_mapDlgPkgs, only, table, noEntries)) {
+                const std::string msg = StatusHintText();
+                ShowMessageDialog(msg.empty() ? u8"生成组件映射表失败" : msg);
+                return;
+            }
+            if (noEntries) {
+                std::error_code ec;
+                std::filesystem::remove(utf8Path(m_mapDlgOut), ec);
+                if (ec) {
+                    const std::string msg =
+                        u8"生成组件映射表失败：未生成映射表且无法清理旧文件 " + m_mapDlgOut;
+                    setStatusHint(msg);
+                    ShowMessageDialog(msg);
+                    return;
+                }
+                setStatusHint(u8"未发现需要显式映射的冲突：可直接按原名使用组件包（未生成映射表）");
+                return;
+            }
+            if (!writeTextFileRaw(m_mapDlgOut, table.dump(2))) {
+                const std::string msg = u8"生成组件映射表失败：无法写入文件 " + m_mapDlgOut;
+                setStatusHint(msg);
+                ShowMessageDialog(msg);
+                return;
+            }
+            int entries = 0;
+            if (table.contains("bindings") && table["bindings"].is_array())
+                for (const auto& g : table["bindings"])
+                    if (g.is_object() && g.contains("map") && g["map"].is_object())
+                        entries += static_cast<int>(g["map"].size());
+            setStatusHint(u8"已生成组件映射表：" + m_mapDlgOut + u8"（" +
+                          std::to_string(entries) + u8" 条映射）");
+        });
+    }
+    m_mapDlgPkgs = packagePaths;
+    m_mapDlgOut = outPath;
+    if (m_mapOnlyChk.IsValid()) m_mapOnlyChk.SetBool(PropertyNames::kChecked, 0);
+    updateComponentMapPreview();
+    m_mapDlg.SetBool(PropertyNames::kVisible, 1);
+    setStatusHint(u8"组件映射表预览：确认后保存 " + outPath);
+}
+
+bool CanvasPane::GenerateComponentMapFromPackages(const std::vector<std::string>& packagePaths,
+                                                  const std::string& outPath,
+                                                  bool onlyConflicts) {
+    nlohmann::json table;
+    bool noEntries = false;
+    if (!buildComponentMapTable(packagePaths, onlyConflicts, table, noEntries)) return false;
+    if (noEntries) {
+        std::error_code ec;
+        std::filesystem::remove(utf8Path(outPath), ec);
+        if (ec) {
+            setStatusHint(u8"生成组件映射表失败：未生成映射表且无法清理旧文件 " + outPath);
+            return false;
+        }
+        setStatusHint(u8"未发现需要显式映射的冲突：可直接按原名使用组件包（未生成映射表）");
+        return true;
+    }
+    if (!writeTextFileRaw(outPath, table.dump(2))) {
+        setStatusHint(u8"生成组件映射表失败：无法写入文件 " + outPath);
+        return false;
+    }
+    int entries = 0, groups = 0;
+    if (table.contains("bindings") && table["bindings"].is_array())
+        for (const auto& g : table["bindings"])
+            if (g.is_object() && g.contains("map") && g["map"].is_object()) {
+                ++groups;
+                entries += static_cast<int>(g["map"].size());
+            }
+    setStatusHint(u8"已生成组件映射表：" + outPath + u8"（" +
+                  std::to_string(groups) + u8" 个包，" +
+                  std::to_string(entries) + u8" 条映射）");
+    return true;
+}
+
 void CanvasPane::TickInput() {
     // 组件创建延迟消费（对话框回调内不销毁控件 ✗）
     if (!m_pendingComponentDelete.empty()) {
         const std::string n = m_pendingComponentDelete;
         m_pendingComponentDelete.clear();
         applyComponentDelete(n);
+    }
+    if (!m_pendingRenameOld.empty()) {
+        const std::string oldName = m_pendingRenameOld;
+        const std::string newName = m_pendingRenameNew;
+        m_pendingRenameOld.clear();
+        m_pendingRenameNew.clear();
+        std::string err;
+        if (!renameComponent(oldName, newName, err)) {
+            const std::string msg = err.empty() ? u8"重命名组件失败" : err;
+            setStatusHint(msg);
+            ShowMessageDialog(msg);
+        }
     }
     if (!m_pendingComponentName.empty()) {
         const std::string n = m_pendingComponentName;

@@ -7,6 +7,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 #include "Control.h"
 #include "Designer/CodeEditor.h"
 namespace UICornerstone {
@@ -74,7 +75,8 @@ private:
     void openCanvasSizeDialog();        // 自定义画布尺寸对话框（懒建复用：SetBool visible 开关）
     void openOptionsDialog();           // 编辑 → 选项…（代码编辑字体/字号/行高/行号/当前行高亮/缩进宽度；settings 持久化）
     std::string chooseFileDialog(bool save, const wchar_t* filter, const wchar_t* defExt,
-                                 const wchar_t* title);   // Win32 原生打开/保存文件对话框
+                                 const wchar_t* title, const std::string& initialName = {});   // Win32 原生打开/保存文件对话框
+    std::vector<std::string> chooseFilesDialog(const wchar_t* filter, const wchar_t* title);   // 多选打开文件对话框
 
     // 设计 21 阶段 2：主窗口/OS 退出未保存源码确认 + 工程模式旧导出拦截 + auto=4/5 UI 探针
     friend struct AppMainWindowHook;
@@ -164,6 +166,7 @@ private:
     std::string m_exitConfirmError;         // 保存并退出失败原因（保留对话框显示）
     bool m_exitConfirmProgrammaticHide = false;
     bool m_exitConfirmSuspended = false;    // 退出确认因 CodeEditor 提示优先而临时挂起
+    bool m_exitPendingComponentEdit = false; // 退出请求待先应用组件编辑（帧外执行，避免回调内重建）
     // auto=4/5 探针状态
     int m_autoProbeMode = 0;                // 0=关闭；4=取消+保存退出；5=放弃退出
     int m_autoProbeState = 0;

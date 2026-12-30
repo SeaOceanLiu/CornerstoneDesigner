@@ -10,7 +10,7 @@
 ## 2. 避免使用魔鬼数字（Magic Number）
 
 - 所有有业务含义的常量（尺寸、颜色、时间间隔、阈值等）必须定义为具名常量，不得在代码中直接使用字面量。
-- 全局共享常量（如吸附阈值 `kSnapThreshold = 8`、撤销栈上限 `kMaxUndoSteps = 50`）集中定义在 `include/Designer/ConstDef.h`。
+- 全局共享常量（如网格最小间距 `kMinGridCell = 5`、撤销栈上限 `kMaxUndoSteps = 50`）集中定义在 `include/Designer/ConstDef.h`。
 - 模块内部默认值在类声明中定义为 `static constexpr` 成员，或通过构造函数参数注入。
 - 例外：0、1、-1、空字符串、true/false 等无歧义的基础值不受此限制。
 

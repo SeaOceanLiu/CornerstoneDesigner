@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>设计状态总览 - CornerstoneDesigner</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff;
+    --panel: #f6f8fa;
+    --border: #d0d7de;
+    --text: #1f2328;
+    --muted: #59636e;
+    --head: #eef2f6;
+    --hover: #f0f6ff;
+    --accent: #0969da;
+    --yes-bg: #dafbe1;
+    --yes-text: #116329;
+    --no-bg: #eaeef2;
+    --no-text: #59636e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --head: #21262d;
+      --hover: #1c2430;
+      --accent: #58a6ff;
+      --yes-bg: #1a4429;
+      --yes-text: #7ee787;
+      --no-bg: #21262d;
+      --no-text: #8b949e;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    padding: 32px 20px 60px;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.65 "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  }
+  .wrap { max-width: 1560px; margin: 0 auto; }
+  h1 { margin: 0 0 8px; font-size: 26px; letter-spacing: .2px; }
+  .subtitle { margin: 0 0 22px; color: var(--muted); }
+  .panel {
+    margin: 0 0 20px;
+    padding: 14px 18px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  .panel h2 { margin: 0 0 8px; font-size: 16px; }
+  .panel p, .panel ul { margin: 6px 0; }
+  .panel ul { padding-left: 22px; }
+  .meta { color: var(--muted); font-size: 13px; }
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  table { width: 100%; border-collapse: collapse; border-spacing: 0; }
+  caption { text-align: left; padding: 10px 12px; color: var(--muted); font-size: 13px; }
+  th, td {
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    vertical-align: top;
+  }
+  th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--head);
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  tbody tr:hover { background: var(--hover); }
+  tbody tr:last-child td { border-bottom: 0; }
+  td:first-child, th:first-child { text-align: center; white-space: nowrap; width: 54px; }
+  td:nth-child(2) { min-width: 210px; }
+  td:nth-child(3) { white-space: nowrap; }
+  td:nth-child(5), td:nth-child(6), td:nth-child(7) {
+    white-space: nowrap;
+    text-align: center;
+  }
+  td:nth-child(8) { min-width: 300px; color: var(--muted); }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code {
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: var(--panel);
+    font: 12.5px/1.4 Consolas, "Cascadia Mono", monospace;
+  }
+  .badge {
+    display: inline-block;
+    min-width: 36px;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 600;
+    text-align: center;
+  }
+  .badge.yes { background: var(--yes-bg); color: var(--yes-text); }
+  .badge.no { background: var(--no-bg); color: var(--no-text); }
+  .status { white-space: normal; }
+  .small-table { max-width: 760px; }
+  .small-table td:nth-child(1) { text-align: left; width: auto; }
+  .small-table td:nth-child(2) { text-align: right; width: 80px; }
+  .small-table td:nth-child(3) { text-align: left; min-width: 180px; }
+  .plan { color: var(--accent); font-weight: 600; white-space: nowrap; }
+  .roadmap-table { max-width: 1100px; }
+  .roadmap-table td:first-child, .roadmap-table th:first-child { width: 112px; text-align: left; }
+  .roadmap-table td:nth-child(2) { min-width: 0; width: 64px; text-align: center; white-space: nowrap; }
+  .roadmap-table td:nth-child(3) { min-width: 250px; white-space: normal; }
+  .roadmap-table td:nth-child(4) { color: var(--muted); }
+  footer { margin-top: 18px; color: var(--muted); font-size: 12.5px; }
+  @media print {
+    :root {
+      color-scheme: light;
+      --bg: #fff;
+      --panel: #fff;
+      --border: #999;
+      --text: #000;
+      --muted: #333;
+      --head: #eee;
+      --hover: #fff;
+      --accent: #000;
+      --yes-bg: #fff;
+      --yes-text: #000;
+      --no-bg: #fff;
+      --no-text: #000;
+    }
+    body { padding: 10mm; background: #fff; color: #000; }
+    .panel { break-inside: avoid; }
+    .table-wrap { overflow: visible; }
+    th { position: static; }
+    .badge { border: 1px solid #999; }
+    a { color: inherit; text-decoration: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>设计状态总览</h1>
+  <p class="subtitle">统计日期：2026-12-30 ｜ 范围：<code>design/</code> 下全部编号设计文档 <code>01</code>–<code>27</code></p>
+
+  <section class="panel" aria-labelledby="scope-title">
+    <h2 id="scope-title">口径与图例</h2>
+    <ul>
+      <li><strong>基线交付时间</strong>：该文档当前基线版本完成交付/验收（或持续维护文档最近一次基线同步）的日期；尚未形成并交付基线的写“—”，本次已按 2027-01 起逐月给出“预计 YYYY-MM”滚动估算（非承诺）。设计基线冻结日与实施验收日不同的，在备注中说明。</li>
+      <li><strong>滚动刷新规则</strong>：后续每完成并交付一个基线/阶段（或评审改变优先级/范围），即按实际交付结果刷新对应行与阶段，并重新评估剩余估算项的月份与顺序；用户/业务明确需求可插队，但须重估依赖（如网络多平台交付需跨平台子集先行）。估算用于排期参考，实际交付后改为实际日期（YYYY-MM-DD）。</li>
+      <li><strong>是否涉及引擎</strong>：设计中是否包含引擎侧实施/修改、接口/契约、评审或配合事项；仅消费既有引擎能力或产物的背景依赖，以及未纳入实施范围的非阻塞/可选建议，不计入。</li>
+      <li><strong>是否涉及设计器</strong>：设计中是否包含设计器侧实现、交互、文档或验收内容。</li>
+      <li>状态与日期取自各设计文档头部状态/修订记录及 <code>design/guidelines/history.md</code>；本页仅为状态索引，不替代各设计正文。表格中的“是/否”用于索引，不表示当前已有改动或已排期。</li>
+    </ul>
+  </section>
+
+  <section class="panel" aria-labelledby="stats-title">
+    <h2 id="stats-title">状态统计</h2>
+    <div class="table-wrap small-table">
+      <table>
+        <thead>
+          <tr><th scope="col">状态分类</th><th scope="col">数量</th><th scope="col">编号</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>持续维护（基线/as-built）</td><td>5</td><td>01–05</td></tr>
+          <tr><td>已实施/验收（含早期基线与部分实施）</td><td>12</td><td>06–12、14、17–19、21</td></tr>
+          <tr><td>缺口跟踪（多数关闭，余项保留）</td><td>1</td><td>13</td></tr>
+          <tr><td>待评审/未实施（调研、草案、讨论稿）</td><td>9</td><td>15、16、20、22–27</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="roadmap-title">
+    <h2 id="roadmap-title">待交付基线估算（分期滚动，2027-01 起）</h2>
+    <p class="meta">当前按单轨顺序排布；跨平台交付以对外宣传/发布为目标，先用 27-A（SDL3 锁定版 + UICornerstone-deps 出 DLL/SO 包）解锁前提，随后优先交付 15-A 网络协议首期（至少 TCP/UDP 服务器/客户端控件），再继续 27-B~E 跨平台完善及后续设计。月份为规划估算，非交付承诺；每交付完一个基线或阶段，按实际结果刷新并重新评估剩余项（用户/业务明确需求可插队并重估依赖）。</p>
+    <div class="table-wrap roadmap-table">
+      <table>
+        <thead>
+          <tr><th scope="col">预计月份</th><th scope="col">编号/阶段</th><th scope="col">设计 / 基线阶段</th><th scope="col">范围与评估依据</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>2027-01</td><td>27-A</td><td><a href="#design-27">跨平台依赖底座</a></td><td>SDL3/SDL3_image/SDL3_ttf 升级到跨平台锁定版本（3.4.22/3.4.10/3.2.2）；UICornerstone-deps 构建并输出 Windows/Linux/Android DLL/SO 包（含头文件、CMake 包、SDL Java 层、manifest 校验）；现有 Windows 引擎/设计器基线回归。仅依赖底座，不含引擎 Linux/Android 与设计器 Linux 完整适配</td></tr>
+          <tr><td>2027-02</td><td>15-A</td><td><a href="#design-15">网络协议与库选型 · 首期（TCP/UDP 服务器/客户端）</a></td><td>先落地选型与 P0 基础设施，并交付 P1 最小协议基线：至少提供 TCP/UDP 服务器/客户端控件（联机协作基础）；TLS/重连/framing 按 P0/P1 策略同步或紧随，后续 HTTP/WS/H2/MQTT/QUIC 等分期滚动</td></tr>
+          <tr><td>2027-03</td><td>27-B</td><td><a href="#design-27">跨平台支持设计 · Linux 引擎</a></td><td>引擎阶段 0–1：跨平台导出/visibility/加载器/v4 回调与生命周期、核心 C++/STL 跨 DSO 清理、Linux SDL3 后端、Linux SDK/Binding/validate_layout；消费 27-A 依赖包并回归</td></tr>
+          <tr><td>2027-04</td><td>27-C</td><td><a href="#design-27">跨平台支持设计 · 设计器 Linux</a></td><td>设计器 L0–L2：Linux CMake/平台服务（文件对话框/路径/进程/日志等）、基本编辑/预览、文件监视/代码编辑/工程构建导出、桌面集成与 Linux 发布包</td></tr>
+          <tr><td>2027-05</td><td>27-D</td><td><a href="#design-27">跨平台支持设计 · Android SDL3 v1</a></td><td>引擎阶段 2：Android 形态 A/B、宿主配置/外部窗口/生命周期、输入/IME/剪贴板、资源解包/Provider、16KB 静态对齐与模拟器/真机验收</td></tr>
+          <tr><td>2027-06</td><td>27-E</td><td><a href="#design-27">跨平台支持设计 · 桌面三后端 + R1 纯 C ABI</a></td><td>引擎阶段 3：桌面 SFML/raylib 构建回归 + R1 纯 C 后端 SDK（UICornerstoneBackend.h、移除 BackendBridge 依赖）；阶段 4（Android 插件/多指/16KB 运行时/OHOS spike）作为 27-F 后续滚动</td></tr>
+          <tr><td>2027-07</td><td>26</td><td><a href="#design-26">渲染按需重绘与多后端脏区帧调度设计</a></td><td>8 轮检视通过、成熟度高；性能/功耗/多后端基础能力；可与跨平台完成后的引擎基线衔接</td></tr>
+          <tr><td>2027-08</td><td>16</td><td><a href="#design-16">设计器命令接口与 CLI 设计</a></td><td>设计器侧独立、范围较小；提升自动化/AI/CI 效率，不阻塞引擎大改</td></tr>
+          <tr><td>2027-09</td><td>22</td><td><a href="#design-22">布局字体定义与自定义字体支持设计</a></td><td>依赖引擎字体服务/设计器资源编辑；在跨平台与基础能力稳定后推进</td></tr>
+          <tr><td>2027-10</td><td>24</td><td><a href="#design-24">窗体与应用程序图标设计</a></td><td>依赖引擎窗口图标 API 与设计器工程导出/打包；跨平台基础就绪后实施</td></tr>
+          <tr><td>2027-11</td><td>20</td><td><a href="#design-20">多国语言与运行期切换设计</a></td><td>涉及设计器 UI 多语言与引擎运行期文本/布局切换；平台基础稳定后集中处理</td></tr>
+          <tr><td>2027-12</td><td>25</td><td><a href="#design-25">社区建设设计</a></td><td>本地共享库/索引/浏览/导入依赖 19 包格式（已完成）及设计器平台服务成熟</td></tr>
+          <tr><td>2028-01</td><td>23</td><td><a href="#design-23">用户自定义控件与跨平台插件系统设计</a></td><td>范围最大，依赖跨平台/字体、SDK/加载/信任与设计器元数据体系；先按单基线估算，后续可拆 MVP/信任/分发阶段</td></tr>
+          <tr><td>后续滚动</td><td>27-F</td><td><a href="#design-27">跨平台支持设计 · 引擎阶段 4</a></td><td>Android 插件 .so（R2）、多指/复杂 IME、16KB 页运行时验证、OpenHarmony/HarmonyOS NEXT spike；随跨平台发布反馈滚动评估</td></tr>
+          <tr><td>后续滚动</td><td>15-B</td><td><a href="#design-15">网络协议与库选型 · P2–P4</a></td><td>HTTP/1.1、WebSocket、HTTP/2、MQTT 逐阶段独立 CR，待 15-A 后按优先级滚动评估</td></tr>
+          <tr><td>后续滚动</td><td>15-C</td><td><a href="#design-15">网络协议与库选型 · P5–P6</a></td><td>QUIC/HTTP3 回退与 WebTransport 预研/实验特性，待 P2–P4 后滚动评估</td></tr>
+          
+        </tbody>
+      </table>
+    </div>
+    <p class="meta">说明：27 已拆为 27-A（依赖底座）/27-B（Linux 引擎）/27-C（设计器 Linux）/27-D（Android v1）/27-E（三后端 + R1）五个 2027 年月度基线 + 27-F 后续滚动；15 拆为 15-A（2027-02，先 TCP/UDP）与 15-B/15-C 后续滚动；26、23 等大项暂按单基线，后续可继续拆分。</p>
+  </section>
+
+  <div class="table-wrap">
+    <table aria-label="设计状态总表">
+      <caption>主设计文档（01–27）</caption>
+      <thead>
+        <tr>
+          <th scope="col">编号</th>
+          <th scope="col">设计文档</th>
+          <th scope="col">当前版本</th>
+          <th scope="col">状态</th>
+          <th scope="col">是否涉及引擎</th>
+          <th scope="col">是否涉及设计器</th>
+          <th scope="col">基线交付时间</th>
+          <th scope="col">备注</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr id="design-01">
+          <td>01</td>
+          <td><a href="01_需求说明文档.md">需求说明文档</a></td>
+          <td>v2.11</td>
+          <td class="status">持续维护（瀑布基线）</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td>2026-11-04（v2.11 基线同步）</td>
+          <td>项目需求基线；已含 F8 主题系统需求（对齐引擎 CR20261102001/002/003），v2.11 见 history #214，随项目迭代同步</td>
+        </tr>
+        <tr id="design-02">
+          <td>02</td>
+          <td><a href="02_设计规格文档.md">设计规格文档</a></td>
+          <td>v2.12</td>
+          <td class="status">持续维护（as-built）</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td>2026-11-12（v2.12）</td>
+          <td>依赖基线 UICornerstone v1.2.0（release <code>7ffa6f3</code>）；含双引擎分工与引擎 API 映射，§1/§5/§6 已对齐实现</td>
+        </tr>
+        <tr id="design-03">
+          <td>03</td>
+          <td><a href="03_概念设计文档.md">概念设计文档</a></td>
+          <td>v4.24</td>
+          <td class="status">持续维护（as-built）</td>
+          <td><span class="badge no">否</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td>2026-11-11（v4.24）</td>
+          <td>设计器 UI 概念；基于引擎既有能力，不包含引擎侧交付；主界面三栏/工具栏/属性面板已按 as-built 对齐</td>
+        </tr>
+        <tr id="design-04">
+          <td>04</td>
+          <td><a href="04_详细设计文档.md">详细设计文档</a></td>
+          <td>v3.26</td>
+          <td class="status">持续维护（as-built）</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td>2026-12-27（v3.26）</td>
+          <td>含引擎 API 映射与引擎 CR 联调记录；详细设计随最新 CR（含 CR20261227001）同步</td>
+        </tr>
+        <tr id="design-05">
+          <td>05</td>
+          <td><a href="05_实施编码文档.md">实施编码文档</a></td>
+          <td>v3.199</td>
+          <td class="status">持续维护（as-built）</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td>2026-12-27（v3.199）</td>
+          <td>实施步骤与验证记录持续回填，含引擎 CR 交付检视与设计器联调闭环，最新至 CR20261227001</td>
+        </tr>
+        <tr id="design-06">
+          <td>06</td>
+          <td><a href="06_属性表单Schema生成器设计.md">属性表单 Schema 生成器设计</a></td>
+          <td>初版</td>
+          <td class="status">已实施（早期基线）</td>
+          <td><span class="badge no">否</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td>2026-09-19（首期实施）</td>
+          <td>设计器属性面板 Schema 驱动动态表单已落地（history #23，2026-09-16~19）；仅消费引擎现有 Schema/PropertyNames</td>
+        </tr>
+        <tr id="design-07">
+          <td>07</td>
+          <td><a href="07_容器类子控件编辑设计.md">容器类子控件编辑设计</a></td>
+          <td>初版 + as-built</td>
+          <td class="status">已实施（P1-a 等）</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td>2026-10-01（P1-a）；2026-12-03 as-built 补充</td>
+          <td>放置双通道/容器命中/子控件拖动与 2026-12-03 放置目标约束已落地；含引擎配合需求；文档头仍保留“设计草案，待评审”字样</td>
+        </tr>
+        <tr id="design-08">
+          <td>08</td>
+          <td><a href="08_主题系统设计.md">主题系统设计</a></td>
+          <td>v1.1</td>
+          <td class="status">已实施/验收</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td>2026-11-05</td>
+          <td>主题数据/管理器/模板/设计器 UI 主题已落地；含引擎主题 CR20261102001/002/003，引擎复核与最终 DLL 验证闭环</td>
+        </tr>
+        <tr id="design-09">
+          <td>09</td>
+          <td><a href="09_启动Launcher设计.md">启动 Launcher 设计</a></td>
+          <td>v1.4</td>
+          <td class="status">已实施/验收</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td>2026-12-01（v1.4；首期 2026-11-06）</td>
+          <td>独立 Launcher、隐藏启动/进度/日志轮转与帮助参数已落地；依赖引擎窗口标志/可见性 API 并参与联调</td>
+        </tr>
+        <tr id="design-10">
+          <td>10</td>
+          <td><a href="10_菜单事件绑定设计.md">菜单事件绑定设计</a></td>
+          <td>初版（as-built）</td>
+          <td class="status">已实施/验收</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td>2026-11-11</td>
+          <td>MenuBar/StatusBar/ContextMenu item 事件树与绑定落盘已验收；含引擎配合与 schema/文档契约补齐</td>
+        </tr>
+        <tr id="design-11">
+          <td>11</td>
+          <td><a href="11_级构型JSON属性动态行设计.md">级构型 JSON 属性动态行设计</a></td>
+          <td>v1.2.2</td>
+          <td class="status">部分实施（V1）</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td>2026-12-11（v1.2.2 部分交付）</td>
+          <td>通用对象行/V1 内嵌控件已同步 schema/CanvasPane（依赖引擎 schema/parser CR20261116001）；文末状态行仍写设计器/引擎 open（validator 递归校验待后续 M2），V1.5/V2 为后续增量</td>
+        </tr>
+        <tr id="design-12">
+          <td>12</td>
+          <td><a href="12_槽控件标准加载器设计.md">槽控件标准加载器设计</a></td>
+          <td>v3.0</td>
+          <td class="status">已实施/验收</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td>2026-12-01（验收/CR 闭环；v3.0 基线 2026-11-26）</td>
+          <td>6 宿主槽控件声明式加载、属性面板与画布直显完整落地；CR20261121001/26001/26002 接入；源文档状态行仍保留“待视觉验收”滞后表述</td>
+        </tr>
+        <tr id="design-13">
+          <td>13</td>
+          <td><a href="13_标准加载器兼容性缺口.md">标准加载器兼容性缺口</a></td>
+          <td>v2.9.1</td>
+          <td class="status">缺口跟踪（多数已关闭）</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td>2026-12-11（复核基线）</td>
+          <td>G1/G2/G3/G8/G9/G10 已关闭；G4 另立的 CR20261211005 已 closed；余项为 G5/G6/G7（G7 未计划）</td>
+        </tr>
+        <tr id="design-14">
+          <td>14</td>
+          <td><a href="14_通用内嵌控件能力扩展设计.md">通用内嵌控件能力扩展设计</a></td>
+          <td>v1.34</td>
+          <td class="status">已实施/验收</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td>2026-12-15（v1.34）</td>
+          <td>M1–M4、根/Panel part、叶 part 类型注册表、box-shadow 等已交付并复验；含多项引擎 CR 与设计器联调</td>
+        </tr>
+        <tr id="design-15">
+          <td>15</td>
+          <td><a href="15_网络协议与库选型.md">网络协议与库选型</a></td>
+          <td>调研稿</td>
+          <td class="status">调研/待评审（未实施）</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="plan">预计 2027-02 起（首期 TCP/UDP）</span></td>
+          <td>协议栈/库选型分析；面向引擎无界面网络控件与设计器属性/事件/导出；P0–P6 分阶段 CR 尚未启动</td>
+        </tr>
+        <tr id="design-16">
+          <td>16</td>
+          <td><a href="16_设计器命令接口与CLI设计.md">设计器命令接口与 CLI 设计</a></td>
+          <td>调研稿</td>
+          <td class="status">调研/待评审（未实施）</td>
+          <td><span class="badge no">否</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="plan">预计 2027-08</span></td>
+          <td>推荐设计器侧 Command API + 最小 CLI；UICornerstone 只提供 C ABI、不内置命令协议；MCP 为后续可选适配层</td>
+        </tr>
+        <tr id="design-17">
+          <td>17</td>
+          <td><a href="17_嵌套组件部件覆盖设计.md">嵌套组件部件覆盖设计</a></td>
+          <td>v1.2</td>
+          <td class="status">已实施</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td>2026-12-13（v1.2）</td>
+          <td>ComponentPart v4 已落地（组件目标 parts/嵌套覆盖）；N8 运行期重放拆至 18</td>
+        </tr>
+        <tr id="design-18">
+          <td>18</td>
+          <td><a href="18_嵌套组件部件运行期重放设计.md">嵌套组件部件运行期重放设计</a></td>
+          <td>v1.2</td>
+          <td class="status">已实施/联调通过</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td>2026-12-15（v1.2）</td>
+          <td>CR20261213002 运行期重放及嵌套目标替换/清理闭环</td>
+        </tr>
+        <tr id="design-19">
+          <td>19</td>
+          <td><a href="19_主题样式与组件部件导出导入及独立加载设计.md">主题样式与组件部件导出导入及独立加载设计</a></td>
+          <td>v0.15</td>
+          <td class="status">已实施/验收（CR20261228001 closed）</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td>2026-12-29（阶段 R 联调验收）</td>
+          <td>v0.15 设计基线冻结于 2026-12-28（#744）；阶段 A/G（#745）与引擎阶段 R/设计器联调（#747–#748，2026-12-29）均完成</td>
+        </tr>
+        <tr id="design-20">
+          <td>20</td>
+          <td><a href="20_多国语言与运行期切换设计.md">多国语言与运行期切换设计</a></td>
+          <td>v0.1</td>
+          <td class="status">分析设计草案（待评审，未实施）</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="plan">预计 2027-11</span></td>
+          <td>设计器 UI 多语言与项目运行期语种切换方案分析；后者依赖引擎运行期文本绑定/切换能力</td>
+        </tr>
+        <tr id="design-21">
+          <td>21</td>
+          <td><a href="21_工程概念与事件回调源码分离及代码编辑器设计.md">工程概念与事件回调源码分离及代码编辑器设计</a></td>
+          <td>v1.21</td>
+          <td class="status">已实施/验收</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td>2026-12-27（v1.21）</td>
+          <td>工程/回调源码分离与代码编辑器阶段 1–3 已落地；含 code-editor/Undo-Redo/Tab 显示列等引擎 CR 联调</td>
+        </tr>
+        <tr id="design-22">
+          <td>22</td>
+          <td><a href="22_布局字体定义与自定义字体支持设计.md">布局字体定义与自定义字体支持设计</a></td>
+          <td>v0.1</td>
+          <td class="status">设计方案草案（待引擎评审，未实施）</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="plan">预计 2027-09</span></td>
+          <td>布局顶层字体定义/实例级字体注册与回退方案；涉及引擎字体服务与设计器字体编辑/资源面板</td>
+        </tr>
+        <tr id="design-23">
+          <td>23</td>
+          <td><a href="23_用户自定义控件与跨平台插件系统设计.md">用户自定义控件与跨平台插件系统设计</a></td>
+          <td>v0.9</td>
+          <td class="status">讨论稿（待评审，未实施）</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="plan">预计 2028-01</span></td>
+          <td>自定义控件/插件 SDK、加载与信任模型；检视阻塞项已整改，尚待用户/引擎评审；涉及引擎代理控件/加载器与设计器元数据支撑</td>
+        </tr>
+        <tr id="design-24">
+          <td>24</td>
+          <td><a href="24_窗体与应用程序图标设计.md">窗体与应用程序图标设计</a></td>
+          <td>v0.10</td>
+          <td class="status">讨论稿（独立文档检视通过；待评审，未实施）</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="plan">预计 2027-10</span></td>
+          <td>窗体图标/应用窗口图标/exe 图标与多平台扩展讨论；涉及引擎图标 API/资源读取与设计器工程导出</td>
+        </tr>
+        <tr id="design-25">
+          <td>25</td>
+          <td><a href="25_社区建设设计.md">社区建设设计</a></td>
+          <td>v0.9</td>
+          <td class="status">设计草案（独立文档检视通过；待评审，未实施）</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="plan">预计 2027-12</span></td>
+          <td>当前仅本地共享库阶段；本地库为设计器侧管理能力，同步 <code>design/19</code> 引擎运行时加载/映射契约并获引擎复核确认与 CR20261228001 一致；后续后端/自定义控件分发待补充</td>
+        </tr>
+        <tr id="design-26">
+          <td>26</td>
+          <td><a href="26_渲染按需重绘与多后端脏区帧调度设计.md">渲染按需重绘与多后端脏区帧调度设计</a></td>
+          <td>v0.8</td>
+          <td class="status">讨论稿（8 轮独立文档检视通过；待后续评审，未实施）</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="plan">预计 2027-07</span></td>
+          <td>帧控制权/时间模型/多后端等待与脏区调度；涉及引擎渲染循环/后端抽象与设计器 Tick/集成；评审确认后再拆引擎 CR</td>
+        </tr>
+        <tr id="design-27">
+          <td>27</td>
+          <td><a href="27_跨平台支持设计.md">跨平台支持设计</a></td>
+          <td>v0.17</td>
+          <td class="status">设计草案（基于 deps 分析报告与设计器代码核对；待引擎/用户评审，未实施）</td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="badge yes">是</span></td>
+          <td><span class="plan">预计 2027-01 起（分 5 期）</span></td>
+          <td>依据 UICornerstone-deps 分析报告与设计器平台耦合审计整理：引擎/依赖多平台（Windows/Linux/Android，OpenHarmony 预留、插件纯 C ABI、Android 形态 A/B）+ 设计器 Linux x64 桌面支持（平台差异性能力与统一策略（引擎与设计器，含文件对话框等）讨论、平台服务抽象、CMake/发布、L0–L2 阶段）；设计器 Android/macOS 不在本设计范围</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <footer>
+    本页为自包含 HTML；源设计文档使用相对 <code>design/</code> 目录的链接。表内“是/否”仅用于范围索引，不表示当前排期或代码改动状态。
+  </footer>
+</div>
+</body>
+</html>

@@ -34,7 +34,8 @@
 <tr><th>菜单</th><th>作用</th></tr>
 <tr><td>编辑 → 应用明亮主题模板</td><td>加载 <code>themes/theme_light.json</code> 并设为当前项目主题</td></tr>
 <tr><td>编辑 → 应用暗黑主题模板</td><td>加载 <code>themes/theme_dark.json</code> 并设为当前项目主题</td></tr>
-<tr><td>编辑 → 加载主题文件…</td><td>选择任意主题 JSON，独立应用，不必先打开主题管理器</td></tr>
+<tr><td>编辑 → 加载主题文件…</td><td>选择主题包 <code>*.ctheme.json</code>、任意主题 JSON 或旧布局 JSON 的 <code>theme</code> 字段，独立应用，不必先打开主题管理器</td></tr>
+<tr><td>编辑 → 导出主题包…</td><td>把当前项目主题保存为标准主题包 <code>*.ctheme.json</code>，便于在其他工程复用</td></tr>
 </table>
 
 <div class="grid2">
@@ -61,7 +62,9 @@
 
 <div class="note"><strong>设计器放置控件时写入的默认外观不算“用户显式样式”。</strong>应用模板后，预览/工程运行会自动忽略按钮 <code>#FAFAFA</code>、标签 <code>#333333</code> 这类设计器缺省颜色，让模板生效；你手动改过的颜色仍会保留并继续覆盖模板。设计画布本身仍显示设计态默认外观，请以预览/工程运行为准。</div>
 
-<div class="note">“加载主题文件…”接受直接的主题对象，也接受带 <code>"theme"</code> 字段的布局 JSON；如果文件不是合法 JSON 对象，状态栏会提示，当前主题不变。预览已经打开时，通过菜单应用模板会自动重建预览；直接修改主题 JSON 后仍建议刷新预览。</div>
+<div class="note">“加载主题文件…”接受标准主题包 <code>*.ctheme.json</code>（<code>format</code> 为 <code>cornerstone.theme</code>、<code>version</code> 为正整数且不超过当前支持版本 1、<code>theme</code> 为对象；<code>meta</code> 若存在须为对象且 <code>meta.id</code>/<code>meta.version</code> 若存在须为字符串），也接受直接的主题对象和带 <code>"theme"</code> 字段的旧布局 JSON。主题包中的 <code>theme</code> 对象原样应用并保留未知字段；加载可撤销。</div>
+<div class="warn">导入主题包时会拒绝组件包（<code>cornerstone.components</code>）、未知格式、版本过新/非法、<code>meta</code> 非法或 <code>theme</code> 缺失的文件，状态栏给出原因并弹窗提示，当前主题不变。导出主题包时若当前项目没有主题样式会被拒绝并弹窗提示；“导出主题包…”默认以输出文件名 stem 填充 <code>meta.id</code>/<code>meta.name</code>，<code>meta.version</code> 为 <code>1.0.0</code>，不会打包字体文件或预览截图。</div>
+<div class="note">预览已经打开时，通过菜单应用模板会自动重建预览；直接修改主题 JSON 后仍建议刷新预览。</div>
 <h2>32.3 设计器自身 UI 主题</h2>
 
 <p>设计器界面（菜单、工具箱、属性面板）使用另一份主题文件：exe 同目录的 <code>designer_theme.json</code>。它和项目主题<strong>完全分离</strong>：</p>

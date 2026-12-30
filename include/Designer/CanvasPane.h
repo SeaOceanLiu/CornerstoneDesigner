@@ -34,6 +34,7 @@
 #include "Designer/Project.h"
 #include "Designer/CodeEditor.h"
 #include "Designer/FileWatcher.h"
+#include "Designer/ComponentPackageValidation.h"
 
 class Event;
 
@@ -278,7 +279,22 @@ public:
     std::vector<std::pair<std::string, std::string>> collectTooltipCallbacks() const;
     nlohmann::json tooltipCallbacksJson() const;
     bool ApplyThemeFile(const std::string& path);   // 独立加载/应用主题文件（模板/用户文件）
+    bool ExportThemePackage(const std::string& path);   // 设计 19：导出 cornerstone.theme 主题包
     std::string ProjectThemeText() const;   // 项目主题 JSON（预览实例即时同步用）
+    // 设计 19：组件包导出/导入（阶段 A）与组件映射表生成（阶段 G）
+    bool ExportComponentPackage(const std::string& path);          // 导出全部组件包
+    bool ExportSelectedComponentPackage(const std::string& path);  // 导出选中/当前编辑组件包（含依赖闭包）
+    bool ImportComponentPackage(const std::string& path);          // 导入标准组件包（或旧布局 components 兼容）
+    bool GenerateComponentMapFromPackage(const std::string& packagePath,
+                                         const std::string& outPath);   // 生成 .ccompmap.json（默认前缀映射）
+    bool GenerateComponentMapFromPackage(const std::string& packagePath,
+                                         const std::string& outPath, bool onlyConflicts);
+    bool GenerateComponentMapFromPackages(const std::vector<std::string>& packagePaths,
+                                          const std::string& outPath, bool onlyConflicts = false);
+    void ShowGenerateComponentMapDialog(const std::string& packagePath,
+                                        const std::string& outPath);
+    void ShowGenerateComponentMapDialog(const std::vector<std::string>& packagePaths,
+                                        const std::string& outPath);
     std::string assignStyleClassToSelection(const std::string& cls);
 
     void ShowCreateComponentDialog();   // 组件系统：选中控件创建组件（名称对话框 ✗）
@@ -292,7 +308,7 @@ public:
     void loadComponentPartEditor(int index);
     void saveComponentPartFromEditor();
     void deleteComponentPartFromEditor();
-    void refreshComponentPartSummary();
+    void refreshComponentPartsList();
     void ShowColorExprDialog(const std::string& id, const std::string& prop,
                             const std::string& grp, const std::string& state);   // C4：颜色槽表达式（引擎 P0-110 前的绑定入口 ✗）
     void ShowPropExprDialog(const std::string& id, const std::string& key,
@@ -302,6 +318,11 @@ public:
     void ConfirmDeleteComponent(const std::string& name);   // 确认删除（含嵌入检查 ✗）
     void DeleteComponentByName(const std::string& name);    // 工具箱右键删除 ✗
     void EditComponentByName(const std::string& name);      // 工具箱右键编辑 ✗
+    void RenameSelectedComponent();                         // 组件管理：重命名选中实例的组件
+    void RenameComponentByName(const std::string& name);    // 工具箱右键重命名
+    void ShowRenameComponentDialog(const std::string& oldName);
+    bool renameComponent(const std::string& oldName, const std::string& newName,
+                         std::string& err);                 // 重命名定义并同步全部引用/实例（可撤销）
     bool IsComponentName(const std::string& id) const { return m_components.contains(id); }
     bool componentEmbeddedIn(const std::string& name, std::string* by) const;
     bool applyComponentDelete(const std::string& name);   // 实际删除（延迟消费/自测复用 ✗）
@@ -568,6 +589,7 @@ private:
     void setStatusHint(const std::string& text);  // 状态栏 statusHint 段写入 + 重排（P0-53 过渡）
     void writeStatusItem(const char* itemId, const std::string& text);   // 状态栏段写入 + 重排
     void refreshStatusRight();                    // 状态栏右段：缩放/控件数/网格
+    void refreshStatusSelection();                // 状态栏选中状态段：未选中控件 / 已选中 N 个控件
     // 智能对齐（x/y 为选中控件局部坐标，引用修正）：命中轴吸附+参考线更新；返回命中轴
     void applyAlignSnap(float& x, float& y, float w, float h, bool& hitX, bool& hitY);
     void selectItem(const std::string& id);
@@ -878,6 +900,19 @@ private:
     const PartFieldInfo* findPartField(const std::string& schema,
                                        const std::string& path) const;
     std::vector<std::string> partTypeFields(const std::string& schema) const;
+    std::vector<ComponentPackageValidation::PartTypeSpec> partTypeValidationCatalog() const;
+    bool validateComponentPackageStrict(
+        const nlohmann::json& components,
+        const std::map<std::string, const nlohmann::json*>& externalComponents,
+        std::string& err) const;
+    bool exportComponentPackageSet(const std::set<std::string>& names,
+                                   const std::string& path,
+                                   const std::string& overrideName,
+                                   const nlohmann::json* overrideDef);
+    bool buildComponentMapTable(const std::vector<std::string>& packagePaths,
+                                bool onlyConflicts, nlohmann::json& table, bool& noEntries);
+    void updateComponentMapPreview();
+    std::string mapTablePreviewText(const nlohmann::json& table, bool noEntries) const;
     int m_partMigration = 3;   // 新工程=3；旧 .csd 缺省=1：v2 补 shadow include，v3 补默认 propertyMap
     void migrateComponentPartIncludes();
     void migrateComponentPartPropertyMaps();
@@ -1047,12 +1082,22 @@ private:
     Control m_compPartsDlg;               // 可视化 parts 声明
     Control m_compPartsChild;
     Control m_compPartsName;
-    Control m_compPartsSummary;
+    Control m_compPartsList;              // 已声明部件列表（原生表头+可滚动，替代原概要标签）
+    Control m_compPartsSaveBtn;
+    Control m_compPartsDelBtn;
+    int m_compPartsListRows = 0;
     std::vector<Control> m_compPartsChecks;
     std::vector<std::string> m_compPartsCheckFields;
     std::vector<std::string> m_compPartsChildIds;
     std::vector<std::string> m_compPartsChildTypes;
     nlohmann::json m_compPartsDraft = nlohmann::json::object();
+    Control m_compRenameDlg, m_compRenameEdit;
+    std::string m_compRenameOld;
+    std::string m_pendingRenameOld, m_pendingRenameNew;   // 延迟重命名（对话框回调内不重建控件 ✗）
+    Control m_mapDlg, m_mapOnlyChk, m_mapPreview;   // 组件映射表预览确认对话框（懒建复用）
+    std::vector<std::string> m_mapDlgPkgs;
+    std::string m_mapDlgOut;
+    std::string m_mapPreviewAllText, m_mapPreviewOnlyText;
     Control m_compBar;              // C2：组件编辑条（主 UI 第二行，独占不遮挡 ✗）
     Control m_compBarLabel;
     Control m_compBarProps;
@@ -1101,6 +1146,7 @@ private:
     Control m_canvasToolbar;        // 主布局 canvasToolbar（编辑页激活时隐藏）
     bool m_workspaceCanvasActive = true;   // 工作区当前页=画布（false=代码编辑页）
     std::string m_statusHintText;          // 最近一次状态栏 statusHint 文本（供自测/诊断）
+    std::string m_statusSelectionText;     // 最近一次状态栏 statusSelection 文本（供自测/诊断）
     std::unique_ptr<UICornerstone::UICornerstone> m_viewport;   // 子视口（承载纸面/网格/被设计内容）
     Control m_grid;                                             // 网格瓦片 Image（子视口内）
 

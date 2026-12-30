@@ -52,6 +52,54 @@ inline std::unordered_map<UIControlHandle, Control>& colorPickerFocusOwners() {
 
 }  // namespace detail
 
+// 引擎 liveness 校验：binding 的 IsValid 只反映包装层 alive 位（父容器销毁子控件时不会翻转），
+// 通过 C ABI 归属校验确认引擎对象仍存活且仍属于该实例。
+inline bool isControlLive(UICornerstone::UICornerstone* ui, const Control& control) {
+    if (!ui || !control.IsValid()) return false;
+    Control tmp = control;
+    return ui->DebugValidateHandle(tmp) != 0;
+}
+
+// 控件销毁前解除所有 DialogFocus 跟踪；跟踪表持有强 Control 引用会阻止绑定层缓存过期，
+// 新控件复用旧地址时会拿到已销毁的包装状态（间歇性 invalid / 属性读回为空）。
+inline void untrackControl(const Control& control) {
+    const UIControlHandle h = control.Handle();
+    if (!h) return;
+    detail::colorPickerControls().erase(h);
+    auto& focusOwners = detail::colorPickerFocusOwners();
+    for (auto it = focusOwners.begin(); it != focusOwners.end();) {
+        if (it->first == h || it->second.Handle() == h)
+            it = focusOwners.erase(it);
+        else
+            ++it;
+    }
+    auto& owners = detail::dialogInputOwners();
+    for (auto it = owners.begin(); it != owners.end();) {
+        if (it->first == h || it->second.Handle() == h)
+            it = owners.erase(it);
+        else
+            ++it;
+    }
+    auto& stale = detail::staleFocusDialogs();
+    for (auto it = stale.begin(); it != stale.end();) {
+        if (it->first == h || it->second.Handle() == h)
+            it = stale.erase(it);
+        else
+            ++it;
+    }
+}
+
+// 统一销毁入口：先解除跟踪，再销毁并清空包装，确保没有强引用残留到新控件创建之后。
+inline void destroyControl(Control& control) {
+    if (!control.Handle()) {
+        control = Control();
+        return;
+    }
+    untrackControl(control);
+    if (control.IsValid()) control.Destroy();
+    control = Control();
+}
+
 inline void registerDialogInputs(const Control& dialog,
                                  std::initializer_list<Control> inputs) {
     if (!dialog.IsValid()) return;
@@ -108,8 +156,17 @@ inline bool isColorPickerTracked(UICornerstone::UICornerstone* ui, const Control
     if (!ui || !picker.IsValid()) return false;
     auto& pickers = detail::colorPickerControls();
     auto it = pickers.find(picker.Handle());
-    return it != pickers.end() && it->second.control.IsValid() &&
-           it->second.instance == ui->Handle();
+    if (it == pickers.end()) return false;
+    if (!it->second.control.IsValid()) {
+        pickers.erase(it);
+        return false;
+    }
+    if (it->second.instance != ui->Handle()) return false;
+    if (!isControlLive(ui, it->second.control)) {
+        pickers.erase(it);
+        return false;
+    }
+    return true;
 }
 
 // 路由层使用：仅当焦点控件确实来自某 ColorPicker 所属实例且该弹窗打开过时记录
@@ -125,7 +182,9 @@ inline bool isStaleColorPickerFocus(UICornerstone::UICornerstone* ui, const Cont
     auto& pickers = detail::colorPickerControls();
     auto& owners = detail::colorPickerFocusOwners();
     for (auto it = pickers.begin(); it != pickers.end();) {
-        if (!it->second.control.IsValid()) {
+        if (!it->second.control.IsValid() ||
+            (it->second.instance == ui->Handle() &&
+             !isControlLive(ui, it->second.control))) {
             it = pickers.erase(it);
             continue;
         }
@@ -134,6 +193,12 @@ inline bool isStaleColorPickerFocus(UICornerstone::UICornerstone* ui, const Cont
             owners[raw.control] = it->second.control;
         }
         ++it;
+    }
+    for (auto it = owners.begin(); it != owners.end();) {
+        if (!it->second.IsValid())
+            it = owners.erase(it);
+        else
+            ++it;
     }
     auto ownerIt = owners.find(raw.control);
     if (ownerIt == owners.end()) return false;

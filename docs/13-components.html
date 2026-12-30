@@ -33,6 +33,7 @@
 
 <p>组件模板的根统一为 Panel。如果选中的是非 Panel 控件（包括 TabControl、WinFrame 等容器控件），设计器会在模板根外自动包一层透明 Panel，并把原控件放在其内部，保证模板根始终是可容纳子控件的 Panel。</p>
 <p>模板根 Panel 的 <code>rect</code> 宽高是组件的<strong>固有设计尺寸 D</strong>；放置到画布后的组件实例 <code>rect</code> 是<strong>外层显示外框 R</strong>。实例按 R 与 D 的比值整体缩放模板内容（详见 <a href="#20.5">20.5 组件实例整体缩放</a>）。创建或编辑组件时应保持模板根具有明确的宽高。</p>
+<p>组件名须为 1–64 个 Unicode 码点：ASCII 只允许字母、数字、<code>_</code>、<code>-</code>；非 ASCII 只允许 Unicode 字母、数字、组合记号；不允许连续下划线 <code>__</code>、空白、标点/符号、<code>$</code>，且不得与内建控件类型同名（含保留的历史别名 <code>image-button</code>）。旧工程中已有的历史名称仍可打开/保存，但导出组件包时若含不合规名称会被拒绝；可通过 编辑 → 重命名组件…、工具箱组件右键“重命名组件…”或控件树右键组件实例“重命名组件…”输入合规新名称后再导出（旧不规范名也可据此改名迁正，引用与实例会同步更新；与内建控件类型同名的极旧名称无法安全区分，不支持直接重命名，需重建组件）。</p>
 
 <h2>20.2 组件编辑模式</h2>
 
@@ -41,12 +42,13 @@
 <ul>
   <li>选中组件实例，选择 <span class="menu-path">编辑 → 编辑组件…</span>。</li>
   <li>在控件树右键组件实例，选择“编辑组件…”。</li>
-  <li>在工具箱的组件分组右键组件名，选择编辑。</li>
+  <li>在工具箱的组件分组右键组件名，选择“编辑组件…”。</li>
 </ul>
 
-<p>进入后画布上方出现“组件编辑: 名称”，右侧有“组件属性…”和“返回画布”按钮。此时编辑的是模板，不是某个实例。</p>
+<p>进入后画布上方出现“组件编辑: 名称”，右侧有“组件部件…”、“组件属性…”和“返回画布”按钮；点击“组件部件…”可声明/维护该组件对外暴露的 <code>parts</code>（组件目标与叶部件字段白名单）。此时编辑的是模板，不是某个实例。组件编辑中关闭设计器时，设计器会先应用当前模板（模板根控件数量非法时弹窗提示并取消退出），再按未保存内容弹出退出确认。</p>
+<p>“组件部件…”对话框可选择模板根、直接子控件或子组件（目标列表按名称排序，模板根 <code>$root</code> 固定第一位），编辑部件名称与允许字段；下方“已声明部件”使用 ListView 原生列标题 + 可滚动列表显示部件名、目标控件与状态（如目标缺失或类型不匹配提示）；ListView 表头与数据区已由引擎分层裁剪（CR20261229002），声明较多时列表滚动不会覆盖或污染列标题；“保存部件/删除部件”按钮位于列表下方，与底部的“完成/取消”按钮分行显示。</p>
 
-<div class="warn">组件编辑模式中不要保存/打开其他工程；先点击“返回画布”，让设计器应用模板修改。</div>
+<div class="warn">组件编辑模式中不要保存/打开其他工程；先点击“返回画布”，让设计器应用模板修改。直接关闭设计器时，设计器也会先应用当前模板（模板根控件数量非法时提示并取消退出），再检查未保存内容。</div>
 
 <h2>20.3 组件属性声明</h2>
 
@@ -121,10 +123,12 @@
 
 <p>事件的完整用法见 <a href="10-events.html#_comp_">事件面板</a>。</p>
 
-<h2>20.7 嵌套与删除</h2>
+<h2>20.7 嵌套、重命名与删除</h2>
 
 <ul>
   <li>组件模板中可以放置其他组件实例，形成嵌套。</li>
+  <li><strong>重命名组件：</strong>选中组件实例后选择 <span class="menu-path">编辑 → 重命名组件…</span>，或在工具箱“组件”分组右键组件名选择“重命名组件…”（控件树右键组件实例也提供“重命名组件…”）。输入合规新名称并确认后，设计器同步更新组件定义键名、其它组件模板中的组件类型引用与 <code>parts[*].schema</code>、已放置实例类型与幽灵预览、工具箱节点；旧工程的不规范组件名也可用此入口迁正（与内建控件类型同名的极旧名称因无法与内建类型区分，不支持直接重命名，需重建组件）。名称为空、与原名称相同、不合法、与内建类型或已有组件重名时拒绝并弹窗提示；预览模式或组件编辑中需先退出。重命名可撤销。</li>
+  <li>导入组件包发生同名冲突自动改名后，可在工具箱右键该组件改名；不需要为改名额外生成映射表。</li>
   <li>删除组件定义前，设计器会检查是否被其他组件模板引用；被引用时拒绝删除并提示嵌入者。</li>
   <li>删除组件会删除定义及其全部实例；操作可撤销。</li>
   <li>删除实例不会删除组件定义。</li>
@@ -140,7 +144,29 @@
   <li>组件模板内可以放 ContextMenu，并通过目标节点的 <code>context-menu-id</code> 绑定：引用本模板内局部 ContextMenu 时，引擎会按各实例前缀隔离；引用项目顶层全局 ContextMenu 时保持全局共享。不支持跨组件模板引用外层组件的局部菜单（请改用全局菜单 id，或把菜单放入目标控件所在的组件模板）；组件实例节点上的 <code>context-menu-id</code> 仅解析项目顶层/全局菜单 id。</li>
 </ul>
 
-<h2>20.9 常见问题</h2>
+<h2>20.9 组件包导出与导入</h2>
+
+<p>组件定义可以连同依赖组件、<code>parts</code> 声明一起导出为标准组件包 <code>*.ccomp.json</code>，在其他工程中导入复用。相关入口位于编辑菜单：</p>
+
+<table>
+<tr><th>菜单</th><th>作用</th></tr>
+<tr><td>编辑 → 导出选中组件包…</td><td>导出当前选中的组件实例类型；组件编辑模式下导出当前编辑组件；自动收集依赖闭包</td></tr>
+<tr><td>编辑 → 导出全部组件包…</td><td>导出当前工程的全部组件定义</td></tr>
+<tr><td>编辑 → 导入组件包…</td><td>导入标准组件包 <code>*.ccomp.json</code>，或旧布局 JSON 顶层 <code>components</code> 对象</td></tr>
+<tr><td>编辑 → 生成组件映射表…</td><td>为所选组件包生成独立 <code>*.ccompmap.json</code> 名称映射表</td></tr>
+</table>
+
+<ul>
+  <li><strong>标准组件包格式：</strong><code>format</code> 为 <code>cornerstone.components</code>，<code>version</code> 为 1；<code>meta.id</code>/<code>meta.name</code> 默认取导出文件名去掉包扩展名后的 stem（为空回退项目名），<code>meta.version</code> 默认 <code>1.0.0</code>；<code>components</code> 保存组件定义原对象（含 <code>props</code>/<code>parts</code>/<code>template</code>，清理设计器运行期幽灵字段）。</li>
+  <li><strong>依赖闭包：</strong>导出选中组件时，递归扫描模板控件节点树（根、<code>children</code>、Tab 页、槽控件如 <code>leadingControl</code>/<code>trailingControl</code>/<code>editorControl</code>/<code>cellControls[].control</code>）的组件类型，以及 <code>parts[*].schema</code> 指向的组件，自动包含所有依赖组件；依赖环或悬空引用会导致导出被拒绝。</li>
+  <li><strong>导出前校验：</strong>待导出集合必须非空、组件名合法、模板根为 <code>panel</code>、<code>props</code>/<code>parts</code> 声明合法、模板与部件只引用内建控件或本次导出集合中的组件；任一项失败都会弹窗提示（同时写入状态栏）且不生成不完整文件。</li>
+  <li><strong>标准包导入校验：</strong>标准组件包要求依赖自包含（只能引用内建控件或本包组件）；导入还支持旧布局 JSON 顶层 <code>components</code> 对象（允许引用当前工程已有组件）。导入前检查非法 JSON/重复键、格式/版本/元数据、空 <code>components</code>、组件名、模板根、<code>props</code>/<code>parts</code>、插件或未知类型、自引用/循环依赖；失败时不修改当前工程。</li>
+  <li><strong>同名冲突：</strong>同名且定义完全相同按幂等处理；同名但定义不同会自动改名并重映射包内引用（模板控件类型、槽控件类型与 <code>parts[*].schema</code> 同步更新，依赖链变化会迭代触发依赖组件改名）。候选名按 Unicode 码点截断并避让已有名称/包内原名，不会产生 <code>__</code> 且长度不超过 64 码点；状态栏显示 <code>原名称→新名称</code> 列表。导入后可撤销，工具箱“组件”组自动刷新，已有画布实例保持不变。</li>
+  <li><strong>映射表：</strong>“生成组件映射表…”支持在打开对话框中选择一个或多个标准组件包；读取各包 <code>meta.id</code>/<code>meta.version</code> 作为包身份，规范化生成前缀并拼接组件名，输出同名冲突避让后的唯一合法目标名。确认前在对话框中预览 <code>包内原名 → 实例可见名</code> 列表，可勾选“仅生成冲突项”；多包中彼此同名的组件会全部生成显式唯一目标，使显式绑定目标不依赖包加载顺序。缺失包身份时报错且不写文件。映射表是独立文件，不修改组件包或工程数据；无冲突时可直接按原名使用组件包、无需生成映射表。导出的 <code>*.ccomp.json</code> 与生成的 <code>*.ccompmap.json</code> 可直接交给随附 UICornerstone 运行时加载：每个 <code>UIInstance</code>/<code>UIContext</code>（含 <code>CreateViewport</code> 子视口）独立维护组件包注册表与绑定表，支持默认原名可用、可选稀疏映射表增量绑定（C ABI：<code>UICornerstone_LoadComponentPackage[FromFile]</code>、<code>UICornerstone_BindComponentMap[FromFile]</code>；C++ Binding：<code>LoadComponentPackage[FromFile]</code>、<code>BindComponentMap[FromFile]</code>）；运行时严格校验遵循 1–64 码点白名单名称、Unicode 15.0.0、依赖自包含及 16 MiB 包/4 MiB 映射表等上限，旧布局内嵌 <code>components</code> 保持宽松兼容。详见引擎用户手册的运行时组件包章节。</li>
+  <li><strong>外部资源：</strong>组件包不打包图片/动画/字体文件；模板中的路径或 <code>provider:</code> 引用原样保留，导入工程需自备资源。</li>
+</ul>
+
+<h2>20.10 常见问题</h2>
 
 <table>
 <tr><th>现象</th><th>原因</th><th>处理</th></tr>
@@ -150,6 +176,9 @@
 <tr><td>实例事件列表为空</td><td>模板没有 <code>_comp_</code> 事件</td><td>在模板控件上绑定 <code>_comp_</code> 事件</td></tr>
 <tr><td>拖角手柄时不能自由改变宽高</td><td>组件实例角手柄默认锁定宽高比</td><td>按住 <span class="kbd">Shift</span> 再拖动角手柄可自由非等比缩放；边手柄只改单轴</td></tr>
 <tr><td>改了模板根尺寸，已有实例大小没变</td><td>已有实例保持外框 R，只按新 D 重算内容缩放</td><td>需要改变外框时直接拖动实例手柄；新放置实例默认 R = D</td></tr>
+<tr><td>导出组件包失败：组件名不合法</td><td>工程里存在旧版不规范组件名（如 <code>Card.V2</code>、<code>A__B</code>）</td><td>旧名称仍可在本工程内继续使用；选中组件实例后使用 编辑 → 重命名组件…，或在工具箱组件分组右键组件名选择“重命名组件…”（控件树右键组件实例同样提供）改为合规名称（同步更新引用与实例）后再导出；若旧名称与内建控件类型同名则不支持直接重命名，需重建组件</td></tr>
+<tr><td>导出组件包失败：schema 与目标控件类型不匹配</td><td>组件模板中的直接子控件被替换/更改类型（例如同一 id 的 <code>text-area</code> 换成 <code>edit-box</code>），但组件的 <code>parts</code> 声明仍指向旧 schema（且 include 仍可能含旧类型专属字段）；模板编辑不会自动改写部件的公开契约</td><td>进入组件编辑，点击“组件部件…”选择对应目标控件并点击“保存部件”（会按当前控件类型更新 schema 并只保留适用字段），不需要暴露该部件时点击“删除部件”；点击“完成”、返回画布后重新导出</td></tr>
+<tr><td>生成组件映射表失败：缺少包身份</td><td>组件包 <code>meta.id</code>/<code>meta.version</code> 缺失或为空</td><td>在组件包 JSON 中补全 <code>meta.id</code> 与 <code>meta.version</code> 后重试</td></tr>
 </table>
 
 <div class="chapter-nav">

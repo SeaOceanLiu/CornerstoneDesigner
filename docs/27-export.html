@@ -14,7 +14,7 @@
 
 <h1>33 导出与集成</h1>
 
-<p>导出把设计器中的工程转成运行时可用的产物或说明材料：工程模式（<code>.cdproj</code>）通过工程目录自带的 CMake/构建脚本编译运行；设计器文件菜单提供导出 JSON 与导出项目报告。</p>
+<p>导出把设计器中的工程转成运行时可用的产物或说明材料：工程模式（<code>.cdproj</code>）通过工程目录自带的 CMake/构建脚本编译运行；设计器文件菜单提供导出 JSON 与导出项目报告，编辑菜单还提供主题包/组件包导入导出与组件映射表生成。</p>
 
 <h2>33.1 导出方式一览</h2>
 
@@ -23,6 +23,9 @@
 <tr><td>保存工程</td><td>文件 → 保存 / 另存为</td><td>继续用设计器编辑，保留组件/事件/主题</td></tr>
 <tr><td>导出 JSON</td><td>文件 → 导出 JSON</td><td>交给已有 UICornerstone 宿主加载</td></tr>
 <tr><td>导出项目报告</td><td>文件 → 导出项目报告</td><td>项目说明、控件/事件清单、布局截图</td></tr>
+<tr><td>导出/导入主题包</td><td>编辑 → 导出主题包… / 加载主题文件…</td><td>主题 <code>*.ctheme.json</code> 跨工程复用（详见 <a href="26-theme-notes.html">32 其它说明</a>）</td></tr>
+<tr><td>导出/导入组件包</td><td>编辑 → 导出选中组件包… / 导出全部组件包… / 导入组件包…</td><td>组件定义与依赖闭包 <code>*.ccomp.json</code> 跨工程复用（详见 <a href="13-components.html">20 组件系统</a>）</td></tr>
+<tr><td>生成组件映射表</td><td>编辑 → 生成组件映射表…</td><td>为组件包生成唯一合法可见名映射 <code>*.ccompmap.json</code></td></tr>
 <tr><td>构建运行工程</td><td>工程目录的 <code>CMakeLists.txt</code> / <code>build_debug.bat</code> / <code>build_release.bat</code></td><td>编译并运行工程源码，验证界面与事件</td></tr>
 </table>
 
@@ -64,7 +67,16 @@
 
 <p>报告适合评审、交付说明和问题复现。截图不包含设计器网格与选中框。</p>
 
-<h2>33.6 导出前检查</h2>
+<h2>33.6 主题包、组件包与映射表</h2>
+
+<ul>
+  <li><strong>主题包 <code>*.ctheme.json</code>：</strong>编辑 → 导出主题包… 保存当前项目主题（无主题时拒绝）；编辑 → 加载主题文件… 导入主题包、直接主题对象或旧布局 JSON 的 <code>theme</code> 字段。主题包格式为 <code>cornerstone.theme</code> v1，<code>theme</code> 对象原样保留未知字段，不打包字体或截图；导入可撤销。</li>
+  <li><strong>组件包 <code>*.ccomp.json</code>：</strong>编辑 → 导出选中组件包… 自动收集模板/槽控件/部件依赖闭包；编辑 → 导出全部组件包… 导出全部组件定义；编辑 → 导入组件包… 校验标准包或旧布局顶层 <code>components</code>，同名不同定义自动改名并重映射引用，状态栏报告改名列表，导入可撤销。组件包/主题包导出、导入或映射表生成失败时会弹窗提示（并写入状态栏），不会生成不完整文件。</li>
+  <li><strong>组件映射表 <code>*.ccompmap.json</code>：</strong>编辑 → 生成组件映射表… 可多选组件包，根据各包 <code>meta.id</code>/<code>meta.version</code> 生成唯一的可见名目标；确认对话框可预览映射表并勾选“仅生成冲突项”（多包同名冲突时所有冲突组件均生成显式唯一目标，加载顺序无关），确认后写入独立文件，不修改组件包或工程数据。仅生成冲突项且无需显式映射时不写入文件，并会清理同名旧目标文件；不需要时可直接按组件原名使用组件包。随附 UICornerstone 已提供运行时组件包独立加载与映射绑定（C ABI：<code>UICornerstone_LoadComponentPackage[FromFile]</code>、<code>UICornerstone_BindComponentMap[FromFile]</code>；C++ Binding：<code>LoadComponentPackage[FromFile]</code>、<code>BindComponentMap[FromFile]</code>），可在每个 <code>UIInstance</code>/<code>UIContext</code> 独立加载组件包与可选映射表；旧布局内嵌 <code>components</code> 兼容行为不变。</li>
+  <li>上述包均不打包外部图片/动画/字体文件；模板中的资源路径或 <code>provider:</code> 引用原样保留，目标工程/运行目录需自备资源。</li>
+</ul>
+
+<h2>33.7 导出前检查</h2>
 
 <ul>
   <li>事件 handler 名称合法、无冲突。</li>

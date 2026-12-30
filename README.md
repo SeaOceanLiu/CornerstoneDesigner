@@ -13,7 +13,9 @@ CornerstoneDesigner 是 [UICornerstone](https://github.com/SeaOceanLiu/UICorners
 - **结构化属性编辑**：背景色、边框色、字体及阴影、常规四组动态表单；支持原始 JSON 编辑。
 - **事件绑定**：普通控件事件、MenuBar/StatusBar/ContextMenu 条目事件树、handler 代码编辑与唯一性校验。
 - **右键菜单目标**：ContextMenu 可绑定普通控件、纯显示控件或画布根，并随工程保存目标映射。
-- **组件系统**：从选中子树创建组件，声明 props，使用 `{{prop}}` 占位符和 `_comp_` 实例事件。
+- **组件系统**：从选中子树创建组件，声明 props/部件 parts，支持嵌套组件部件覆盖，使用 `{{prop}}` 占位符和 `_comp_` 实例事件。
+- **组件与主题包**：主题包、组件包导出/导入（依赖闭包、冲突改名、严格校验）与映射表生成，以及运行时组件包独立加载与可选稀疏映射。
+- **工程模式与源码编辑**：支持 `.cdproj` 工程与旧 `.csd` 转换；事件回调与生成胶水分离，多标签 C/C++ 代码编辑器支持语法着色、独立撤销/重做和 Tab/Shift+Tab 缩进；生成文件具备基线防覆盖保护。
 - **主题系统**：CSS-like 主题、变量、类、变体、媒体/容器条件和内置明亮/暗黑模板。
 - **预览与导出**：独立预览窗体；导出 JSON 与项目报告；工程可通过工程目录 CMake/构建脚本编译运行。
 - **Launcher**：启动进度界面、隐藏创建主窗口、ready 后平滑切换。
@@ -163,6 +165,7 @@ UICornerstone Binding（C++ Binding，运行时动态加载核心 DLL + SDL3 后
 
 - [用户手册](docs/index.html)：面向使用者的完整操作说明、控件指南、导出与构建流程。
 - [开发指南](design/guidelines/README.md)：编码规范、构建测试、设计文档规范。
+- [设计状态总览](design/设计状态总览.html)：全部编号设计文档的状态、涉及引擎/设计器、基线交付时间与自 2027-01 起的分期滚动交付估算。
 - [需求说明](design/01_需求说明文档.md)
 - [设计规格](design/02_设计规格文档.md)
 - [概念设计](design/03_概念设计文档.md)
@@ -174,7 +177,7 @@ UICornerstone Binding（C++ Binding，运行时动态加载核心 DLL + SDL3 后
 
 ## 当前边界
 
-- 当前主要验证 Windows + SDL3 后端；SFML/Raylib 路径未作为设计器运行环境验证。
+- 当前正式发布仅面向 Windows 10/11 x64 + SDL3 后端；SFML/Raylib 未作为设计器运行环境验证。Linux/Android 跨平台与网络协议等能力尚在设计/排期阶段，未纳入当前发布，详见 [设计状态总览](design/设计状态总览.html)。
 - 动画/特效控件只托管 rect、资源路径和播放状态，不编辑时间轴/关键帧内容。
 - UICornerstone 以发布依赖形式同步；更换版本时需同步 DLL、后端、`assets/` 和 `binding/`。
 - 用户手册讲“怎么用”；内部实现和设计取舍以 `design/` 下文档为准。

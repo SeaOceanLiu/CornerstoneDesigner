@@ -133,6 +133,16 @@
   <li>源代码文件带 BOM；JSON 与构建文件不带 BOM。</li>
 </ul>
 
+<h2>E.9 组件包 / 主题包 / 组件映射表</h2>
+
+<ul>
+  <li>主题包 <code>*.ctheme.json</code>：<code>format</code> 为 <code>cornerstone.theme</code>、<code>version</code> 为 1、可选 <code>meta</code>（<code>id</code>/<code>version</code> 若存在须为字符串）与 <code>theme</code> 主题对象原件；由设计器导出/导入，或宿主解包后调用 <code>ApplyTheme</code>。</li>
+  <li>组件包 <code>*.ccomp.json</code>：<code>format</code> 为 <code>cornerstone.components</code>、<code>version</code> 为 1、<code>meta</code>（<code>id</code>/<code>version</code> 作为包身份）与非空 <code>components</code> 对象；标准包依赖自包含，可由引擎实例级运行时加载或设计器导入。</li>
+  <li>组件映射表 <code>*.ccompmap.json</code>：<code>format</code> 为 <code>cornerstone.component-map</code>、<code>version</code> 为 1 与 <code>bindings</code> 数组（<code>package</code>/<code>packageVersion</code>/<code>map</code>）；可选稀疏文件，为包组件提供显式可见名绑定。</li>
+</ul>
+
+<p>详细格式、校验与运行时上限见<a href="13-components.html">20 组件系统</a>、<a href="27-export.html">33 导出与集成</a>及随附引擎用户手册的运行时组件包章节。</p>
+
 <div class="chapter-nav">
   <a href="appendix-d-theme.html">← 附录 D 主题语法参考</a>
   <a href="appendix-f-glossary.html">下一章：附录 F 术语表 →</a>

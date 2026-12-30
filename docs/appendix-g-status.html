@@ -27,9 +27,12 @@
 <tr><td>最近文件</td><td class="status-ok">可用</td><td>最多 10 个，失效路径自动清理，同一路径的 <code>/</code> 与 <code>\</code> 去重</td></tr>
 <tr><td>导入/导出 JSON</td><td class="status-ok">可用</td><td>导入替换布局；导出运行布局</td></tr>
 <tr><td>导出项目报告</td><td class="status-ok">可用</td><td>report.md + 截图</td></tr>
+<tr><td>主题包导出/导入</td><td class="status-ok">可用</td><td><code>*.ctheme.json</code>（<code>cornerstone.theme</code> v1）；编辑 → 导出主题包… / 加载主题文件…（兼容直接主题对象与旧布局 theme）</td></tr>
+<tr><td>组件包导出/导入</td><td class="status-ok">可用</td><td><code>*.ccomp.json</code>（<code>cornerstone.components</code> v1）；选中/全部导出、依赖闭包、同名冲突自动改名与撤销；导入兼容旧布局顶层 components</td></tr>
+<tr><td>组件映射表生成</td><td class="status-ok">可用</td><td>编辑 → 生成组件映射表…；支持多包选择、预览与仅冲突项，输出 <code>*.ccompmap.json</code></td></tr>
 <tr><td>工具箱放置（双击/拖拽）</td><td class="status-ok">可用</td><td>含搜索与组件分组；含代码编辑 CodeEditor 控件</td></tr>
 <tr><td>画布选择/移动/缩放</td><td class="status-ok">可用</td><td>含多选与框选</td></tr>
-<tr><td>网格/吸附/对齐/分布</td><td class="status-ok">可用</td><td>对齐下拉 10 种命令</td></tr>
+<tr><td>网格/吸附/对齐/分布</td><td class="status-ok">可用</td><td>网格间距 5/10/20/25/40/50/100/200（最小 5px）；对齐下拉 10 种命令</td></tr>
 <tr><td>状态预览</td><td class="status-ok">可用</td><td>设计期强制四态</td></tr>
 <tr><td>撤销/重做</td><td class="status-ok">可用</td><td>Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z：文本控件、代码编辑页与画布按焦点路由；各代码页签独立历史；对话框/取色器弹窗关闭收口输入焦点</td></tr>
 <tr><td>控件树拖拽重排/换父</td><td class="status-ok">可用</td><td>右键上移/下移/移到根</td></tr>
@@ -38,7 +41,7 @@
 <tr><td>组件创建/编辑/实例 props</td><td class="status-ok">可用</td><td>含颜色表达式与 _comp_ 事件</td></tr>
 <tr><td>项目主题管理器</td><td class="status-part">可用/部分</td><td>规则、变量、变体、媒体、容器；部分条件需 JSON 高级编辑</td></tr>
 <tr><td>设计器自身 UI 主题</td><td class="status-ok">可用</td><td>designer_theme.json + 视图菜单重载</td></tr>
-<tr><td>内置明亮/暗黑项目主题模板</td><td class="status-ok">可用</td><td>编辑菜单快捷应用；独立加载主题 JSON</td></tr>
+<tr><td>内置明亮/暗黑项目主题模板</td><td class="status-ok">可用</td><td>编辑菜单快捷应用；独立加载主题 JSON/主题包</td></tr>
 <tr><td>预览窗口</td><td class="status-ok">可用</td><td>独立实例，F5</td></tr>
 <tr><td>资源提供者管理</td><td class="status-ok">可用</td><td>名称/路径增删改</td></tr>
 </table>
@@ -65,6 +68,15 @@
   <li>设计画布主要显示显式样式和设计态，项目主题的完整效果以预览/工程运行结果为准。</li>
   <li>可视化主题管理器覆盖常用字段；复杂选择器、变体内的媒体/容器结构请使用“主题 JSON…”。</li>
   <li>主题规则不改变控件矩形；padding 影响内容区，不影响外框尺寸。</li>
+</ul>
+
+<h3>组件包运行时加载与映射</h3>
+
+<ul>
+  <li>设计器支持主题包/组件包导入导出、组件映射表生成与标准 <code>*.ccomp.json</code>/<code>*.ccompmap.json</code> 输出。</li>
+  <li>随附 UICornerstone 已提供运行时实例级组件包加载与可选稀疏映射绑定（C ABI：<code>UICornerstone_LoadComponentPackage[FromFile]</code>、<code>UICornerstone_BindComponentMap[FromFile]</code>；C++ Binding：<code>LoadComponentPackage[FromFile]</code>、<code>BindComponentMap[FromFile]</code>）；每个 <code>UIInstance</code>/<code>UIContext</code>（含 <code>CreateViewport</code> 子视口）独立维护包注册表与绑定表，不自动从 owner 继承或共享；加载包后未冲突导出按原名默认可用，同名冲突跳过默认绑定并告警，显式映射别名保留原名默认绑定，v1 无卸载/热更新。</li>
+  <li>运行时严格校验包含严格 JSON（重复键/整型版本/UTF-8/嵌套深度 ≤64）、Unicode 15.0.0 名称白名单、模板根/props/parts/槽控件/依赖环/占位符校验与容量上限（16 MiB 组件包、4 MiB 映射表、单包 1024 组件/单组件 16384 控件节点/1024 parts、嵌套默认 parts 深度 ≤8、映射表 1024 组/4096 条、每实例 256 包/4096 绑定；完整说明见随附引擎用户手册 5.9.9）；旧布局内嵌 <code>components</code> 与旧解析器宽松行为保持不变。</li>
+  <li>组件包不打包图片/动画/字体等外部资源文件，模板中的路径或 <code>provider:</code> 引用需在目标工程/运行目录自备。</li>
 </ul>
 
 <h3>自动保存</h3>
