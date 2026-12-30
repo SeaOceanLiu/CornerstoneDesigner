@@ -163,9 +163,9 @@ UICornerstone Binding（C++ Binding，运行时动态加载核心 DLL + SDL3 后
 
 ## 文档
 
-- [用户手册](docs/index.html)：面向使用者的完整操作说明、控件指南、导出与构建流程。
+- [用户手册](https://seaoceanliu.github.io/CornerstoneDesigner/)：面向使用者的完整操作说明、控件指南、导出与构建流程。
 - [开发指南](design/guidelines/README.md)：编码规范、构建测试、设计文档规范。
-- [设计状态总览](design/设计状态总览.html)：全部编号设计文档的状态、涉及引擎/设计器、基线交付时间与自 2027-01 起的分期滚动交付估算。
+- [设计状态总览](https://seaoceanliu.github.io/CornerstoneDesigner/design-status.html)：全部编号设计文档的状态、涉及引擎/设计器、基线交付时间与自 2027-01 起的分期滚动交付估算。
 - [需求说明](design/01_需求说明文档.md)
 - [设计规格](design/02_设计规格文档.md)
 - [概念设计](design/03_概念设计文档.md)
@@ -177,7 +177,7 @@ UICornerstone Binding（C++ Binding，运行时动态加载核心 DLL + SDL3 后
 
 ## 当前边界
 
-- 当前正式发布仅面向 Windows 10/11 x64 + SDL3 后端；SFML/Raylib 未作为设计器运行环境验证。Linux/Android 跨平台与网络协议等能力尚在设计/排期阶段，未纳入当前发布，详见 [设计状态总览](design/设计状态总览.html)。
+- 当前正式发布仅面向 Windows 10/11 x64 + SDL3 后端；SFML/Raylib 未作为设计器运行环境验证。Linux/Android 跨平台与网络协议等能力尚在设计/排期阶段，未纳入当前发布，详见 [设计状态总览](https://seaoceanliu.github.io/CornerstoneDesigner/design-status.html)。
 - 动画/特效控件只托管 rect、资源路径和播放状态，不编辑时间轴/关键帧内容。
 - UICornerstone 以发布依赖形式同步；更换版本时需同步 DLL、后端、`assets/` 和 `binding/`。
 - 用户手册讲“怎么用”；内部实现和设计取舍以 `design/` 下文档为准。
