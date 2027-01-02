@@ -80,6 +80,7 @@
   <li>需要严格行数/字数限制时，在事件 handler 或运行时逻辑中校验，不要只依赖控件外观。</li>
   <li>默认 <code>tab-indent=false</code>：普通多行表单中 Tab/Shift+Tab 仍切换焦点；如需空格制表位缩进，可显式设置 <code>tab-indent=true</code> 与 <code>tab-width</code>（1..16，默认 4）；制表位按等宽显示列计算（中文等宽/全角字符=2 列）。文本控件均支持撤销/重做。</li>
   <li>TextArea 与 EditBox 的事件不同，绑定前先确认事件页签列表。</li>
+  <li>内建滚动条可在属性面板“内嵌滚动条”组中配置：主条（<code>scroll-bar</code> / ComboBox 的 <code>list-scroll-bar</code>）可设置厚度（主条路径 <code>scroll-bar.thickness</code>，ComboBox 为 <code>list-scroll-bar.thickness</code>）与轨道/滑块颜色，横向滚动条（<code>h-scroll-bar</code>）仅可设置轨道/滑块颜色（无厚度）；旧顶层 <code>scrollbar-thickness</code> 已移除。较大圆角时滚动条会自动内缩到圆角边框内。</li>
 </ul>
 
 <h2>13.7 数字框 NumericUpDown</h2>
@@ -126,6 +127,7 @@
   <li>配置方向、范围、页面步长和当前值；与可滚动内容联动时需要宿主逻辑。</li>
   <li>位置变化事件是 <code>onPositionChanged</code>（引擎 <code>position-changed</code>），handler 读取 <code>value</code>；不要再用 <code>onValueChanged</code>。</li>
   <li>如果只是滚动 ListView/TextArea，优先使用控件自带的滚动条，不要重复叠加。</li>
+  <li>独立 ScrollBar 的外形厚度使用 <code>thickness</code>（等于 rect 短边）；旧 <code>scrollbar-thickness</code> 键已移除。TreeView / ListView / ComboBox / TextArea / CodeEditor 的内建条由宿主节点内嵌部件对象 <code>scroll-bar</code> / <code>h-scroll-bar</code> / <code>list-scroll-bar</code> 配置（仅 <code>thickness</code> + 4 色，横条无厚度），主题 <code>scroll-bar</code> 规则同时作用于独立条与受管内建条；显式部件值优先于主题。</li>
 </ul>
 
 <h2>13.12 输入控件共同问题</h2>

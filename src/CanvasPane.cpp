@@ -16,6 +16,7 @@
 #include "Designer/ComponentPackageValidation.h"
 #include "Designer/DialogFocus.h"
 #include "Designer/DialogStyle.h"
+#include "Designer/DesignerPalette.h"
 #include "Designer/SlotModel.h"
 #include "Designer/SourceTools.h"
 #include "Designer/EventGlue.h"
@@ -207,24 +208,19 @@ constexpr float kPropCtlH = 26.0f;             // 控件行高
 constexpr float kPropGapLbl = 2.0f;            // 描述行与控件行间距
 constexpr float kPropRowGap = 8.0f;            // 行组间距
 // 属性 TextArea 高度（保证≥3 整行可视——含内部滚动条出现时的扣减）：
-// 文本行高 ≈24px（18 号字号实测）+ 上下边距 ≈8 + 横/竖滚动条厚 16 → 3×24+8+16 = 96
+// 文本行高 ≈24px（18 号字号实测）+ 上下边距 ≈8 + 横/竖滚动条厚 8 → 3×24+8+8 = 88
 constexpr float kPropTextAreaH = 98.0f;        // 普通文本行：≥3 整行（滚动条出现仍满足）
 constexpr float kPropItemsH = 84.0f;           // 结构化 items 行：约 3 行（贴近换行提示，减少上下空白）
 constexpr float kPropCheckH = 24.0f;           // 勾选行高
 constexpr float kPropInsetX = 2.0f;            // 行控件左边距
 constexpr float kPropRowInset = 16.0f;         // 行宽左右留白合计（右侧滚动条通道）
-constexpr float kPropBarW = 12.0f;             // 动态区滚动条宽（浮于行区右侧）
+constexpr float kPropBarW = Designer::ConstDef::kScrollbarThickness;  // 动态区滚动条宽（浮于行区右侧）
 constexpr float kPropScrollHideBand = 40.0f;   // 滚动隐藏缓冲带（行移出视口上/下沿的判定余量）
 constexpr float kColorRowW = 120.0f;           // 颜色槽行宽（固定，不随面板伸缩）
 constexpr float kDlgEditH = 32.0f;             // 弹窗单行输入框高度（16 号字上下留白）
 constexpr float kShadowStep = 0.5f;            // 阴影偏移步进
 constexpr float kShadowRange = 50.0f;          // 阴影偏移范围（±）
 
-// 属性面板深色主题（编程创建控件无主题：显式与深色面板协调）
-constexpr UIColor kPropPanelBg{0x1E, 0x1E, 0x1E, 255};
-constexpr UIColor kPropPanelText{0xE0, 0xE0, 0xE0, 255};
-constexpr UIColor kPropPanelBorder{0x40, 0x40, 0x40, 255};
-constexpr UIColor kPropPanelBorderFocus{0x4A, 0x90, 0xD9, 255};
 
 // ── 画布/工具箱 ──
 constexpr float kToolboxColorRowW = 120.0f;    // 工具箱颜色项宽
@@ -234,7 +230,7 @@ constexpr float kAlignThreshold = 6.0f;        // 智能对齐吸附阈值（边
 constexpr float kBandMinDrag = 3.0f;           // 框选判定阈值（画布逻辑像素——小于视为空白点击）
 constexpr float kDefaultFontPx = 16.0f;        // 控件字号读失败时的回落缺省（引擎缺省字号）
 constexpr float kMinContentH = 8.0f;           // 资源面板内容高度下限（钳制）
-constexpr float kCanvasBarW = 12.0f;           // 画布滚动条边条宽（视口右缘/下缘让条）
+constexpr float kCanvasBarW = Designer::ConstDef::kScrollbarThickness;  // 画布滚动条边条宽（视口右缘/下缘让条）
 constexpr float kZoomMax = 2.0f;               // 画布缩放上限
 constexpr float kSliderMin = 0.0f;             // Slider 工具项创建参数：范围/缺省值
 constexpr float kSliderMax = 100.0f;
@@ -354,6 +350,17 @@ static bool splitLegacyHandlerDoc(const std::string& text, std::string& includes
 static void stripGhostJson(nlohmann::json& j);   // C4：JSON 视图/载入剥离幽灵（定义见 F3.5 段）
 static std::string wrapDialogText(const std::string& text, size_t width);   // 通知/确认对话框换行
 
+// 设计器主界面 TreeView（工程/工具/控件/属性树）统一调色板，避免主题规则与显式调色板并存导致两套样式。
+static void applyDesignerTreePalette(Control tree, UICornerstone::UICornerstone* ui = nullptr) {
+    if (!tree.IsValid()) return;
+    tree.SetColor(PropertyNames::kBackground, Palette::PropTreeBg());
+    tree.SetColor(PropertyNames::kBorder, Palette::PropTreeBorder());
+    tree.SetColor(PropertyNames::kText, Palette::PropTreeText());
+    tree.SetColor(PropertyNames::kTreeHover, Palette::PropTreeHover());
+    tree.SetColor(PropertyNames::kTreeSelected, Palette::PropTreeSelected());
+    if (ui) Palette::ConfigureDesignerScrollBars(ui, tree);
+}
+
 // P0-114：状态预览键（0=跟随/1=常态/2=悬停/3=按下/4=禁用 ✗）
 static const char* kStatePreviewKeys[] = { "normal", "normal", "hover", "pressed", "disabled" };
 
@@ -395,6 +402,7 @@ bool CanvasPane::Create(UICornerstone::UICornerstone& ui, Control canvasArea, fl
     if (m_vScroll.IsValid()) {
         m_canvasArea.AddChild(m_vScroll);
         m_vScroll.SetBool(PropertyNames::kVisible, false);
+        m_vScroll.SetFloat(PropertyNames::kThickness, kCanvasBarW);
         m_vScroll.SetCallback(PropertyNames::kEventPositionChanged, [this](const Event& e) {
             if (m_scrollSync) return;
             m_panY = -e.GetValueChanged();
@@ -406,6 +414,7 @@ bool CanvasPane::Create(UICornerstone::UICornerstone& ui, Control canvasArea, fl
     if (m_hScroll.IsValid()) {
         m_canvasArea.AddChild(m_hScroll);
         m_hScroll.SetBool(PropertyNames::kVisible, false);
+        m_hScroll.SetFloat(PropertyNames::kThickness, kCanvasBarW);
         m_hScroll.SetCallback(PropertyNames::kEventPositionChanged, [this](const Event& e) {
             if (m_scrollSync) return;
             m_panX = -e.GetValueChanged();
@@ -757,8 +766,9 @@ static UIStateColor designerFaceColors() {
 }
 
 static UIStateColor designerBorderColors() {
-    return UIStateColor{ UIColor{0xB0, 0xB0, 0xB0, 255}, kPropPanelBorderFocus,
-                         kPropPanelBorderFocus, UIColor{0xC0, 0xC0, 0xC0, 255} };
+    // 模型设计态默认色必须与设计器 UI 主题无关（否则明/暗 UI 下默认色剥离不一致）
+    return UIStateColor{ UIColor{0xB0, 0xB0, 0xB0, 255}, UIColor{0x4A, 0x90, 0xD9, 255},
+                         UIColor{0x4A, 0x90, 0xD9, 255}, UIColor{0xC0, 0xC0, 0xC0, 255} };
 }
 
 static UIStateColor designerTextColors() {
@@ -4551,6 +4561,8 @@ bool CanvasPane::LoadPartTypes(const std::string& path) {
             PartTypeInfo info;
             info.schema = t.value("schema", std::string());
             if (info.schema.empty()) continue;
+            // CR20261230002 D7：part-scroll-bar 仅服务宿主 x-embedded-control 内嵌部件，不进入组件部件目录
+            if (info.schema == "part-scroll-bar") continue;
             info.controlType = t.value("controlType", std::string());
             info.root = t.value("root", false);
             info.child = t.value("child", false);
@@ -4841,9 +4853,9 @@ void CanvasPane::ensurePropSplitter() {
     if (!m_propSplit.IsValid()) return;
     m_propSplit.SetBool(PropertyNames::kThemeEligible, false);
     m_propSplit.SetFloat(PropertyNames::kThickness, 4.0f);
-    m_propSplit.SetColor(PropertyNames::kLine, UIColor{0x33, 0x33, 0x33, 255});
-    m_propSplit.SetColor(PropertyNames::kLineHover, UIColor{0x4A, 0x90, 0xD9, 255});
-    m_propSplit.SetColor(PropertyNames::kLineDrag, UIColor{0x3E, 0x7A, 0xC8, 255});
+    m_propSplit.SetColor(PropertyNames::kLine, Palette::PropSplitLine());
+    m_propSplit.SetColor(PropertyNames::kLineHover, Palette::PropSplitHover());
+    m_propSplit.SetColor(PropertyNames::kLineDrag, Palette::PropSplitDrag());
     m_propSplit.SetBool(PropertyNames::kVisible, false);
     m_propDynamic.AddChild(m_propSplit);
     m_propSplit.SetCallback(PropertyNames::kEventMoved, [this](const Event&) {
@@ -4887,7 +4899,6 @@ void CanvasPane::ensurePropTree() {
     if (!m_propTree.IsValid()) {
         m_propTree = m_ui->CreateTreeView(0, 0, box.w, box.h);
         if (!m_propTree.IsValid()) return;
-        m_propTree.SetBool(PropertyNames::kThemeEligible, false);
         m_propTree.SetBool(PropertyNames::kBorderVisible, false);
         m_propTree.SetBool(PropertyNames::kDraggable, false);
         m_propTree.SetBool(PropertyNames::kDroppable, false);
@@ -4901,13 +4912,11 @@ void CanvasPane::ensurePropTree() {
         m_propTree.SetFloat(PropertyNames::kLabelWrapPadY, 1.0f);     // CR20261128002：多行上下留白
         m_propTree.SetFloat(PropertyNames::kLabelWrapLineGap, 2.0f);  // 多行行间距
         m_propTree.SetInt(PropertyNames::kFontSize, 18);
-        m_propTree.SetColor(PropertyNames::kBackground, UIColor{0x25, 0x25, 0x25, 255});
-        m_propTree.SetColor(PropertyNames::kBorder, UIColor{0x25, 0x25, 0x25, 255});
-        m_propTree.SetColor(PropertyNames::kText, UIColor{0xD0, 0xD0, 0xD0, 255});
-        m_propTree.SetColor(PropertyNames::kTreeHover, UIColor{0x33, 0x33, 0x33, 255});
-        m_propTree.SetColor(PropertyNames::kTreeSelected, UIColor{0x0A, 0x3A, 0x5A, 255});
+        // 保持主题遍历资格：树自身配色显式回放，树内嵌编辑器/子控件需在主题切换时同步刷新。
+        applyDesignerTreePalette(m_propTree, m_ui);
         // C ABI AddChild 会从 bench 摘除旧父（单父）；不是直接 addControl
         m_propDynamic.AddChild(m_propTree);
+        Palette::ConfigureDesignerScrollBars(m_ui, m_propTree);
         ensurePropSplitter();
         m_propTree.SetCallback(PropertyNames::kEventExpand, [this](const Event& e) {
             if (m_treeBuilding) return;
@@ -5874,6 +5883,7 @@ Control CanvasPane::takePoolRow(const std::string& kind, const std::function<Con
         // 动态行统一 18 号字（与属性面板分组标题一致；不支持的控件静默忽略）
         c.SetInt(PropertyNames::kFontSize, 18);
         m_propDynamic.AddChild(c);   // 仅首次创建入容器
+        Palette::ApplyThemeToDynamicControl(c);   // 新控件即时套用当前设计器主题
         m_rowPool[kind] = c;
         m_rowPoolUsed.insert(kind);
     }
@@ -5979,9 +5989,11 @@ void CanvasPane::buildBenchRows() {
         m_dynScroll.SetFloat(PropertyNames::kRangeMin, 0.0f);
         m_dynScroll.SetFloat(PropertyNames::kPageSize, viewH);
         m_dynScroll.SetFloat(PropertyNames::kStepSize, kPropCheckH);
+        m_dynScroll.SetFloat(PropertyNames::kThickness, kPropBarW);
         m_dynScroll.SetCallback(PropertyNames::kEventPositionChanged,
                                 [this](const Event& e) { applyDynScroll(e.GetValueChanged()); });
         m_propDynamic.AddChild(m_dynScroll);
+        Palette::ApplyThemeToDynamicControl(m_dynScroll);
     }
     m_dynScroll.SetBool(PropertyNames::kVisible, true);
     m_schemaTarget = Control();
@@ -5996,7 +6008,7 @@ void CanvasPane::buildBenchRows() {
         Control lb = takePoolRow("bench:lbl:" + label, [&] {
             return m_ui->CreateLabel(label, lblFont, 0, 0, rowW, lblH);
         });
-        lb.SetColor(PropertyNames::kText, UIColor{0x90, 0x90, 0x90, 255});
+        lb.SetColor(PropertyNames::kText, Palette::PropLabel());
         lb.SetRect(kPropInsetX, y, rowW, lblH);
         m_dynamicRows.push_back(lb);
         m_dynamicRowY.push_back(y);
@@ -6019,7 +6031,7 @@ void CanvasPane::buildBenchRows() {
         Control lb = takePoolRow("bench:type", [&] {
             return m_ui->CreateLabel(u8"画布（Bench）", kPropLblFont, 0, 0, rowW, kPropLblH);
         });
-        lb.SetColor(PropertyNames::kText, UIColor{0xE8, 0xE8, 0xE8, 255});
+        lb.SetColor(PropertyNames::kText, Palette::PropTitle());
         lb.SetRect(kPropInsetX, y, rowW, kPropLblH);
         m_dynamicRows.push_back(lb);
         m_dynamicRowY.push_back(y);
@@ -6037,11 +6049,11 @@ void CanvasPane::buildBenchRows() {
         });
         ta.SetRect(kPropInsetX, y, rowW, kPropCtlH);
         ta.SetStateColor(PropertyNames::kBackground,
-                         UIStateColor{kPropPanelBg, kPropPanelBg, kPropPanelBg, kPropPanelBg});
+                         UIStateColor{Palette::PropBg(), Palette::PropBg(), Palette::PropBg(), Palette::PropBg()});
         ta.SetStateColor(PropertyNames::kText,
-                         UIStateColor{kPropPanelText, kPropPanelText, kPropPanelText, kPropPanelText});
+                         UIStateColor{Palette::PropText(), Palette::PropText(), Palette::PropText(), Palette::PropText()});
         ta.SetStateColor(PropertyNames::kBorder,
-                         UIStateColor{kPropPanelBorder, kPropPanelBorderFocus, kPropPanelBorderFocus, kPropPanelBorder});
+                         UIStateColor{Palette::PropBorder(), Palette::PropBorderFocus(), Palette::PropBorderFocus(), Palette::PropBorder()});
         ta.SetString(PropertyNames::kTextContent, get());
         m_rowRefreshers.push_back([ta, get]() mutable {
             ta.SetString(PropertyNames::kTextContent, get());
@@ -6105,7 +6117,7 @@ void CanvasPane::buildBenchRows() {
     {
         makeLabel(u8"缩放模式");
         Control cb = takePoolRow("bench:scale", [&] {
-            Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
+            Control c = Palette::CreateThemedComboBox(m_ui, kPropInsetX, y, rowW, ctlH);
             m_ui->ComboBoxAddItem(c, "off", "0");
             m_ui->ComboBoxAddItem(c, "fit", "1");
             m_ui->ComboBoxAddItem(c, "stretch", "2");
@@ -6243,9 +6255,11 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
             m_dynScroll.SetFloat(PropertyNames::kRangeMin, 0.0f);
             m_dynScroll.SetFloat(PropertyNames::kPageSize, viewH);
             m_dynScroll.SetFloat(PropertyNames::kStepSize, kPropCheckH);
+            m_dynScroll.SetFloat(PropertyNames::kThickness, kPropBarW);
             m_dynScroll.SetCallback(PropertyNames::kEventPositionChanged,
                                     [this](const Event& e) { applyDynScroll(e.GetValueChanged()); });
             m_propDynamic.AddChild(m_dynScroll);
+            Palette::ApplyThemeToDynamicControl(m_dynScroll);
         }
     }
     float y = kPropInsetX;
@@ -6255,7 +6269,7 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
         });
         lb.SetRect(kPropInsetX, y, rowW, kPropLblH);
         lb.SetString(PropertyNames::kCaption, text);
-        lb.SetColor(PropertyNames::kText, UIColor{ 0x90, 0x90, 0x90, 255 });
+        lb.SetColor(PropertyNames::kText, Palette::PropLabel());
         m_compPropRows.push_back(lb);
         m_dynamicRows.push_back(lb);
         m_dynamicRowY.push_back(y);
@@ -6340,12 +6354,12 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
             });
             ta.SetRect(kPropInsetX, y, rowW, kPropCtlH);
             ta.SetStateColor(PropertyNames::kBackground,
-                             UIStateColor{kPropPanelBg, kPropPanelBg, kPropPanelBg, kPropPanelBg});
+                             UIStateColor{Palette::PropBg(), Palette::PropBg(), Palette::PropBg(), Palette::PropBg()});
             ta.SetStateColor(PropertyNames::kText,
-                             UIStateColor{kPropPanelText, kPropPanelText, kPropPanelText, kPropPanelText});
+                             UIStateColor{Palette::PropText(), Palette::PropText(), Palette::PropText(), Palette::PropText()});
             ta.SetStateColor(PropertyNames::kBorder,
-                             UIStateColor{kPropPanelBorder, kPropPanelBorderFocus,
-                                          kPropPanelBorderFocus, kPropPanelBorder});
+                             UIStateColor{Palette::PropBorder(), Palette::PropBorderFocus(),
+                                          Palette::PropBorderFocus(), Palette::PropBorder()});
             ta.SetString(PropertyNames::kTextContent,
                          (m_idRenamePending && m_idRenameTarget == m_selectedId)
                              ? m_idRenameText : mm->props.id);
@@ -6856,16 +6870,16 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                 hb.SetString(PropertyNames::kCaption,
                              (expanded ? u8"[-] " : u8"[+] ") + title);
                 hb.SetStateColor(PropertyNames::kBackground,
-                                 UIStateColor{kPropPanelBg, kPropPanelBg,
-                                              kPropPanelBg, kPropPanelBg});
+                                 UIStateColor{Palette::PropBg(), Palette::PropBg(),
+                                              Palette::PropBg(), Palette::PropBg()});
                 hb.SetStateColor(PropertyNames::kBorder,
-                                 UIStateColor{kPropPanelBg, kPropPanelBg,
-                                              kPropPanelBg, kPropPanelBg});
+                                 UIStateColor{Palette::PropBg(), Palette::PropBg(),
+                                              Palette::PropBg(), Palette::PropBg()});
                 hb.SetStateColor(PropertyNames::kText,
-                                 UIStateColor{UIColor{0xB8, 0xB8, 0xB8, 255},
-                                              UIColor{0xE8, 0xE8, 0xE8, 255},
-                                              UIColor{0xE8, 0xE8, 0xE8, 255},
-                                              UIColor{0x90, 0x90, 0x90, 255}});
+                                 UIStateColor{Palette::PropRowText(),
+                                              Palette::PropRowTextHover(),
+                                              Palette::PropRowTextHover(),
+                                              Palette::PropRowTextDisabled()});
                 hb.SetCallback(PropertyNames::kEventClick, [this, gkey](const Event&) {
                     if (m_expandedCompPartFieldGroups.count(gkey))
                         m_expandedCompPartFieldGroups.erase(gkey);
@@ -7248,7 +7262,7 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                         for (int i = 0; i < (int)vals.size(); ++i)
                             if (ieqNoCase(cur, vals[(size_t)i])) { idx = i; break; }
                         Control cb = takePoolRow(rowKey, [&] {
-                            Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, kPropCtlH);
+                            Control c = Palette::CreateThemedComboBox(m_ui, kPropInsetX, y, rowW, kPropCtlH);
                             for (const auto& ev : vals) m_ui->ComboBoxAddItem(c, ev, ev);
                             return c;
                         });
@@ -7442,7 +7456,7 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                     }
                     curFont = normalizeFontName(curFont);
                     Control fcb = takePoolRow("comp:nested:" + pk + ":font", [&] {
-                        Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, kPropCtlH);
+                        Control c = Palette::CreateThemedComboBox(m_ui, kPropInsetX, y, rowW, kPropCtlH);
                         for (const auto& fn : fontNames) m_ui->ComboBoxAddItem(c, fn, fn);
                         return c;
                     });
@@ -7500,7 +7514,7 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                     nlohmann::json v = readLeaf("alignment");
                     std::string cur = v.is_string() ? v.get<std::string>() : "mid-left";
                     Control acb = takePoolRow("comp:nested:" + pk + ":alignment", [&] {
-                        Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, kPropCtlH);
+                        Control c = Palette::CreateThemedComboBox(m_ui, kPropInsetX, y, rowW, kPropCtlH);
                         for (const char* a : kAlignNames) m_ui->ComboBoxAddItem(c, a, a);
                         return c;
                     });
@@ -7626,16 +7640,16 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                                      (expanded ? u8"[-] " : u8"[+] ") +
                                      partCaption(partName, id, schema));
                         hb.SetStateColor(PropertyNames::kBackground,
-                                         UIStateColor{kPropPanelBg, kPropPanelBg,
-                                                      kPropPanelBg, kPropPanelBg});
+                                         UIStateColor{Palette::PropBg(), Palette::PropBg(),
+                                                      Palette::PropBg(), Palette::PropBg()});
                         hb.SetStateColor(PropertyNames::kBorder,
-                                         UIStateColor{kPropPanelBg, kPropPanelBg,
-                                                      kPropPanelBg, kPropPanelBg});
+                                         UIStateColor{Palette::PropBg(), Palette::PropBg(),
+                                                      Palette::PropBg(), Palette::PropBg()});
                         hb.SetStateColor(PropertyNames::kText,
-                                         UIStateColor{UIColor{0xB8, 0xB8, 0xB8, 255},
-                                                      UIColor{0xE8, 0xE8, 0xE8, 255},
-                                                      UIColor{0xE8, 0xE8, 0xE8, 255},
-                                                      UIColor{0x90, 0x90, 0x90, 255}});
+                                         UIStateColor{Palette::PropRowText(),
+                                                      Palette::PropRowTextHover(),
+                                                      Palette::PropRowTextHover(),
+                                                      Palette::PropRowTextDisabled()});
                         hb.SetCallback(PropertyNames::kEventClick,
                                        [this, gkey](const Event&) {
                             if (m_expandedCompPartGroups.count(gkey))
@@ -7687,16 +7701,16 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                                  (expanded ? u8"[-] " : u8"[+] ") +
                                  partCaption(partName, id, schema));
                     hb.SetStateColor(PropertyNames::kBackground,
-                                     UIStateColor{kPropPanelBg, kPropPanelBg,
-                                                  kPropPanelBg, kPropPanelBg});
+                                     UIStateColor{Palette::PropBg(), Palette::PropBg(),
+                                                  Palette::PropBg(), Palette::PropBg()});
                     hb.SetStateColor(PropertyNames::kBorder,
-                                     UIStateColor{kPropPanelBg, kPropPanelBg,
-                                                  kPropPanelBg, kPropPanelBg});
+                                     UIStateColor{Palette::PropBg(), Palette::PropBg(),
+                                                  Palette::PropBg(), Palette::PropBg()});
                     hb.SetStateColor(PropertyNames::kText,
-                                     UIStateColor{UIColor{0xB8, 0xB8, 0xB8, 255},
-                                                  UIColor{0xE8, 0xE8, 0xE8, 255},
-                                                  UIColor{0xE8, 0xE8, 0xE8, 255},
-                                                  UIColor{0x90, 0x90, 0x90, 255}});
+                                     UIStateColor{Palette::PropRowText(),
+                                                  Palette::PropRowTextHover(),
+                                                  Palette::PropRowTextHover(),
+                                                  Palette::PropRowTextDisabled()});
                     hb.SetCallback(PropertyNames::kEventClick,
                                    [this, gkey](const Event&) {
                         if (m_expandedCompPartGroups.count(gkey))
@@ -7796,7 +7810,7 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                         }
                         curFont = normalizeFontName(curFont);
                         Control fcb = takePoolRow("comp:part:" + partName + ":font", [&] {
-                            Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, kPropCtlH);
+                            Control c = Palette::CreateThemedComboBox(m_ui, kPropInsetX, y, rowW, kPropCtlH);
                             for (const auto& fn : fontNames) m_ui->ComboBoxAddItem(c, fn, fn);
                             return c;
                         });
@@ -7859,7 +7873,7 @@ void CanvasPane::buildComponentPropRows(ControlModel& m) {
                         nlohmann::json v = readPartPath(partName, id, "alignment");
                         std::string cur = v.is_string() ? v.get<std::string>() : "mid-left";
                         Control acb = takePoolRow("comp:part:" + partName + ":alignment", [&] {
-                            Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, kPropCtlH);
+                            Control c = Palette::CreateThemedComboBox(m_ui, kPropInsetX, y, rowW, kPropCtlH);
                             for (const char* a : kAlignNames) m_ui->ComboBoxAddItem(c, a, a);
                             return c;
                         });
@@ -8175,9 +8189,11 @@ void CanvasPane::rebuildDynamicRows() {
         m_dynScroll.SetFloat(PropertyNames::kRangeMin, 0.0f);
         m_dynScroll.SetFloat(PropertyNames::kPageSize, viewRowsH);
         m_dynScroll.SetFloat(PropertyNames::kStepSize, kPropCheckH);
+        m_dynScroll.SetFloat(PropertyNames::kThickness, kPropBarW);
     m_dynScroll.SetCallback(PropertyNames::kEventPositionChanged,
                             [this](const Event& e) { applyDynScroll(e.GetValueChanged()); });
     m_propDynamic.AddChild(m_dynScroll);
+    Palette::ApplyThemeToDynamicControl(m_dynScroll);
     // 容器级滚轮（引擎 Panel mouse-wheel 事件，载荷 floatVal=scrollY：+1 上/-1 下）：
     // 最近订阅者消费——动态区内由 propDynamic、面板其他区域由 tabProperty（App 接线）
     m_propDynamic.SetCallback(PropertyNames::kEventMouseWheel, [this](const Event& e) {
@@ -8229,12 +8245,12 @@ void CanvasPane::rebuildDynamicRows() {
                 std::string(collapsed ? "[+] " : "[-] ") + display, 0, 0, rowW - indent, kPropCtlH);
         });
         hb.SetStateColor(PropertyNames::kBackground,
-                         UIStateColor{kPropPanelBg, kPropPanelBg, kPropPanelBg, kPropPanelBg});
+                         UIStateColor{Palette::PropBg(), Palette::PropBg(), Palette::PropBg(), Palette::PropBg()});
         hb.SetStateColor(PropertyNames::kBorder,
-                         UIStateColor{kPropPanelBg, kPropPanelBg, kPropPanelBg, kPropPanelBg});
+                         UIStateColor{Palette::PropBg(), Palette::PropBg(), Palette::PropBg(), Palette::PropBg()});
         hb.SetStateColor(PropertyNames::kText,
-                         UIStateColor{UIColor{0xB8, 0xB8, 0xB8, 255}, UIColor{0xE8, 0xE8, 0xE8, 255},
-                                      UIColor{0xE8, 0xE8, 0xE8, 255}, UIColor{0x90, 0x90, 0x90, 255}});
+                         UIStateColor{Palette::PropRowText(), Palette::PropRowTextHover(),
+                                      Palette::PropRowTextHover(), Palette::PropRowTextDisabled()});
         hb.SetRect(kPropInsetX + indent, y, rowW - indent, kPropCtlH);
         hb.SetCallback(PropertyNames::kEventClick, [this, name](const Event&) {
             if (m_collapsedGroups.count(name)) m_collapsedGroups.erase(name);
@@ -8256,7 +8272,7 @@ void CanvasPane::rebuildDynamicRows() {
         Control lb = takePoolRow("lbl:" + label, [&] {
             return m_ui->CreateLabel(label, lblFont, 0, 0, rowW, lblH);
         });
-        lb.SetColor(PropertyNames::kText, UIColor{0x90, 0x90, 0x90, 255});
+        lb.SetColor(PropertyNames::kText, Palette::PropLabel());
         lb.SetRect(kPropInsetX, y, rowW, lblH);
         m_dynamicRows.push_back(lb);
         m_dynamicRowY.push_back(y);
@@ -8292,7 +8308,7 @@ void CanvasPane::rebuildDynamicRows() {
         auto makeLinkRow = [&](const char* key, const char* label) {
             makeLabel(label);
             Control cb = takePoolRow(std::string("split:") + key, [&] {
-                return m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
+                return Palette::CreateThemedComboBox(m_ui, kPropInsetX, y, rowW, ctlH);
             });
             cb.SetRect(kPropInsetX, y, rowW, ctlH);
             cb.SetBool(PropertyNames::kEditable, true);
@@ -8363,7 +8379,7 @@ void CanvasPane::rebuildDynamicRows() {
         if (!groupCollapsed(u8"文本对齐")) {
             makeLabel(u8"对齐方式");
             Control align = takePoolRow("slotalign", [&] {
-                return m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
+                return Palette::CreateThemedComboBox(m_ui, kPropInsetX, y, rowW, ctlH);
             });
             align.SetRect(kPropInsetX, y, rowW, ctlH);
             m_ui->ComboBoxClearItems(align);
@@ -8510,7 +8526,7 @@ void CanvasPane::rebuildDynamicRows() {
                                  [applyTreeEditor](float) { applyTreeEditor("rowHeight"); });
                     makeLabel(u8"编辑器对齐");
                     Control align = takePoolRow("slottgt:editorAlign", [&] {
-                        return m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
+                        return Palette::CreateThemedComboBox(m_ui, kPropInsetX, y, rowW, ctlH);
                     });
                     align.SetRect(kPropInsetX, y, rowW, ctlH);
                     m_ui->ComboBoxClearItems(align);
@@ -8569,7 +8585,7 @@ void CanvasPane::rebuildDynamicRows() {
                 } else if (cellLayout) {
                     makeLabel(u8"单元格槽布局");
                     Control lay = takePoolRow("slottgt:cellLayout", [&] {
-                        return m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
+                        return Palette::CreateThemedComboBox(m_ui, kPropInsetX, y, rowW, ctlH);
                     });
                     lay.SetRect(kPropInsetX, y, rowW, ctlH);
                     m_ui->ComboBoxClearItems(lay);
@@ -8691,7 +8707,7 @@ void CanvasPane::rebuildDynamicRows() {
         Control lb = takePoolRow("type:" + typeName, [&] {
             return m_ui->CreateLabel(typeName, kPropLblFont, 0, 0, rowW, kPropLblH);
         });
-        lb.SetColor(PropertyNames::kText, UIColor{0xE8, 0xE8, 0xE8, 255});
+        lb.SetColor(PropertyNames::kText, Palette::PropTitle());
         lb.SetRect(kPropInsetX, y, rowW, kPropLblH);
         m_dynamicRows.push_back(lb);
         m_dynamicRowY.push_back(y);
@@ -8709,11 +8725,11 @@ void CanvasPane::rebuildDynamicRows() {
             });
             ta.SetRect(kPropInsetX, y, rowW, kPropCtlH);
             ta.SetStateColor(PropertyNames::kBackground,
-                             UIStateColor{kPropPanelBg, kPropPanelBg, kPropPanelBg, kPropPanelBg});
+                             UIStateColor{Palette::PropBg(), Palette::PropBg(), Palette::PropBg(), Palette::PropBg()});
             ta.SetStateColor(PropertyNames::kText,
-                             UIStateColor{kPropPanelText, kPropPanelText, kPropPanelText, kPropPanelText});
+                             UIStateColor{Palette::PropText(), Palette::PropText(), Palette::PropText(), Palette::PropText()});
             ta.SetStateColor(PropertyNames::kBorder,
-                             UIStateColor{kPropPanelBorder, kPropPanelBorderFocus, kPropPanelBorderFocus, kPropPanelBorder});
+                             UIStateColor{Palette::PropBorder(), Palette::PropBorderFocus(), Palette::PropBorderFocus(), Palette::PropBorder()});
             ta.SetString(PropertyNames::kTextContent,
                          (m_idRenamePending && m_idRenameTarget == m_selectedId)
                              ? m_idRenameText : mm->props.id);
@@ -8762,7 +8778,7 @@ void CanvasPane::rebuildDynamicRows() {
     if (m_schemaType == "context-menu" && m_selIds.size() == 1) {
         makeLabel(u8"目标控件 id");
         Control cb = takePoolRow("ctx:target", [&] {
-            return m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
+            return Palette::CreateThemedComboBox(m_ui, kPropInsetX, y, rowW, ctlH);
         });
         cb.SetRect(kPropInsetX, y, rowW, ctlH);
         cb.SetBool(PropertyNames::kEditable, true);   // 允许手填 id
@@ -9275,12 +9291,12 @@ void CanvasPane::rebuildDynamicRows() {
                 hb.SetRect(kPropInsetX, y, rowW - opsW - 8.0f, kPropCtlH);
                 hb.SetString(PropertyNames::kCaption, hdr);
                 hb.SetStateColor(PropertyNames::kBackground,
-                                 UIStateColor{kPropPanelBg, kPropPanelBg, kPropPanelBg, kPropPanelBg});
+                                 UIStateColor{Palette::PropBg(), Palette::PropBg(), Palette::PropBg(), Palette::PropBg()});
                 hb.SetStateColor(PropertyNames::kBorder,
-                                 UIStateColor{kPropPanelBg, kPropPanelBg, kPropPanelBg, kPropPanelBg});
+                                 UIStateColor{Palette::PropBg(), Palette::PropBg(), Palette::PropBg(), Palette::PropBg()});
                 hb.SetStateColor(PropertyNames::kText,
-                                 UIStateColor{UIColor{0xB8, 0xB8, 0xB8, 255}, UIColor{0xE8, 0xE8, 0xE8, 255},
-                                              UIColor{0xE8, 0xE8, 0xE8, 255}, UIColor{0x90, 0x90, 0x90, 255}});
+                                 UIStateColor{Palette::PropRowText(), Palette::PropRowTextHover(),
+                                              Palette::PropRowTextHover(), Palette::PropRowTextDisabled()});
                 hb.SetCallback(PropertyNames::kEventClick, [this, primKey](const Event&) {
                     if (m_collapsedPrims.count(primKey)) m_collapsedPrims.erase(primKey);
                     else m_collapsedPrims.insert(primKey);
@@ -9291,7 +9307,6 @@ void CanvasPane::rebuildDynamicRows() {
                 // 操作条：h-flow 面板承载 上移/下移/删除；树模式作为图元节点的 editorControl
                 Control ops = takePoolRow("prim:ops:" + std::to_string(i), [&] {
                     Control p = m_ui->CreatePanel(0, 0, opsW, kPropCtlH);
-                    p.SetBool(PropertyNames::kThemeEligible, false);
                     p.SetBool(PropertyNames::kBorderVisible, false);
                     p.SetColor(PropertyNames::kBackground, UIColor{0, 0, 0, 0});
                     p.SetEnum(PropertyNames::kLayout, "h-flow");
@@ -9311,6 +9326,7 @@ void CanvasPane::rebuildDynamicRows() {
                 });
                 ops.SetRect(kPropInsetX + rowW - opsW, y, opsW, kPropCtlH);
                 if (auto uit = m_primOpUp.find(i); uit != m_primOpUp.end() && uit->second.IsValid()) {
+                    Palette::ApplyThemeToDynamicControl(uit->second);
                     uit->second.SetBool(PropertyNames::kEnabled, i + 1 < prims.size());
                     uit->second.SetCallback(PropertyNames::kEventClick, [this, i](const Event&) {
                         ControlModel* m2 = findModel(m_selectedId);
@@ -9318,6 +9334,7 @@ void CanvasPane::rebuildDynamicRows() {
                     });
                 }
                 if (auto dit = m_primOpDown.find(i); dit != m_primOpDown.end() && dit->second.IsValid()) {
+                    Palette::ApplyThemeToDynamicControl(dit->second);
                     dit->second.SetBool(PropertyNames::kEnabled, i > 0);
                     dit->second.SetCallback(PropertyNames::kEventClick, [this, i](const Event&) {
                         ControlModel* m2 = findModel(m_selectedId);
@@ -9325,6 +9342,7 @@ void CanvasPane::rebuildDynamicRows() {
                     });
                 }
                 if (auto xit = m_primOpDel.find(i); xit != m_primOpDel.end() && xit->second.IsValid()) {
+                    Palette::ApplyThemeToDynamicControl(xit->second);
                     xit->second.SetCallback(PropertyNames::kEventClick, [this, i](const Event&) {
                         ControlModel* m2 = findModel(m_selectedId);
                         if (m2) removeShapePrimitive(*m2, i);
@@ -9350,7 +9368,7 @@ void CanvasPane::rebuildDynamicRows() {
                                                         "circle", "ellipse", "polyline", "polygon" };
                     makeLabel(u8"形状");
                     Control scb = takePoolRow("prim:" + std::to_string(i) + ":shape", [&] {
-                        Control c = m_ui->CreateComboBox(0, 0, rowW, ctlH);
+                        Control c = Palette::CreateThemedComboBox(m_ui, 0, 0, rowW, ctlH);
                         for (int k2 = 0; k2 < 7; ++k2)
                             m_ui->ComboBoxAddItem(c, kShapeVals[k2], kShapeVals[k2]);
                         return c;
@@ -9464,16 +9482,19 @@ void CanvasPane::rebuildDynamicRows() {
                         }
                     }
                     Control pta = takePoolRow("prim:pts:" + std::to_string(i), [&] {
-                        return m_ui->CreateTextArea(0, 0, rowW, kPropItemsH);
+                        Control ta = m_ui->CreateTextArea(0, 0, rowW, kPropItemsH);
+                        if (ta.IsValid())
+                            Palette::ConfigureDesignerScrollBars(m_ui, ta);
+                        return ta;
                     });
                     pta.SetRect(kPropInsetX, y, rowW, kPropItemsH);
                     pta.SetBool(PropertyNames::kAutoScroll, false);
                     pta.SetStateColor(PropertyNames::kBackground,
-                                      UIStateColor{kPropPanelBg, kPropPanelBg, kPropPanelBg, kPropPanelBg});
+                                      UIStateColor{Palette::PropBg(), Palette::PropBg(), Palette::PropBg(), Palette::PropBg()});
                     pta.SetStateColor(PropertyNames::kText,
-                                      UIStateColor{kPropPanelText, kPropPanelText, kPropPanelText, kPropPanelText});
+                                      UIStateColor{Palette::PropText(), Palette::PropText(), Palette::PropText(), Palette::PropText()});
                     pta.SetStateColor(PropertyNames::kBorder,
-                                      UIStateColor{kPropPanelBorder, kPropPanelBorderFocus, kPropPanelBorderFocus, kPropPanelBorder});
+                                      UIStateColor{Palette::PropBorder(), Palette::PropBorderFocus(), Palette::PropBorderFocus(), Palette::PropBorder()});
                     pta.SetString(PropertyNames::kTextContent, ptxt);
                     pta.SetCallback(PropertyNames::kEventTextChanged,
                                     [this, i](const Event& e) {
@@ -9524,7 +9545,7 @@ void CanvasPane::rebuildDynamicRows() {
                     });
                     ow.SetRect(kPropInsetX, y, rowW, lblH);
                     ow.SetString(PropertyNames::kCaption, warn);
-                    ow.SetColor(PropertyNames::kText, UIColor{0xF0, 0xA0, 0x40, 255});
+                    ow.SetColor(PropertyNames::kText, Palette::WarningText());
                     m_dynamicRows.push_back(ow);
                     m_dynamicRowY.push_back(y);
                     y += lblH + 4.0f;
@@ -9561,16 +9582,19 @@ void CanvasPane::rebuildDynamicRows() {
                          : (m_schemaType == "tree-view" ? u8"items（> 层级；@ 背景色@字体色@字号@字体名@阴影色@偏移）"
                                                          : u8"items（一行一项）"))));
             Control ta = takePoolRow("struct:" + key + ":" + m_schemaType, [&] {
-                return m_ui->CreateTextArea(0, 0, rowW, kPropItemsH);
+                Control t = m_ui->CreateTextArea(0, 0, rowW, kPropItemsH);
+                if (t.IsValid())
+                    Palette::ConfigureDesignerScrollBars(m_ui, t);
+                return t;
             });
             ta.SetRect(kPropInsetX, y, rowW, kPropItemsH);
             ta.SetBool(PropertyNames::kAutoScroll, false);   // P0-68：编辑式光标跟随（显式，不依赖缺省）
             ta.SetStateColor(PropertyNames::kBackground,
-                             UIStateColor{kPropPanelBg, kPropPanelBg, kPropPanelBg, kPropPanelBg});
+                             UIStateColor{Palette::PropBg(), Palette::PropBg(), Palette::PropBg(), Palette::PropBg()});
             ta.SetStateColor(PropertyNames::kText,
-                             UIStateColor{kPropPanelText, kPropPanelText, kPropPanelText, kPropPanelText});
+                             UIStateColor{Palette::PropText(), Palette::PropText(), Palette::PropText(), Palette::PropText()});
             ta.SetStateColor(PropertyNames::kBorder,
-                             UIStateColor{kPropPanelBorder, kPropPanelBorderFocus, kPropPanelBorderFocus, kPropPanelBorder});
+                             UIStateColor{Palette::PropBorder(), Palette::PropBorderFocus(), Palette::PropBorderFocus(), Palette::PropBorder()});
             ta.SetString(PropertyNames::kTextContent, structRowText(*m, key));
             m_rowRefreshers.push_back([this, ta, key]() mutable {
                 if (const ControlModel* mm = findModel(m_selectedId))
@@ -9664,7 +9688,7 @@ void CanvasPane::rebuildDynamicRows() {
             if (m_selIds.size() != 1) continue;
             makeLabel(u8"布局模式");
             Control lcb = takePoolRow("enum:layout", [&] {
-                Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
+                Control c = Palette::CreateThemedComboBox(m_ui, kPropInsetX, y, rowW, ctlH);
                 for (int i = 0; i < 5; ++i) m_ui->ComboBoxAddItem(c, kLayoutLabels[i], kLayoutValues[i]);
                 return c;
             });
@@ -9710,7 +9734,7 @@ void CanvasPane::rebuildDynamicRows() {
             if (key == "anchor") {
                 makeLabel(u8"锚定（anchor）");
                 Control acb = takePoolRow("enum:anchor", [&] {
-                    Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
+                    Control c = Palette::CreateThemedComboBox(m_ui, kPropInsetX, y, rowW, ctlH);
                     for (int i = 0; i < 16; ++i) m_ui->ComboBoxAddItem(c, kAnchorLabels[i], kAnchorValues[i]);
                     return c;
                 });
@@ -10066,7 +10090,7 @@ void CanvasPane::rebuildDynamicRows() {
                     return v;
                 };
                 Control ecb = takePoolRow("enum:" + key, [&] {
-                    Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
+                    Control c = Palette::CreateThemedComboBox(m_ui, kPropInsetX, y, rowW, ctlH);
                     for (int i = 0; i < (int)enumVals.size(); ++i)
                         m_ui->ComboBoxAddItem(c, enumLabel(enumVals[i]), enumVals[i]);
                     return c;
@@ -10146,7 +10170,7 @@ void CanvasPane::rebuildDynamicRows() {
             // 无需"(缺省)"虚拟项，直接按读回名匹配选中
             const auto fontNames = UICornerstone::UICornerstone::GetFontNames();
             Control fcb = takePoolRow("enum:font", [&] {
-                Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
+                Control c = Palette::CreateThemedComboBox(m_ui, kPropInsetX, y, rowW, ctlH);
                 for (int i = 0; i < (int)fontNames.size(); ++i)
                     m_ui->ComboBoxAddItem(c, fontNames[i], fontNames[i]);
                 return c;
@@ -10240,17 +10264,20 @@ void CanvasPane::rebuildDynamicRows() {
             // TextArea：多行值（如 Label 文本含换行）直接输入真实换行，
             // 无需转义；行高 40 容两行，超出内部滚动
             Control ta = takePoolRow("txt:" + key, [&] {
-                return m_ui->CreateTextArea(0, 0, rowW, kPropTextAreaH);
+                Control t = m_ui->CreateTextArea(0, 0, rowW, kPropTextAreaH);
+                if (t.IsValid())
+                    Palette::ConfigureDesignerScrollBars(m_ui, t);
+                return t;
             });
             ta.SetRect(kPropInsetX, y, rowW, kPropTextAreaH);
             ta.SetBool(PropertyNames::kAutoScroll, false);   // P0-68：编辑式光标跟随（显式，不依赖缺省）
             // 编程创建无主题：显式深色面板协调样式
             ta.SetStateColor(PropertyNames::kBackground,
-                             UIStateColor{kPropPanelBg, kPropPanelBg, kPropPanelBg, kPropPanelBg});
+                             UIStateColor{Palette::PropBg(), Palette::PropBg(), Palette::PropBg(), Palette::PropBg()});
             ta.SetStateColor(PropertyNames::kText,
-                             UIStateColor{kPropPanelText, kPropPanelText, kPropPanelText, kPropPanelText});
+                             UIStateColor{Palette::PropText(), Palette::PropText(), Palette::PropText(), Palette::PropText()});
             ta.SetStateColor(PropertyNames::kBorder,
-                             UIStateColor{kPropPanelBorder, kPropPanelBorderFocus, kPropPanelBorderFocus, kPropPanelBorder});
+                             UIStateColor{Palette::PropBorder(), Palette::PropBorderFocus(), Palette::PropBorderFocus(), Palette::PropBorder()});
             // 内部文本 Label 键分派：check-box（无 caption 属性分发）与 win-frame
             // （title 键）经其内部 Label 直控（Label caption 读写完整）；其余直设属性
             const bool viaLabel = (m_schemaType == "check-box" || m_schemaType == "win-frame");
@@ -10629,6 +10656,7 @@ void CanvasPane::rebuildDynamicRows() {
             if (in.GetColor(PropertyNames::kTextShadow).a == 0)
                 writeColorSlotTo(m_selectedId, "text-shadow", "text-shadow", UIColor{0, 0, 0, 120});
         };
+        std::set<std::string> embeddedGroupHeaders;
         for (const auto& kv : merged.items()) {
             // CR20261211002：Dialog/ConfirmPopup 按钮由上方专项按钮样式组处理，
             // 不再走通用标量组（否则 schema 注解会生成重复 text/visible/font-size 行）。
@@ -10649,7 +10677,9 @@ void CanvasPane::rebuildDynamicRows() {
             const std::string handle = ec.value("handle", kv.key());
             const std::string persist = ec.value("persist", kv.key());
             const std::string groupName = ec.value("group", std::string(u8"内嵌控件"));
-            makeGroupHeader(groupName);
+            // 同一宿主可有多个部件共享分组（如 scroll-bar/h-scroll-bar 同为“内嵌滚动条”），
+            // 分组标题只生成一次，避免树模式重复节点 id 触发全量重建死循环。
+            if (embeddedGroupHeaders.insert(groupName).second) makeGroupHeader(groupName);
             if (m_collapsedGroups.count(groupName)) continue;
             Control inner = innerNow(handle);
             if (!inner.IsValid()) {
@@ -10701,13 +10731,15 @@ void CanvasPane::rebuildDynamicRows() {
                 f.path = path;
                 f.runtime = runtimeOf(path);
                 f.type = sp->value("type", std::string());
+                if (sp->value("x-color", false)) f.type = "color";
                 if (sp->contains("enum") && (*sp)["enum"].is_array()) {
                     for (const auto& e : (*sp)["enum"])
                         if (e.is_string()) f.enums.push_back(e.get<std::string>());
                     if (!f.enums.empty()) f.type = "enum";
                 }
                 if (f.type != "integer" && f.type != "number" &&
-                    f.type != "boolean" && f.type != "string" && f.type != "enum")
+                    f.type != "boolean" && f.type != "string" && f.type != "enum" &&
+                    f.type != "color")
                     return;
                 fields.push_back(std::move(f));
             };
@@ -10725,14 +10757,14 @@ void CanvasPane::rebuildDynamicRows() {
                         addField("shadow." + q.key(), q.value());
             }
             for (const auto& f : fields) {
-                makeLabel(f.path);
+                makeLabel(targetType == "part-scroll-bar" ? handle + "." + f.path : f.path);
                 const std::string rowKey = std::string("emb:") +
                     (f.type == "enum" ? "enum" : f.type == "boolean" ? "chk" :
-                     f.type == "string" ? "txt" : "nud") +
+                     f.type == "string" ? "txt" : f.type == "color" ? "color" : "nud") +
                     ":" + handle + ":" + f.path;
                 if (f.type == "enum") {
                     Control cb = takePoolRow(rowKey, [&] {
-                        Control c = m_ui->CreateComboBox(0, 0, rowW, ctlH);
+                        Control c = Palette::CreateThemedComboBox(m_ui, 0, 0, rowW, ctlH);
                         for (const auto& v : f.enums) m_ui->ComboBoxAddItem(c, v, v);
                         return c;
                     });
@@ -10793,6 +10825,45 @@ void CanvasPane::rebuildDynamicRows() {
                         commitUndo("emb:" + persist + ":" + f.path);
                     });
                     m_dynamicRows.push_back(cb);
+                    m_dynamicRowY.push_back(y);
+                    y += ctlH + rowGap;
+                    ++rows;
+                    genKeys += " " + rowKey;
+                    continue;
+                }
+                if (f.type == "color") {
+                    Control cp = takePoolRow(rowKey, [&] {
+                        return DialogFocus::createTrackedColorPicker(
+                            m_ui, kPropInsetX, y, kColorRowW, ctlH, "#000000FF");
+                    });
+                    cp.SetRect(kPropInsetX, y, kColorRowW, ctlH);
+                    cp.SetBool(PropertyNames::kAllowExpression, 0);
+                    auto colorNow = [innerNow, handle, f]() -> std::string {
+                        Control in = innerNow(handle);
+                        if (!in.IsValid()) return std::string("#000000FF");
+                        return uiColorHex(in.GetColor(f.runtime.c_str()));
+                    };
+                    const std::string curHex = colorNow();
+                    cp.SetString(PropertyNames::kColor, curHex);
+                    cp.SetString(PropertyNames::kTextContent, curHex);
+                    m_rowRefreshers.push_back([cp, colorNow]() mutable {
+                        const std::string h = colorNow();
+                        cp.SetString(PropertyNames::kColor, h);
+                        cp.SetString(PropertyNames::kTextContent, h);
+                    });
+                    cp.SetCallback(PropertyNames::kEventColorChanged,
+                                   [this, f, persist, handle,
+                                    innerNow, writeModelPath](const Event& e) {
+                        if (m_propSync) return;
+                        const UIColor c = e.GetChangedColor();
+                        const std::string h = uiColorHex(c);
+                        Control in = innerNow(handle);
+                        if (in.IsValid()) in.SetColor(f.runtime.c_str(), c);
+                        writeModelPath(persist, f.path, h);
+                        commitUndo("emb:" + persist + ":" + f.path);
+                    });
+                    m_fixedWidthRows.insert(m_dynamicRows.size());
+                    m_dynamicRows.push_back(cp);
                     m_dynamicRowY.push_back(y);
                     y += ctlH + rowGap;
                     ++rows;
@@ -11219,7 +11290,7 @@ void CanvasPane::rebuildDynamicRows() {
             }
             curFont = normalizeFontName(curFont);
             Control fcb = takePoolRow("dlgbtn:" + key + ":font", [&] {
-                Control c = m_ui->CreateComboBox(kPropInsetX, y, rowW, ctlH);
+                Control c = Palette::CreateThemedComboBox(m_ui, kPropInsetX, y, rowW, ctlH);
                 for (const auto& fn : fontNames) m_ui->ComboBoxAddItem(c, fn, fn);
                 return c;
             });
@@ -11625,7 +11696,7 @@ int CanvasPane::filterRect(float& x, float& y, float& w, float& h) {
 void CanvasPane::processPendingPropRowsRebuild() {
     if (!m_pendingPropRowsRebuild) return;
     m_pendingPropRowsRebuild = false;
-    if (m_selectedId.empty()) {
+    if (m_selectedId.empty() && !m_benchSelected) {
         m_pendingTreeDeltas.clear();
         m_treeDeltas.clear();
         return;
@@ -12494,6 +12565,7 @@ void CanvasPane::ensureBenchId() {
 void CanvasPane::SetCanvasTree(Control tree) {
     m_canvasTree = tree;
     if (!m_canvasTree.IsValid()) return;
+    applyDesignerTreePalette(m_canvasTree, m_ui);
     m_ui->TreeViewAddNode(m_canvasTree, "", kBenchTreeNode, benchTreeNodeLabel());
     // P0-105：控件树拖拽父子——启用引擎内置换序（P0-96 自含 ✗）+ reordered 回写模型
     m_canvasTree.SetBool(PropertyNames::kReorderable, 1);
@@ -13163,6 +13235,15 @@ nlohmann::json CanvasPane::serializeLayoutJson(bool stripThemeDefaults) const {
     if (stripThemeDefaults && j.contains("controls")) {
         const bool stripThemeColors = !m_theme.empty();
         for (auto& ctl : j["controls"]) stripDesignerDefaultColors(ctl, stripThemeColors);
+        // 组件模板内部同样剥离设计器放置默认色：组件实例展开后也能跟随项目主题
+        if (j.contains("components") && j["components"].is_object()) {
+            for (auto& cit : j["components"].items()) {
+                if (!cit.value().is_object()) continue;
+                auto tit = cit.value().find("template");
+                if (tit != cit.value().end() && tit->is_object())
+                    stripDesignerDefaultColors(*tit, stripThemeColors);
+            }
+        }
     }
     return j;
 }
@@ -13664,6 +13745,110 @@ void CanvasPane::applyModelToEngine(PlacedControl& pc) {
     // 空 caption 由引擎 GetPtr 懒创建 label。
     if (ex.contains("caption-label") && ex["caption-label"].is_object())
         applyCaptionLabelProps(ctl, m.props.type, ex["caption-label"]);
+    // CR20261230002 D7：通用内嵌部件对象回放（scroll-bar/h-scroll-bar/list-scroll-bar 等）。
+    // 打开/撤销重建路径不经引擎 LayoutParser，需经 GetPtr(handle) 回放到宿主内嵌控件；
+    // 专用部件（caption-label/title-label/close-button/confirm-button/cancel-button）
+    // 已有各自回放路径，跳过避免重复应用。
+    if (m_schema && m_schema->contains("$defs") && (*m_schema)["$defs"].is_object()) {
+        static const std::set<std::string> kDedicatedEmbedded = {
+            "caption-label", "title-label", "close-button",
+            "confirm-button", "cancel-button" };
+        const auto& embDefs = (*m_schema)["$defs"];
+        auto pathMatch = [](const std::string& p, const nlohmann::json& arr) {
+            if (!arr.is_array()) return false;
+            for (const auto& e : arr) {
+                if (!e.is_string()) continue;
+                const std::string s = e.get<std::string>();
+                if (p == s) return true;
+                if (p.size() > s.size() && p.compare(0, s.size(), s) == 0 &&
+                    p[s.size()] == '.')
+                    return true;
+            }
+            return false;
+        };
+        const auto hostDef = embDefs.find(m.props.type);
+        if (hostDef != embDefs.end() && hostDef->is_object() &&
+            hostDef->contains("properties") && (*hostDef)["properties"].is_object()) {
+            for (const auto& [propKey, propSpec] : (*hostDef)["properties"].items()) {
+                if (!propSpec.is_object() ||
+                    !propSpec.contains("x-embedded-control") ||
+                    !propSpec["x-embedded-control"].is_object())
+                    continue;
+                const auto& ec = propSpec["x-embedded-control"];
+                const std::string persist = ec.value("persist", propKey);
+                if (kDedicatedEmbedded.count(persist)) continue;
+                const auto objIt = ex.find(persist);
+                if (objIt == ex.end() || !objIt->is_object()) continue;
+                const std::string targetType = ec.value("schema", std::string());
+                const auto targetIt = embDefs.find(targetType);
+                if (targetIt == embDefs.end() || !targetIt->is_object() ||
+                    !targetIt->contains("properties") ||
+                    !(*targetIt)["properties"].is_object())
+                    continue;
+                const std::string handle = ec.value("handle", propKey);
+                void* raw = handle.empty() ? nullptr : ctl.GetPtr(handle.c_str());
+                Control inner = raw
+                    ? m_viewport->FromHandle(static_cast<UIControlHandle>(raw))
+                    : Control();
+                if (!inner.IsValid()) continue;
+                const auto& tprops = (*targetIt)["properties"];
+                for (const auto& [fk, fv] : objIt->items()) {
+                    if (!tprops.contains(fk)) continue;
+                    bool allowed = false;
+                    if (ec.contains("include") && pathMatch(fk, ec["include"])) allowed = true;
+                    if (ec.contains("hostForwarded") &&
+                        pathMatch(fk, ec["hostForwarded"])) allowed = true;
+                    if (ec.contains("exclude") && pathMatch(fk, ec["exclude"])) allowed = false;
+                    if (!allowed) continue;
+                    const nlohmann::json& fspec = tprops[fk];
+                    bool isColor = fspec.is_object() && fspec.value("x-color", false);
+                    if (!isColor && fspec.is_object() && fspec.contains("$ref") &&
+                        fspec["$ref"].is_string()) {
+                        const std::string ref = fspec["$ref"].get<std::string>();
+                        const size_t slash = ref.find_last_of('/');
+                        const std::string dn =
+                            slash == std::string::npos ? ref : ref.substr(slash + 1);
+                        const auto refIt = embDefs.find(dn);
+                        if (refIt != embDefs.end() && refIt->is_object())
+                            isColor = refIt->value("x-color", false);
+                    }
+                    if (isColor) {
+                        if (fv.is_string()) {
+                            const std::string hex = fv.get<std::string>();
+                            if (hex.rfind('#', 0) == 0)
+                                inner.SetColor(fk.c_str(), hexToColor(hex));
+                        } else if (fv.is_object() && fv.contains("r") &&
+                                   fv.contains("g") && fv.contains("b")) {
+                            inner.SetColor(fk.c_str(),
+                                UIColor{ static_cast<uint8_t>(fv.value("r", 0)),
+                                         static_cast<uint8_t>(fv.value("g", 0)),
+                                         static_cast<uint8_t>(fv.value("b", 0)),
+                                         static_cast<uint8_t>(fv.value("a", 255)) });
+                        }
+                        continue;
+                    }
+                    const std::string ftype = fspec.is_object()
+                        ? fspec.value("type", std::string()) : std::string();
+                    if (ftype == "number" && fv.is_number()) {
+                        inner.SetFloat(fk.c_str(), fv.get<float>());
+                    } else if (ftype == "integer" && fv.is_number()) {
+                        inner.SetInt(fk.c_str(), fv.get<int>());
+                    } else if (ftype == "boolean" && fv.is_boolean()) {
+                        inner.SetBool(fk.c_str(), fv.get<bool>());
+                    } else if (ftype == "string" && fv.is_string()) {
+                        if (fspec.contains("enum"))
+                            inner.SetEnum(fk.c_str(), fv.get<std::string>());
+                        else
+                            inner.SetString(fk.c_str(), fv.get<std::string>());
+                    } else if (fv.is_boolean()) {
+                        inner.SetBool(fk.c_str(), fv.get<bool>());
+                    } else if (fv.is_number()) {
+                        inner.SetFloat(fk.c_str(), fv.get<float>());
+                    }
+                }
+            }
+        }
+    }
     // 结构化数据（模型 → 引擎同步；复用文本编辑路径的同步函数）
     if (m.props.type == "combo-box" && ex.contains("items")) syncComboItems(m);
     if (m.props.type == "status-bar" && ex.contains("items"))
@@ -14315,6 +14500,9 @@ bool CanvasPane::buildFromLayoutJson(const nlohmann::json& layout, bool useViewp
                         model->props.extended["props"][it.key()] = model->props.extended[it.key()];
                         model->props.extended.erase(it.key());
                     }
+            if (!model->props.extended.contains("props") ||
+                !model->props.extended["props"].is_object())
+                model->props.extended["props"] = nlohmann::json::object();
         }
         if (tb.empty() && !isComp) {
             std::printf("[CanvasPane] load: unknown type '%s' skipped\n", model->props.type.c_str());
@@ -24146,7 +24334,7 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                 { "ta", { { "text", "ta" }, { "placeholder", "tp" },
                           { "read-only", true }, { "auto-scroll", true },
                           { "word-wrap", false }, { "line-height", 20 },
-                          { "scrollbar-thickness", 8 }, { "alignment", "center" } } },
+                          { "alignment", "center" } } },
                 { "pb", { { "value", 42 }, { "text", "T" }, { "custom-text", "C" },
                           { "text-mode", "custom" }, { "alignment", "center" },
                           { "animation-speed", 3 }, { "background", "#010203FF" },
@@ -26227,6 +26415,72 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                 check(themeRefreshed && cw3 > 0 && ch3 > 0 && c3.comment > 20 && c3.typ > 20 &&
                       c3.base > 200 && m_codeEditor.TextOf("src/main.c") == origMain,
                       "design21: responsive theme refresh keeps syntax spans and text");
+                // 设计器明亮/暗色主题切换：CodeEditor 表面色与语法高亮均按当前主题切换
+                {
+                    const bool wasLight = Palette::IsLight();
+                    const std::filesystem::path assetDir =
+                        std::filesystem::u8path(m_resourceRoot).parent_path();
+                    std::string lightTheme, darkTheme;
+                    const bool filesOk =
+                        readTextFileRaw((assetDir / "designer_theme_light.json").u8string(), lightTheme) &&
+                        readTextFileRaw((assetDir / "designer_theme.json").u8string(), darkTheme);
+                    bool lightOk = false, darkOk = false;
+                    if (filesOk) {
+                        const bool appliedLight = m_ui->ApplyTheme(lightTheme);
+                        Palette::SetLight(true);
+                        m_codeEditor.RefreshThemePalette();
+                        m_ui->ProcessEvents();
+                        m_ui->Update(0.016);
+                        m_ui->Clear();
+                        m_ui->Render();
+                        int lw = 0, lh = 0;
+                        std::fill(px.begin(), px.end(), 0);
+                        int lkw = 0, lcomment = 0, ltyp = 0, lbase = 0, lgutter = 0;
+                        if (m_ui->CaptureControl(ed, px.data(), &lw, &lh) && lw > 0 && lh > 0) {
+                            for (int y = 0; y < lh; ++y) {
+                                for (int x = 0; x < lw; ++x) {
+                                    const uint8_t* p = &px[((size_t)y * (size_t)lw + (size_t)x) * 4];
+                                    const int r = p[0], g = p[1], b = p[2];
+                                    auto near = [&](int tr, int tg, int tb) {
+                                        return std::abs(r - tr) <= 18 && std::abs(g - tg) <= 18 &&
+                                               std::abs(b - tb) <= 18;
+                                    };
+                                    if (near(0x1D, 0x4E, 0xD8)) ++lkw;
+                                    if (near(0x5C, 0x76, 0x99)) ++lcomment;
+                                    if (near(0x0F, 0x76, 0x6E)) ++ltyp;
+                                    if (near(0x0B, 0x1F, 0x3A)) ++lbase;
+                                    if (near(0xF4, 0xFA, 0xFF)) ++lgutter;
+                                }
+                            }
+                        }
+                        const UIColor lbg = ed.GetColor(PropertyNames::kBackground);
+                        const UIColor lgbg = ed.GetColor(PropertyNames::kGutterBackground);
+                        lightOk = appliedLight && lw > 0 && lh > 0 && lkw > 20 && lcomment > 20 &&
+                                  ltyp > 20 && lbase > 200 && lgutter > 500 &&
+                                  lbg.r == 0xFF && lbg.g == 0xFF && lbg.b == 0xFF &&
+                                  lgbg.r == 0xF4 && lgbg.g == 0xFA && lgbg.b == 0xFF;
+                        std::printf("[SELFTEST-IO] code-editor light capture=%dx%d kw=%d comment=%d type=%d base=%d gutterBg=%d bg=(%d,%d,%d)\n",
+                                    lw, lh, lkw, lcomment, ltyp, lbase, lgutter,
+                                    lbg.r, lbg.g, lbg.b);
+                        const bool appliedDark = m_ui->ApplyTheme(darkTheme);
+                        Palette::SetLight(false);
+                        m_codeEditor.RefreshThemePalette();
+                        int dw = 0, dh = 0;
+                        const PxCounts dc = captureCounts(dw, dh);
+                        const UIColor dbg = ed.GetColor(PropertyNames::kBackground);
+                        darkOk = appliedDark && dw > 0 && dh > 0 && dc.comment > 20 && dc.kw > 20 &&
+                                 dc.typ > 20 && dc.base > 200 && dc.gutterBg > 1000 &&
+                                 dbg.r == 0x17 && dbg.g == 0x1B && dbg.b == 0x22;
+                        if (wasLight) {
+                            // 非自动模式若原为明亮主题，恢复原状态
+                            m_ui->ApplyTheme(lightTheme);
+                            Palette::SetLight(true);
+                            m_codeEditor.RefreshThemePalette();
+                        }
+                    }
+                    check(filesOk && lightOk && darkOk,
+                          "design21: code-editor switches light/dark with designer theme");
+                }
             }
             {
                 auto wsTabs = m_ui->FindControl("workspaceTabs");
@@ -28116,20 +28370,156 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                   m_theme["colors"].value("text", "") == "#FFFFFFFF",
                   "d19 theme: legacy layout theme field accepted");
 
+            // 内置项目主题模板与设计器主题：全部控件类型覆盖（含 code-editor）
+            {
+                const std::filesystem::path assetDir =
+                    std::filesystem::u8path(m_resourceRoot).parent_path();
+                auto loadThemeJson = [&](const std::string& rel, nlohmann::json& out) {
+                    std::string text;
+                    if (!readTextFileRaw((assetDir / std::filesystem::u8path(rel)).u8string(), text))
+                        return false;
+                    out = nlohmann::json::parse(text, nullptr, false);
+                    return !out.is_discarded() && out.is_object();
+                };
+                const char* requiredTypes[] = {
+                    "panel", "label", "button", "check-box", "edit-box", "text-area",
+                    "combo-box", "numeric-up-down", "color-picker", "code-editor",
+                    "progress-bar", "slider", "scroll-bar", "list-view", "tree-view",
+                    "tab-control", "menu-bar", "menu-panel", "popup", "confirm-popup",
+                    "dialog", "context-menu", "status-bar", "splitter", "win-frame",
+                    "shape", "image", "animation"
+                };
+                auto normHex = [](std::string s) {
+                    for (char& ch : s) ch = (char)std::toupper((unsigned char)ch);
+                    if (s.size() == 7 && s[0] == '#') s += "FF";
+                    return s;
+                };
+                auto resolveTheme = [](const nlohmann::json& th, std::string v) {
+                    for (int depth = 0; depth < 16; ++depth) {
+                        if (v.rfind("var(", 0) != 0) break;
+                        const size_t close = v.find(')');
+                        if (close == std::string::npos) break;
+                        const std::string name = v.substr(4, close - 4);
+                        if (!th.contains("variables") || !th["variables"].is_object() ||
+                            !th["variables"].contains(name) || !th["variables"][name].is_string()) break;
+                        v = th["variables"][name].get<std::string>() + v.substr(close + 1);
+                    }
+                    return v;
+                };
+                auto declOf = [](const nlohmann::json& th, const char* sel, const char* key, std::string& out) {
+                    if (!th.contains("styles") || !th["styles"].is_array()) return false;
+                    for (const auto& st : th["styles"]) {
+                        if (!st.is_object() || st.value("selector", std::string()) != sel) continue;
+                        if (!st.contains("declarations") || !st["declarations"].is_object()) continue;
+                        const auto& d = st["declarations"];
+                        if (!d.contains(key)) continue;
+                        const auto& v = d[key];
+                        if (v.is_string()) out = v.get<std::string>();
+                        else if (v.is_boolean()) out = v.get<bool>() ? "true" : "false";
+                        else out = v.dump();
+                        return true;
+                    }
+                    return false;
+                };
+                for (const char* rel : { "themes/theme_light.json", "themes/theme_dark.json",
+                                         "designer_theme_light.json", "designer_theme.json" }) {
+                    nlohmann::json th;
+                    const bool loaded = loadThemeJson(rel, th);
+                    std::set<std::string> bases;
+                    if (loaded && th.contains("styles") && th["styles"].is_array()) {
+                        for (const auto& st : th["styles"]) {
+                            if (!st.is_object() || !st.contains("selector") ||
+                                !st["selector"].is_string()) continue;
+                            const std::string sel = st["selector"].get<std::string>();
+                            const std::size_t cut = sel.find_first_of(":.#");
+                            const std::string base = sel.substr(0, cut);
+                            if (!base.empty()) bases.insert(base);
+                        }
+                    }
+                    bool coversAll = loaded && th.contains("styles") &&
+                                     th["styles"].is_array() && !th["styles"].empty();
+                    for (const char* t : requiredTypes)
+                        if (!bases.count(t)) coversAll = false;
+                    check(coversAll, (std::string("theme coverage: ") + rel +
+                                      " covers all controls incl. code-editor").c_str());
+                    std::string s;
+                    const bool cpFrameless = !declOf(th, "color-picker", "background", s) &&
+                        !declOf(th, "color-picker", "border-color", s) &&
+                        declOf(th, "color-picker", "transparent", s) && s == "true" &&
+                        declOf(th, "color-picker", "border-visible", s) && s == "false" &&
+                        !declOf(th, "color-picker:disabled", "background", s) &&
+                        !declOf(th, "color-picker:disabled", "border-color", s);
+                    const bool padZero = declOf(th, "edit-box", "content-padding", s) &&
+                                         !s.empty() && s[0] == '0';
+                    std::string thumb, splitLine;
+                    const bool sbDistinct = declOf(th, "scroll-bar", "thumb", thumb) &&
+                        declOf(th, "splitter", "line", splitLine) &&
+                        normHex(resolveTheme(th, thumb)) != normHex(resolveTheme(th, splitLine));
+                    const std::string rels(rel);
+                    bool comboSelectedOk = true;
+                    if (rels.find("light") != std::string::npos) {
+                        std::string sel;
+                        const std::string accentKey =
+                            rels.rfind("designer_", 0) == 0 ? "--ds-accent" : "--primary";
+                        const std::string accent = th.contains("variables") &&
+                            th["variables"].contains(accentKey) &&
+                            th["variables"][accentKey].is_string()
+                            ? th["variables"][accentKey].get<std::string>() : "";
+                        comboSelectedOk = declOf(th, "combo-box", "item-selected", sel) &&
+                            !accent.empty() &&
+                            normHex(resolveTheme(th, sel)) != normHex(resolveTheme(th, accent));
+                    }
+                    bool treeOk = true;
+                    if (rels == "designer_theme_light.json") {
+                        std::string hov, sel;
+                        treeOk = declOf(th, "tree-view", "hover", hov) &&
+                            declOf(th, "tree-view", "selected", sel) &&
+                            normHex(resolveTheme(th, hov)) == "#EAF6FFFF" &&
+                            normHex(resolveTheme(th, sel)) == "#C9E8FFFF";
+                    }
+                    // CR20261230001：NumericUpDown 箭头 7 色键声明齐全
+                    bool nudKeysOk = true;
+                    for (const char* nk : { "arrow", "arrow-hover", "arrow-pressed",
+                                            "arrow-bg", "arrow-bg-hover",
+                                            "arrow-bg-pressed", "arrow-separator" }) {
+                        std::string nv;
+                        if (!declOf(th, "numeric-up-down", nk, nv) || nv.empty())
+                            nudKeysOk = false;
+                    }
+                    // CR20261230002：设计器双主题 scroll-bar 统一 8px
+                    bool designerSbThickOk = true;
+                    if (rels.rfind("designer_", 0) == 0) {
+                        std::string tk;
+                        designerSbThickOk = declOf(th, "scroll-bar", "thickness", tk) &&
+                                            tk == "8";
+                    }
+                    check(cpFrameless && padZero && sbDistinct && comboSelectedOk && treeOk &&
+                              nudKeysOk && designerSbThickOk,
+                          (std::string("theme visual contract: ") + rel +
+                           " frameless color-picker, zero edit padding, distinct scroll thumb, readable combo selection, tree palette, NumericUpDown 7 color keys, designer scroll-bar 8px").c_str());
+                }
+            }
+
             // —— 组件包导出/导入/校验/冲突改名/槽字段重映射 ——
             const nlohmann::json defLeaf = nlohmann::json::parse(R"JSON({
               "props": { "title": { "type": "string" } },
               "parts": { "btn1": { "id": "btn1", "schema": "button",
                 "include": ["caption"], "propertyMap": { "shadow.blur": "text-shadow-blur" } } },
-              "template": { "type": "panel", "id": "root", "layout": { "type": "h-flow" }, "children": [
-                { "type": "button", "id": "btn1", "caption": "OK" }
+              "template": { "type": "panel", "id": "root",
+                "rect": { "x": 0, "y": 0, "w": 200, "h": 80 },
+                "layout": { "type": "h-flow" }, "children": [
+                { "type": "button", "id": "btn1", "rect": { "x": 8, "y": 8, "w": 120, "h": 32 },
+                  "caption": "OK" }
               ] }
             })JSON");
             const nlohmann::json defCard = nlohmann::json::parse(R"JSON({
               "props": { "caption": { "type": "string" } },
               "parts": { "leaf1": { "id": "leaf1", "schema": "Leaf" } },
-              "template": { "type": "panel", "id": "root", "children": [
-                { "type": "Leaf", "id": "leaf1", "parts": { "btn1": { "caption": "{{caption}}" } } }
+              "template": { "type": "panel", "id": "root",
+                "rect": { "x": 0, "y": 0, "w": 240, "h": 120 }, "children": [
+                { "type": "Leaf", "id": "leaf1",
+                  "rect": { "x": 10, "y": 10, "w": 200, "h": 80 },
+                  "parts": { "btn1": { "caption": "{{caption}}" } } }
               ] }
             })JSON");
             const nlohmann::json defSlotHost = nlohmann::json::parse(R"JSON({
@@ -28176,8 +28566,12 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                 return nlohmann::json{
                     { "props", nlohmann::json::object() },
                     { "template", {
-                        { "type", "panel" }, { "id", "root" }, { "children", nlohmann::json::array({
-                            { { "type", "label" }, { "id", "lbl" }, { "caption", cap } } }) } } },
+                        { "type", "panel" }, { "id", "root" },
+                        { "rect", { { "x", 0 }, { "y", 0 }, { "w", 160 }, { "h", 60 } } },
+                        { "children", nlohmann::json::array({
+                            { { "type", "label" }, { "id", "lbl" },
+                              { "rect", { { "x", 4 }, { "y", 4 }, { "w", 150 }, { "h", 30 } } },
+                              { "caption", cap } } }) } } },
                 };
             };
             nlohmann::json baseComps = nlohmann::json::object();
@@ -28875,7 +29269,9 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
                     const char* oldLayout = R"JSON({
                       "viewport": { "width": 320, "height": 240 },
                       "components": { "OldComp": { "template": { "type": "panel", "id": "oldRoot",
-                        "children": [ { "type": "label", "id": "txt", "caption": "old" } ] } } },
+                        "rect": { "x": 0, "y": 0, "w": 160, "h": 60 },
+                        "children": [ { "type": "label", "id": "txt",
+                          "rect": { "x": 4, "y": 4, "w": 150, "h": 30 }, "caption": "old" } ] } } },
                       "controls": [ { "type": "OldComp", "id": "old1",
                         "rect": { "x": 4, "y": 4, "w": 120, "h": 40 } } ]
                     })JSON";
@@ -29583,6 +29979,518 @@ bool CanvasPane::SelfTestIo(const std::string& dir) {
             }
             check(entered3 && multiRootRejected && !IsEditingComponent(),
                   "comp dirty: multi-root template apply rejected and keeps edit state");
+            NewProject();
+        }
+
+        // 重置默认值 + 组件模板默认样式剥离（项目主题）
+        {
+            NewProject();
+            SetCanvasSize(800.0f, 600.0f);
+            placeControl("tBtn", 200.0f, 120.0f, false);
+            const std::string rid = m_items.empty() ? std::string() : m_items.back().model->props.id;
+            ControlModel* rm = findModel(rid);
+            check(!rid.empty() && rm != nullptr, "reset: button fixture placed");
+            if (rm) {
+                rm->props.extended["colors"]["background"]["normal"] = "#123456FF";
+                rm->props.extended["font-size"] = 22;
+                rm->props.extended["content-padding"] = "12 20";
+                selectItem(rid);
+                check(ResetSelectedDefaults(), "reset: reset selected defaults succeeds");
+                ControlModel* rm2 = findModel(rid);
+                check(rm2 && m_selectedId == rid, "reset: selection restored after reset");
+                if (rm2) {
+                    const auto& ex = rm2->props.extended;
+                    const std::string bgHex = uiColorHex(designerFaceColors().normal);
+                    check(ex.contains("colors") &&
+                          ex["colors"]["background"].value("normal", std::string()) == bgHex &&
+                          !ex.contains("font-size") && !ex.contains("content-padding"),
+                          "reset: explicit appearance cleared and designer defaults restored");
+                }
+                const nlohmann::json oldTheme = m_theme;
+                m_theme = nlohmann::json::parse(
+                    R"({"styles":[{"selector":"button","declarations":{"background":"#112233"}}]})");
+                const nlohmann::json rt = serializeLayoutJson(true);
+                bool stripped = false;
+                if (rt.contains("controls") && rt["controls"].is_array())
+                    for (const auto& c : rt["controls"])
+                        if (c.value("id", std::string()) == rid)
+                            stripped = c.value("type", std::string()) == "button" &&
+                                       !c.contains("colors") && !c.contains("font-size") &&
+                                       !c.contains("content-padding");
+                check(stripped, "reset: runtime layout strips reset defaults for theme");
+                m_theme = oldTheme;
+            }
+            // 类型化键：List 布尔 hover 行为保留；Slider 对象色键只清颜色保留结构配置
+            {
+                placeControl("tList", 200.0f, 320.0f, false);
+                const std::string lid = m_items.empty() ? std::string() : m_items.back().model->props.id;
+                ControlModel* lm = findModel(lid);
+                if (lm) lm->props.extended["hover"] = false;
+                selectItem(lid);
+                check(!lid.empty() && ResetSelectedDefaults(), "reset: list view reset succeeds");
+                ControlModel* lm2 = findModel(lid);
+                check(lm2 && lm2->props.extended.contains("hover") &&
+                      lm2->props.extended["hover"].is_boolean() &&
+                      lm2->props.extended["hover"].get<bool>() == false,
+                      "reset: list-view boolean hover config preserved");
+
+                placeControl("tSlider", 520.0f, 320.0f, false);
+                const std::string sid = m_items.empty() ? std::string() : m_items.back().model->props.id;
+                ControlModel* sm = findModel(sid);
+                if (sm) {
+                    sm->props.extended["track"] = {
+                        { "thickness", 8.0f }, { "color", "#FF0000FF" }, { "fill", "#00FF00FF" } };
+                    sm->props.extended["thumb"] = {
+                        { "size", 22.0f }, { "shape", "circle" }, { "color", "#FFFFFFFF" } };
+                    sm->props.extended["hover"] = {
+                        { "r", 17 }, { "g", 34 }, { "b", 51 }, { "a", 255 } };
+                    sm->props.extended["color"] = {
+                        { "r", 17 }, { "g", 34 }, { "b", 51 }, { "a", 255 } };
+                }
+                selectItem(sid);
+                check(!sid.empty() && ResetSelectedDefaults(), "reset: slider reset succeeds");
+                ControlModel* sm2 = findModel(sid);
+                bool sliderOk = sm2 && !sm2->props.extended.contains("hover") &&
+                    !sm2->props.extended.contains("color") &&
+                    sm2->props.extended.contains("track") && sm2->props.extended["track"].is_object() &&
+                    sm2->props.extended["track"].value("thickness", 0.0f) == 8.0f &&
+                    !sm2->props.extended["track"].contains("color") &&
+                    !sm2->props.extended["track"].contains("fill") &&
+                    sm2->props.extended.contains("thumb") && sm2->props.extended["thumb"].is_object() &&
+                    sm2->props.extended["thumb"].value("size", 0.0f) == 22.0f &&
+                    sm2->props.extended["thumb"].value("shape", std::string()) == "circle" &&
+                    !sm2->props.extended["thumb"].contains("color");
+                placeControl("tNum", 720.0f, 320.0f, false);
+                const std::string nid = m_items.empty() ? std::string() : m_items.back().model->props.id;
+                ControlModel* nm = findModel(nid);
+                if (nm) {
+                    nm->props.extended["arrow"] = {
+                        { "r", 1 }, { "g", 2 }, { "b", 3 }, { "a", 255 } };
+                    nm->props.extended["arrow-hover"] = "#123456FF";
+                    nm->props.extended["arrow-pressed"] = "#123456FF";
+                    nm->props.extended["arrow-bg"] = {
+                        { "r", 1 }, { "g", 2 }, { "b", 3 }, { "a", 255 } };
+                    nm->props.extended["arrow-bg-hover"] = "#123456FF";
+                    nm->props.extended["arrow-bg-pressed"] = "#123456FF";
+                    nm->props.extended["arrow-separator"] = "#123456FF";
+                }
+                selectItem(nid);
+                const bool nudResetOk = !nid.empty() && ResetSelectedDefaults();
+                ControlModel* nm2 = findModel(nid);
+                const bool nudColorsCleared = nm2 &&
+                    !nm2->props.extended.contains("arrow") &&
+                    !nm2->props.extended.contains("arrow-hover") &&
+                    !nm2->props.extended.contains("arrow-pressed") &&
+                    !nm2->props.extended.contains("arrow-bg") &&
+                    !nm2->props.extended.contains("arrow-bg-hover") &&
+                    !nm2->props.extended.contains("arrow-bg-pressed") &&
+                    !nm2->props.extended.contains("arrow-separator");
+                check(sliderOk && nudResetOk && nudColorsCleared,
+                      "reset: slider/numeric-up-down keep structure and clear color keys");
+            }
+            // 组件模板内设计器默认颜色仅运行布局剥离；组件实例 props 重置为默认
+            {
+                auto groupJson = [](const UIStateColor& sc) {
+                    return nlohmann::json{ { "normal", uiColorHex(sc.normal) },
+                                           { "hover", uiColorHex(sc.hover) },
+                                           { "pressed", uiColorHex(sc.pressed) },
+                                           { "disabled", uiColorHex(sc.disabled) } };
+                };
+                nlohmann::json tplBtn;
+                tplBtn["type"] = "button";
+                tplBtn["id"] = "resetTplBtn";
+                tplBtn["caption"] = "OK";
+                tplBtn["rect"] = { { "x", 0 }, { "y", 0 }, { "w", 120 }, { "h", 32 } };
+                tplBtn["colors"] = {
+                    { "background", groupJson(designerFaceColors()) },
+                    { "border", groupJson(designerBorderColors()) },
+                    { "text", groupJson(designerTextColors()) },
+                    { "text-shadow", groupJson(designerShadowColors()) }
+                };
+                nlohmann::json tplRoot;
+                tplRoot["type"] = "panel";
+                tplRoot["id"] = "resetTplRoot";
+                tplRoot["rect"] = { { "x", 0 }, { "y", 0 }, { "w", 120 }, { "h", 120 } };
+                tplRoot["children"] = nlohmann::json::array({ tplBtn });
+                m_components["ResetTplComp"] = {
+                    { "props", nlohmann::json::object() },
+                    { "template", tplRoot }
+                };
+                const nlohmann::json oldTheme = m_theme;
+                m_theme = nlohmann::json::parse(
+                    R"({"styles":[{"selector":"button","declarations":{"background":"#112233"}}]})");
+                auto templateBtnHasColors = [](const nlohmann::json& j) {
+                    if (!j.is_object() || !j.contains("components") || !j["components"].is_object())
+                        return true;
+                    const auto& c = j["components"];
+                    if (!c.contains("ResetTplComp")) return true;
+                    const auto& r = c["ResetTplComp"].value("template", nlohmann::json::object());
+                    if (!r.contains("children") || !r["children"].is_array() || r["children"].empty())
+                        return true;
+                    return r["children"][0].contains("colors");
+                };
+                const nlohmann::json rt = serializeLayoutJson(true);
+                const nlohmann::json raw = serializeLayoutJson(false);
+                check(!templateBtnHasColors(rt) && templateBtnHasColors(raw),
+                      "theme: component template designer defaults stripped only in runtime layout");
+                syncToolboxComponents();
+                placeControl("ResetTplComp", 420.0f, 300.0f, false);
+                std::string cinstId;
+                for (auto& it : m_items)
+                    if (it.model && it.model->props.type == "ResetTplComp") cinstId = it.model->props.id;
+                ControlModel* cinst = findModel(cinstId);
+                check(!cinstId.empty() && cinst != nullptr, "reset: component instance fixture placed");
+                if (cinst) {
+                    cinst->props.extended["props"]["caption"] = "Changed";
+                    cinst->props.extended["parts"]["p1"] = { { "caption", "x" } };
+                    selectItem(cinstId);
+                    check(ResetSelectedDefaults(), "reset: component instance reset succeeds");
+                    ControlModel* cinst2 = findModel(cinstId);
+                    check(cinst2 && m_selectedId == cinstId &&
+                          cinst2->props.extended.contains("props") &&
+                          cinst2->props.extended["props"].is_object() &&
+                          cinst2->props.extended["props"].empty() &&
+                          !cinst2->props.extended.contains("parts"),
+                          "reset: component instance props/parts restored to defaults");
+                }
+                m_components.erase("ResetTplComp");
+                m_theme = oldTheme;
+            }
+            NewProject();
+        }
+
+        // 亮色主题视觉验收回归：TreeView 统一调色板、细滚动条/滑块配色、编辑框内边距、
+        // ColorPicker 关闭态无框+弹窗补主题、ComboBox 选中底色+下拉滚动条配色。
+        {
+            const bool wasLight = Palette::IsLight();
+            const std::filesystem::path assetDir =
+                std::filesystem::u8path(m_resourceRoot).parent_path();
+            std::string lightTheme, darkTheme;
+            const bool filesOk =
+                readTextFileRaw((assetDir / "designer_theme_light.json").u8string(), lightTheme) &&
+                readTextFileRaw((assetDir / "designer_theme.json").u8string(), darkTheme);
+            if (filesOk) {
+                auto sameColor = [](const UIColor& a, const UIColor& b) {
+                    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+                };
+                auto pumpUi = [&]() { m_ui->ProcessEvents(); m_ui->Update(0.016); };
+                const bool appliedLight = m_ui->ApplyTheme(lightTheme);
+                Palette::SetLight(true);
+                OnDesignerThemeChanged();
+                Control tvTool = m_ui->FindControl("tvToolbox");
+                Control tvProj = m_codeEditor.TreeHandle();
+                Control tvCtrl = m_ui->FindControl("tvTree");
+                Control tvEvMenu = m_ui->FindControl("evMenuTree");
+                auto treeColorsOk = [&](Control t) {
+                    return t.IsValid() &&
+                        sameColor(t.GetColor(PropertyNames::kTreeHover), Palette::PropTreeHover()) &&
+                        sameColor(t.GetColor(PropertyNames::kTreeSelected), Palette::PropTreeSelected()) &&
+                        sameColor(t.GetColor(PropertyNames::kText), Palette::PropTreeText());
+                };
+                const bool treePaletteOk = appliedLight && treeColorsOk(tvTool) &&
+                    treeColorsOk(tvProj) && treeColorsOk(tvCtrl) && treeColorsOk(tvEvMenu) &&
+                    m_propTree.IsValid() && treeColorsOk(m_propTree);
+                check(treePaletteOk,
+                      "theme-visual: all designer trees hover/selected/text unify with palette (light)");
+
+                Control eb = m_ui->CreateEditBox(2000, 2000, 120, 26);
+                bool ebPadOk = false;
+                if (eb.IsValid()) {
+                    eb.SetInt(PropertyNames::kFontSize, 18);
+                    Palette::ApplyThemeToDynamicControl(eb);
+                    float l = 0, t = 0, r = 0, b = 0;
+                    ebPadOk = eb.GetContentPadding(l, t, r, b) &&
+                              t == 0.0f && b == 0.0f && l > 0.0f;
+                }
+                check(ebPadOk, "theme-visual: edit-box content-padding vertical 0 (dynamic row 26px no clip)");
+                DialogFocus::destroyControl(eb);
+
+                auto embeddedBar = [&](Control host, const char* key) -> Control {
+                    if (!host.IsValid()) return Control();
+                    void* h = host.GetPtr(key);
+                    return h ? m_ui->FromHandle(static_cast<UIControlHandle>(h)) : Control();
+                };
+                const Control ceVBar = embeddedBar(m_codeEditor.EditAreaHandle(),
+                                                   PropertyNames::kScrollBarProp);
+                const bool sbThickOk = m_vScroll.IsValid() && m_hScroll.IsValid() &&
+                    m_vScroll.GetRect().w == ConstDef::kScrollbarThickness &&
+                    m_hScroll.GetRect().h == ConstDef::kScrollbarThickness &&
+                    ceVBar.IsValid() &&
+                    ceVBar.GetFloat(PropertyNames::kThickness) == ConstDef::kScrollbarThickness;
+                const UIColor thumb = m_vScroll.IsValid()
+                    ? m_vScroll.GetColor(PropertyNames::kThumb) : UIColor{};
+                const bool sbColorOk = m_vScroll.IsValid() &&
+                    sameColor(thumb, Palette::ScrollThumb()) &&
+                    !sameColor(thumb, Palette::PropSplitLine());
+                check(sbThickOk && sbColorOk,
+                      "theme-visual: designer scrollbar thickness 8px unified and thumb distinct from splitter");
+
+                // CR20261230001：NumericUpDown 箭头 7 色随亮色设计器主题生效
+                {
+                    Control nud = m_ui->CreateNumericUpDown(2100, 2000, 120, 30);
+                    bool nudOk = false;
+                    if (nud.IsValid()) {
+                        Palette::ApplyThemeToDynamicControl(nud);
+                        nudOk =
+                            sameColor(nud.GetColor(PropertyNames::kArrow),
+                                      UIColor{0x52, 0x62, 0x7A, 255}) &&
+                            sameColor(nud.GetColor(PropertyNames::kArrowHover),
+                                      UIColor{0x25, 0x63, 0xEB, 255}) &&
+                            sameColor(nud.GetColor(PropertyNames::kArrowPressed),
+                                      UIColor{0x1D, 0x4E, 0xD8, 255}) &&
+                            sameColor(nud.GetColor(PropertyNames::kArrowBg),
+                                      UIColor{0xEA, 0xF4, 0xFF, 255}) &&
+                            sameColor(nud.GetColor(PropertyNames::kArrowBgHover),
+                                      UIColor{0xDF, 0xF2, 0xFF, 255}) &&
+                            sameColor(nud.GetColor(PropertyNames::kArrowBgPressed),
+                                      UIColor{0xC9, 0xE8, 0xFF, 255}) &&
+                            sameColor(nud.GetColor(PropertyNames::kArrowSeparator),
+                                      UIColor{0xB9, 0xD9, 0xFA, 255});
+                    }
+                    check(nudOk,
+                          "theme-visual: numeric-up-down arrow 7 colors applied from light theme");
+                    DialogFocus::destroyControl(nud);
+                }
+
+                // 放在右侧属性面板区域，避开中央画布子视口对鼠标命中的拦截。
+                Control cp = DialogFocus::createTrackedColorPicker(m_ui, 1450, 480, 120, 26, "#11223344");
+                bool cpClosedOk = false, cpPopupOk = false;
+                if (cp.IsValid()) {
+                    Palette::ApplyThemeToDynamicControl(cp);
+                    cp.SetBool(PropertyNames::kVisible, 1);
+                    cpClosedOk = !cp.GetBool(PropertyNames::kBorderVisible) &&
+                        cp.GetBool(PropertyNames::kTransparent) &&
+                        sameColor(cp.GetColor(PropertyNames::kText), Palette::Text());
+                    pumpUi();
+                    m_ui->PushMouseButton(1, 1510, 493, true);
+                    m_ui->PushMouseButton(1, 1510, 493, false);
+                    pumpUi(); pumpUi();
+                    const bool opened = cp.GetBool(PropertyNames::kPopupVisible);
+                    auto countPopupDarkBg = [&]() {
+                        m_ui->Clear();
+                        m_ui->Render();
+                        const int W = 300, H = 430;
+                        std::vector<uint8_t> px((size_t)W * (size_t)H * 4, 0);
+                        int cw = 0, ch = 0;
+                        if (!m_ui->CaptureRect(1450.0f, 506.0f, (float)W, (float)H,
+                                               px.data(), &cw, &ch) || cw <= 0 || ch <= 0) return -1;
+                        int dark = 0;
+                        for (int i = 0; i + 2 < cw * ch * 4; i += 4) {
+                            if (px[i] >= 50 && px[i] <= 75 && px[i + 1] >= 50 && px[i + 1] <= 75 &&
+                                px[i + 2] >= 55 && px[i + 2] <= 85) ++dark;
+                        }
+                        return dark;
+                    };
+                    // CR20261230003：弹窗首次打开即由引擎应用当前主题（无需设计器轮询）
+                    const int darkAfter = opened ? countPopupDarkBg() : -1;
+                    cpPopupOk = opened && darkAfter == 0;
+                    m_ui->PushKey(0x1B, 0, true);
+                    m_ui->PushKey(0x1B, 0, false);
+                    pumpUi();
+                }
+                check(cpClosedOk && cpPopupOk,
+                      "theme-visual: color-picker closed frameless and popup themed on first open");
+                DialogFocus::destroyControl(cp);
+                pumpUi();
+
+                Control cb = Palette::CreateThemedComboBox(m_ui, 1450, 180, 160, 30);
+                bool cbOk = false;
+                if (cb.IsValid()) {
+                    Palette::ApplyThemeToDynamicControl(cb);
+                    cb.SetBool(PropertyNames::kEditable, false);
+                    for (int i = 0; i < 12; ++i)
+                        m_ui->ComboBoxAddItem(cb, "item" + std::to_string(i),
+                                              "v" + std::to_string(i), false);
+                    cb.SetInt(PropertyNames::kSelectedIndex, 1);
+                    const bool selBgOk = sameColor(cb.GetColor(PropertyNames::kItemSelected),
+                                                   Palette::PropTreeSelected());
+                    m_ui->PushMouseButton(1, 1530, 195, true);
+                    m_ui->PushMouseButton(1, 1530, 195, false);
+                    pumpUi(); pumpUi();
+                    // CR20261230002/30004：打开态下拉滚动条由引擎即时主题化（无需显式着色刷新）
+                    Control sb = embeddedBar(cb, PropertyNames::kListScrollBar);
+                    const bool sbOk = sb.IsValid() &&
+                        sameColor(sb.GetColor(PropertyNames::kTrack), Palette::ScrollTrack()) &&
+                        sameColor(sb.GetColor(PropertyNames::kThumb), Palette::ScrollThumb()) &&
+                        sb.GetFloat(PropertyNames::kThickness) == ConstDef::kScrollbarThickness;
+                    cbOk = selBgOk && sbOk;
+                    m_ui->PushKey(0x1B, 0, true);
+                    m_ui->PushKey(0x1B, 0, false);
+                    pumpUi();
+                }
+                check(cbOk,
+                      "theme-visual: combo-box selected bg readable and dropdown scrollbar themed 8px");
+                DialogFocus::destroyControl(cb);
+                pumpUi();
+
+                if (wasLight) {
+                    m_ui->ApplyTheme(lightTheme);
+                    Palette::SetLight(true);
+                } else {
+                    m_ui->ApplyTheme(darkTheme);
+                    Palette::SetLight(false);
+                }
+                OnDesignerThemeChanged();
+                pumpUi();
+            }
+        }
+
+        // CR20261230002 D7：通用内嵌滚动条部件行/颜色读回/单对象导出/重载回归
+        {
+            const auto savedGroups = m_collapsedGroups;
+            NewProject();
+            m_collapsedGroups.insert(u8"内嵌滚动条");
+            SetCanvasSize(800.0f, 600.0f);
+            check(findPartType("part-scroll-bar") == nullptr,
+                  "d7: part-scroll-bar excluded from component part catalog");
+            placeControl("tTree", 140.0f, 150.0f, false);
+            std::string treeId;
+            for (auto& it : m_items)
+                if (it.model && it.model->props.type == "tree-view") treeId = it.model->props.id;
+            check(!treeId.empty(), "d7: tree fixture placed");
+            if (!treeId.empty()) {
+                PlacedControl* pc = placedById(treeId);
+                auto barOf = [&](const char* key) -> Control {
+                    if (!pc || !pc->ctl.IsValid()) return Control();
+                    void* h = pc->ctl.GetPtr(key);
+                    return h ? m_viewport->FromHandle(static_cast<UIControlHandle>(h)) : Control();
+                };
+                auto rowOf = [&](const std::string& key) -> Control {
+                    auto it = m_rowPool.find(key);
+                    return it != m_rowPool.end() ? it->second : Control();
+                };
+                selectItem(treeId);
+                check(m_collapsedGroups.count(u8"内嵌滚动条") != 0 &&
+                      m_rowPoolUsed.count("emb:nud:scroll-bar:thickness") == 0,
+                      "d7: embedded scroll-bar collapsed group hides rows");
+                m_collapsedGroups.erase(u8"内嵌滚动条");
+                m_rowsBuiltSig.clear();
+                rebuildDynamicRows();
+                Control nh = rowOf("emb:nud:scroll-bar:thickness");
+                Control tc = rowOf("emb:color:scroll-bar:track");
+                Control th = rowOf("emb:color:scroll-bar:thumb");
+                Control thv = rowOf("emb:color:scroll-bar:thumb-hover");
+                Control thp = rowOf("emb:color:scroll-bar:thumb-pressed");
+                Control htc = rowOf("emb:color:h-scroll-bar:track");
+                Control htp = rowOf("emb:color:h-scroll-bar:thumb-pressed");
+                check(nh.IsValid() && tc.IsValid() && th.IsValid() && thv.IsValid() &&
+                          thp.IsValid() && htc.IsValid() && htp.IsValid() &&
+                          !rowOf("emb:nud:h-scroll-bar:thickness").IsValid(),
+                      "d7: embedded scroll-bar rows generated (thickness + 4 colors; h 4 colors only)");
+                check(nh.IsValid() &&
+                          nh.GetType() == PropertyNames::kControlTypeNumericUpDown &&
+                          tc.IsValid() &&
+                          tc.GetType() == PropertyNames::kControlTypeColorPicker,
+                      "d7: embedded field row types (numeric-up-down/color-picker)");
+                Control vbar = barOf(PropertyNames::kScrollBarProp);
+                Control hbar = barOf(PropertyNames::kHScrollBarProp);
+                check(vbar.IsValid() && hbar.IsValid(), "d7: tree managed bars reachable via GetPtr");
+                if (tc.IsValid() && vbar.IsValid()) {
+                    check(tc.GetString(PropertyNames::kColor) ==
+                              uiColorHex(vbar.GetColor(PropertyNames::kTrack)),
+                          "d7: color row initial readback matches live bar");
+                }
+                if (nh.IsValid()) {
+                    nh.SetFloat(PropertyNames::kValue, 10.0f);
+                    ControlModel* mm = findModel(treeId);
+                    Control vb = barOf(PropertyNames::kScrollBarProp);
+                    check(mm && mm->props.extended.contains("scroll-bar") &&
+                              mm->props.extended["scroll-bar"].is_object() &&
+                              mm->props.extended["scroll-bar"].value("thickness", 0.0f) == 10.0f &&
+                              vb.IsValid() && vb.GetFloat(PropertyNames::kThickness) == 10.0f,
+                          "d7: thickness row writes model and live bar");
+                }
+                if (ControlModel* mm = findModel(treeId)) {
+                    mm->props.extended["scroll-bar"]["track"] = "#11223344";
+                    mm->props.extended["scroll-bar"]["thumb"] = "#55667788";
+                    mm->props.extended["scroll-bar"]["thumb-hover"] = "#99AABBCC";
+                    mm->props.extended["scroll-bar"]["thumb-pressed"] = "#DDEEFF11";
+                    mm->props.extended["h-scroll-bar"] = {
+                        { "track", "#10203040" }, { "thumb", "#50607080" },
+                        { "thumb-hover", "#90A0B0C0" },
+                        { "thumb-pressed", "#D0E0F000" } };
+                }
+                applyModelToEngine(*pc);
+                Control vbar2 = barOf(PropertyNames::kScrollBarProp);
+                Control hbar2 = barOf(PropertyNames::kHScrollBarProp);
+                check(vbar2.IsValid() && hbar2.IsValid() &&
+                          uiColorHex(vbar2.GetColor(PropertyNames::kTrack)) == "#11223344" &&
+                          uiColorHex(vbar2.GetColor(PropertyNames::kThumb)) == "#55667788" &&
+                          uiColorHex(vbar2.GetColor(PropertyNames::kThumbHover)) == "#99AABBCC" &&
+                          uiColorHex(vbar2.GetColor(PropertyNames::kThumbPressed)) == "#DDEEFF11" &&
+                          uiColorHex(hbar2.GetColor(PropertyNames::kTrack)) == "#10203040" &&
+                          uiColorHex(hbar2.GetColor(PropertyNames::kThumb)) == "#50607080" &&
+                          uiColorHex(hbar2.GetColor(PropertyNames::kThumbHover)) == "#90A0B0C0" &&
+                          uiColorHex(hbar2.GetColor(PropertyNames::kThumbPressed)) == "#D0E0F000" &&
+                          vbar2.GetFloat(PropertyNames::kThickness) == 10.0f,
+                      "d7: applyModelToEngine replays embedded bar thickness/colors");
+                m_rowsBuiltSig.clear();
+                rebuildDynamicRows();
+                Control tc2 = rowOf("emb:color:scroll-bar:track");
+                Control thp2 = rowOf("emb:color:h-scroll-bar:thumb-pressed");
+                check(tc2.IsValid() && tc2.GetString(PropertyNames::kColor) == "#11223344" &&
+                          thp2.IsValid() &&
+                          thp2.GetString(PropertyNames::kColor) == "#D0E0F000",
+                      "d7: embedded color rows read back explicit model colors");
+                const nlohmann::json exported = serializeLayoutJson();
+                const nlohmann::json* treeNode = nullptr;
+                if (exported.contains("controls") && exported["controls"].is_array())
+                    for (const auto& node : exported["controls"])
+                        if (node.is_object() &&
+                            node.value("id", std::string()) == treeId) {
+                            treeNode = &node;
+                            break;
+                        }
+                const bool singleBarOk = treeNode && treeNode->contains("scroll-bar") &&
+                    (*treeNode)["scroll-bar"].is_object() &&
+                    (*treeNode)["scroll-bar"].size() == 5 &&
+                    (*treeNode)["scroll-bar"].value("thickness", 0.0f) == 10.0f &&
+                    (*treeNode)["scroll-bar"].value("track", std::string()) == "#11223344" &&
+                    (*treeNode)["scroll-bar"].value("thumb", std::string()) == "#55667788" &&
+                    (*treeNode)["scroll-bar"].value("thumb-hover", std::string()) == "#99AABBCC" &&
+                    (*treeNode)["scroll-bar"].value("thumb-pressed", std::string()) == "#DDEEFF11" &&
+                    treeNode->contains("h-scroll-bar") &&
+                    (*treeNode)["h-scroll-bar"].is_object() &&
+                    (*treeNode)["h-scroll-bar"].size() == 4 &&
+                    (*treeNode)["h-scroll-bar"].value("track", std::string()) == "#10203040" &&
+                    (*treeNode)["h-scroll-bar"].value("thumb-pressed", std::string()) == "#D0E0F000" &&
+                    exported.dump().find("scrollbar-thickness") == std::string::npos;
+                check(singleBarOk,
+                      "d7: export writes single embedded scroll-bar object (thickness + 4 colors)");
+                const std::string d7Path = dir + "/selftest_cr30002_d7.csd";
+                check(SaveProject(d7Path), "d7: save project");
+                NewProject();
+                check(OpenProject(d7Path), "d7: reopen project");
+                ControlModel* rm = findModel(treeId);
+                PlacedControl* rpc = placedById(treeId);
+                Control rv, rh;
+                if (rpc && rpc->ctl.IsValid()) {
+                    if (void* h = rpc->ctl.GetPtr(PropertyNames::kScrollBarProp))
+                        rv = m_viewport->FromHandle(static_cast<UIControlHandle>(h));
+                    if (void* h = rpc->ctl.GetPtr(PropertyNames::kHScrollBarProp))
+                        rh = m_viewport->FromHandle(static_cast<UIControlHandle>(h));
+                }
+                check(rm && rm->props.extended.contains("scroll-bar") &&
+                          rm->props.extended.contains("h-scroll-bar") &&
+                          rm->props.extended["scroll-bar"].value("thickness", 0.0f) == 10.0f &&
+                          rm->props.extended["scroll-bar"].value("track", std::string()) ==
+                              "#11223344" &&
+                          rm->props.extended["h-scroll-bar"].value("thumb-pressed",
+                              std::string()) == "#D0E0F000" &&
+                          rv.IsValid() && rh.IsValid() &&
+                          rv.GetFloat(PropertyNames::kThickness) == 10.0f &&
+                          uiColorHex(rv.GetColor(PropertyNames::kTrack)) == "#11223344" &&
+                          uiColorHex(rh.GetColor(PropertyNames::kThumbPressed)) == "#D0E0F000",
+                      "d7: reload restores model and replays embedded scroll-bar to engine");
+                selectItem(treeId);
+                const bool resetOk = ResetSelectedDefaults();
+                ControlModel* rmReset = findModel(treeId);
+                check(resetOk && rmReset &&
+                          !rmReset->props.extended.contains("scroll-bar") &&
+                          !rmReset->props.extended.contains("h-scroll-bar"),
+                      "d7: reset defaults clears embedded scroll-bar overrides");
+            }
+            m_collapsedGroups = savedGroups;
             NewProject();
         }
 
@@ -30920,6 +31828,8 @@ void CanvasPane::ensureEventList() {
     m_ui->ListViewAddColumn(m_evList, u8"handler", 160);
     m_ui->ListViewAddColumn(m_evList, u8"操作", 100);
     m_evHost.AddChild(m_evList);
+    Palette::ApplyThemeToDynamicControl(m_evList);
+    Palette::ConfigureDesignerScrollBars(m_ui, m_evList);
 }
 
 // 菜单事件树：menu-bar 选中时懒创建；节点 id=menu:<原始下标路径>，separator 不建节点
@@ -30928,6 +31838,7 @@ void CanvasPane::ensureMenuEventTree() {
     if (!m_evMenuTree.IsValid()) m_evMenuTree = m_ui->FindControl("evMenuTree");
     if (m_evMenuTree.IsValid()) {
         // 静态树已在 tabEvent 的 v-flow 中，位置稳定；每次菜单模式重设回调即可。
+        applyDesignerTreePalette(m_evMenuTree, m_ui);
         m_evMenuTree.SetFloat(PropertyNames::kRowHeight, 28.0f);
         m_evMenuTree.SetString(PropertyNames::kFont, "HarmonyOS_Sans_SC_Regular");
         m_evMenuTree.SetInt(PropertyNames::kFontSize, 18);
@@ -30956,6 +31867,9 @@ void CanvasPane::ensureMenuEventTree() {
     if (!m_evMenuTree.IsValid()) return;
     m_evMenuTree.SetFloat(PropertyNames::kRowHeight, 28.0f);
     m_evHost.AddChild(m_evMenuTree);
+    Palette::ApplyThemeToDynamicControl(m_evMenuTree);
+    applyDesignerTreePalette(m_evMenuTree, m_ui);
+    Palette::ConfigureDesignerScrollBars(m_ui, m_evMenuTree);
     m_evMenuTree.SetCallback(PropertyNames::kEventSelect, [this](const Event& e) {
         if (m_evMenuSync) return;
         const std::string id = e.GetNodeId();
@@ -31342,7 +32256,10 @@ void CanvasPane::SetEventPanel(Control typeCombo, Control handlerEdit, Control s
     m_evErr = errLabel;
     m_evHost = listHost;
     m_evMenuTree = m_ui->FindControl("evMenuTree");   // 静态树：v-flow 固定顺序，避免 resize 跳动
-    if (m_evMenuTree.IsValid()) m_evMenuTree.SetBool(PropertyNames::kVisible, false);
+    if (m_evMenuTree.IsValid()) {
+        applyDesignerTreePalette(m_evMenuTree, m_ui);
+        m_evMenuTree.SetBool(PropertyNames::kVisible, false);
+    }
     m_evCode = m_ui->FindControl("ev_code");
     if (m_evCode.IsValid()) m_evCode.SetBool(PropertyNames::kVisible, false);
     m_evDel = m_ui->FindControl("ev_del");
@@ -31687,27 +32604,30 @@ void CanvasPane::refreshEventPanel() {
             if (panel.IsValid()) {
                 panel.SetBool(PropertyNames::kBorderVisible, false);
                 panel.SetBool(PropertyNames::kTransparent, true);
+                Control codeBtn, delBtn;
                 if (hasCode) {
-                    Control code = m_ui->CreateButton(u8"代码", 0, 1, btnW, 28);
-                    if (code.IsValid()) {
-                        code.SetCallback(PropertyNames::kEventClick, [this, hname](const Event&) {
+                    codeBtn = m_ui->CreateButton(u8"代码", 0, 1, btnW, 28);
+                    if (codeBtn.IsValid()) {
+                        codeBtn.SetCallback(PropertyNames::kEventClick, [this, hname](const Event&) {
                             ShowHandlerCodeDialog(hname);
                         });
-                        panel.AddChild(code);
+                        panel.AddChild(codeBtn);
                     }
                 }
-                Control del = m_ui->CreateButton(u8"删除", hasCode ? (btnW + gap) : 0, 1, btnW, 28);
-                if (del.IsValid()) {
-                    del.SetCallback(PropertyNames::kEventClick, [this, cid, json](const Event&) {
+                delBtn = m_ui->CreateButton(u8"删除", hasCode ? (btnW + gap) : 0, 1, btnW, 28);
+                if (delBtn.IsValid()) {
+                    delBtn.SetCallback(PropertyNames::kEventClick, [this, cid, json](const Event&) {
                         if (removeEventBinding(cid, json)) {
                             refreshEventPanel();
                         }
                     });
-                    panel.AddChild(del);
+                    panel.AddChild(delBtn);
                 }
                 m_ui->RemoveChild(m_ui->Root(), panel);
                 m_ui->ListViewSetCellControl(m_evList, m_evListRows, 3, panel,
                                              UI_LIST_CELL_LAYOUT_FILL);
+                Palette::ApplyThemeToDynamicControl(codeBtn);
+                Palette::ApplyThemeToDynamicControl(delBtn);
             }
             ++m_evListRows;
         }
@@ -31740,6 +32660,8 @@ void CanvasPane::refreshEventPanel() {
                 m_ui->RemoveChild(m_ui->Root(), panel);
                 m_ui->ListViewSetCellControl(m_evList, m_evListRows, 3, panel,
                                              UI_LIST_CELL_LAYOUT_FILL);
+                Palette::ApplyThemeToDynamicControl(code);
+                Palette::ApplyThemeToDynamicControl(del);
             }
             ++m_evListRows;
         }
@@ -31809,6 +32731,7 @@ void CanvasPane::deleteSelected() {
 void CanvasPane::SetToolboxTree(Control tree) {
     m_toolboxTree = tree;
     if (!m_toolboxTree.IsValid()) return;
+    applyDesignerTreePalette(m_toolboxTree, m_ui);
     m_toolboxTree.SetCallback(PropertyNames::kEventSelect, [this](const Event& e) {
         if (m_toolboxSearchSelecting) return;   // F1.3：搜索定位高亮不布防放置候选 ✗
         const std::string id = e.GetNodeId();
@@ -31896,6 +32819,7 @@ void ThemeVariablesDialog::EnsureCreated() {
         DialogStyle::styleInput(m_list, DialogStyle::kLargeFontSize);
         m_ui->ListViewAddColumn(m_list, u8"变量 / 值", 280);
         m_dlg.AddChild(m_list);
+        Palette::ConfigureDesignerScrollBars(m_ui, m_list);
         auto pick = [this]() {
             if (m_loading) return;
             const int idx = m_list.GetInt(PropertyNames::kSelectedIndex);
@@ -31984,7 +32908,7 @@ void ThemeVariablesDialog::EnsureCreated() {
     if (m_status.IsValid()) {
         m_dlg.AddChild(m_status);
         DialogStyle::styleLabel(m_status, DialogStyle::kLargeFontSize);
-        m_status.SetColor(PropertyNames::kText, UIColor{ 0xFF, 0x90, 0x90, 0xFF });
+        m_status.SetColor(PropertyNames::kText, Palette::ErrorText());
     }
     label(u8"变量值用于 var(--name)，可以是颜色/数字/长度/字符串", 330, 200, 290);
 }
@@ -32233,7 +33157,7 @@ Control ThemeManagerDialog::MakeEdit(float x, float y, float w, const std::strin
 Control ThemeManagerDialog::MakeCombo(
     float x, float y, float w,
     const std::vector<std::pair<std::string, std::string>>& items) {
-    Control c = m_ui->CreateComboBox(x, y, w, 30);
+    Control c = Palette::CreateThemedComboBox(m_ui, x, y, w, 30);
     if (c.IsValid()) {
         c.SetBool(PropertyNames::kEditable, true);
         DialogStyle::styleInput(c, DialogStyle::kLargeFontSize);
@@ -32266,6 +33190,7 @@ void ThemeManagerDialog::EnsureCreated() {
         m_ui->ListViewAddColumn(m_ruleList, u8"选择器", 420);
         m_ui->ListViewAddColumn(m_ruleList, u8"声明", 120);
         m_dlg.AddChild(m_ruleList);
+        Palette::ConfigureDesignerScrollBars(m_ui, m_ruleList);
         m_ruleList.SetCallback(PropertyNames::kEventListSelectionChanged, [this](const Event&) {
             if (m_loading) return;
             const int idx = m_ruleList.GetInt(PropertyNames::kSelectedIndex);
@@ -32304,7 +33229,7 @@ void ThemeManagerDialog::EnsureCreated() {
         return c;
     };
     MakeLabel(u8"作用域", 12, 12, 60);
-    m_variantCombo = m_ui->CreateComboBox(70, 12, 160, 30);
+    m_variantCombo = Palette::CreateThemedComboBox(m_ui, 70, 12, 160, 30);
     if (m_variantCombo.IsValid()) {
         addInput(m_variantCombo);
         m_variantCombo.SetCallback(PropertyNames::kEventSelectionChanged, [this](const Event&) {
@@ -32422,7 +33347,7 @@ void ThemeManagerDialog::EnsureCreated() {
         m_dlg.AddChild(m_shadowOn);
     }
     MakeLabel(u8"字体", 12, 192, 80);
-    m_font = m_ui->CreateComboBox(100, 192, 300, 30);
+    m_font = Palette::CreateThemedComboBox(m_ui, 100, 192, 300, 30);
     if (m_font.IsValid()) {
         m_fonts = UICornerstone::UICornerstone::GetFontNames();
         for (const auto& f : m_fonts) m_ui->ComboBoxAddItem(m_font, f, f);
@@ -32638,7 +33563,7 @@ void ThemeManagerDialog::EnsureCreated() {
     if (m_status.IsValid()) {
         m_dlg.AddChild(m_status);
         DialogStyle::styleLabel(m_status, DialogStyle::kLargeFontSize);
-        m_status.SetColor(PropertyNames::kText, UIColor{ 0xFF, 0x90, 0x90, 0xFF });
+        m_status.SetColor(PropertyNames::kText, Palette::ErrorText());
     }
     for (Control* c : { &m_add, &m_del, &m_assign, &m_varsBtn, &m_scopeAddMedia, &m_scopeAddContainer, &m_apply, &m_cancel })
         if (c->IsValid()) DialogStyle::styleButton(*c, DialogStyle::kLargeFontSize);
@@ -33800,6 +34725,199 @@ std::string makeComponentMapBase(const std::string& prefix, const std::string& c
 
 std::string CanvasPane::ProjectThemeText() const {
     return m_theme.is_object() ? m_theme.dump() : std::string("{}");
+}
+
+// 重置默认值：清除显式外观覆盖（颜色/字体/阴影/圆角/内边距/控件专有外观），
+// 恢复该类型的设计态默认样式；组件实例清空实例属性覆盖（回到模板/声明默认）。
+static void resetModelAppearanceToDefaults(ControlModel& model) {
+    static const char* kStyleKeys[] = {
+        "colors",
+        "font", "font-size", "font-style", "font-family", "font-file", "font-resource",
+        "line-height", "line-spacing-ratio", "alignment",
+        "shadow", "shadow-offset-x", "shadow-offset-y", "shadow-color",
+        "shadow-blur", "shadow-radius", "shadow-spread",
+        "text-shadow", "text-shadow-blur", "box-shadow",
+        "border", "border-visible", "border-color", "border-width", "corner-radius",
+        "border-radius", "content-padding", "padding",
+        "background", "background-color", "text-color",
+        "hover-background-color", "selected-background-color",
+        "tab-background", "tab-hover-background", "tab-selected-background",
+        "tab-content-background", "tab-scrollbar-thumb-color",
+        "selected-text", "page-background",
+        "check-color", "cross-color", "indeterminate-color", "box-border-color",
+        "header-background", "header-text", "header-shadow",
+        "header-shadow-offset-x", "header-shadow-offset-y",
+        "closed-text-color", "closed-font-size", "closed-swatch-size",
+        "gutter-background", "gutter-text-color", "gutter-border-color",
+        "current-line-background", "selection-background",
+        "fill", "stroke", "line-width", "radius", "ring-width",
+        "popup-bg", "transparent",
+    };
+    auto& ex = model.props.extended;
+    const std::string type = model.props.type;
+    auto stripStyle = [&](nlohmann::json& obj) {
+        if (!obj.is_object()) return;
+        for (const char* k : kStyleKeys) obj.erase(k);
+    };
+    stripStyle(ex);
+    // 内嵌 Label / Dialog 按钮对象：只清外观键，保留 text/visible/rect 等内容与结构键
+    for (const char* nestedKey : { "caption-label", "title-label", "close-button",
+                                   "confirm-button", "cancel-button" }) {
+        auto it = ex.find(nestedKey);
+        if (it == ex.end() || !it->is_object()) continue;
+        stripStyle(*it);
+        if (it->empty()) ex.erase(it);
+    }
+    // CR20261230002 D7：宿主内嵌滚动条部件对象（thickness+4 色）整体为外观覆盖，重置时移除
+    for (const char* nestedKey : { "scroll-bar", "h-scroll-bar", "list-scroll-bar" })
+        ex.erase(nestedKey);
+    auto eraseIfString = [&](const char* k) {
+        auto it = ex.find(k);
+        if (it != ex.end() && it->is_string()) ex.erase(it);
+    };
+    // 颜色键允许字符串或 {r,g,b,a} 对象形态，重置时两种形态均清除
+    auto eraseColorOverride = [&](const char* k) {
+        auto it = ex.find(k);
+        if (it != ex.end() && (it->is_string() || it->is_object())) ex.erase(it);
+    };
+    // 控件专有外观键按类型精确处理，避免误删行为/结构配置
+    if (type == "tree-view" || type == "status-bar" || type == "slider") eraseColorOverride("hover");
+    if (type == "tree-view") eraseColorOverride("selected");
+    if (type == "progress-bar") eraseColorOverride("progress");
+    if (type == "numeric-up-down") {
+        for (const char* k : { "arrow", "arrow-hover", "arrow-pressed",
+                               "arrow-bg", "arrow-bg-hover", "arrow-bg-pressed",
+                               "arrow-separator" })
+            eraseColorOverride(k);
+    }
+    if (type == "win-frame") {
+        eraseColorOverride("bg");
+        eraseColorOverride("title-text");
+        ex.erase("title-bar");   // {bg: color}
+    }
+    if (type == "slider") {
+        for (const char* k : { "color", "label", "track-fill", "thumb-border", "thumb-hover" })
+            eraseColorOverride(k);
+        for (const char* k : { "track", "thumb", "tick" }) eraseIfString(k);
+        // 对象形态只清颜色子键，保留 thickness/size/shape/interval/length 等结构配置
+        if (ex.contains("track") && ex["track"].is_object()) {
+            ex["track"].erase("color");
+            ex["track"].erase("fill");
+        }
+        if (ex.contains("thumb") && ex["thumb"].is_object()) {
+            ex["thumb"].erase("color");
+            ex["thumb"].erase("border");
+            ex["thumb"].erase("hover");
+        }
+        if (ex.contains("tick") && ex["tick"].is_object())
+            ex["tick"].erase("color");
+    }
+    if (type == "scroll-bar") {
+        for (const char* k : { "track", "thumb", "thumb-hover", "thumb-pressed" })
+            eraseColorOverride(k);
+    }
+    // Shape 多图元：清理每个图元的显式外观，保留 shape/rect/points 等结构
+    if (type == "shape" && ex.contains("primitives") &&
+        ex["primitives"].is_array()) {
+        for (auto& p : ex["primitives"]) {
+            if (!p.is_object()) continue;
+            for (const char* k : { "fill", "stroke", "line-width", "radius", "ring-width" })
+                p.erase(k);
+        }
+    }
+    const std::string tb = toolboxIdOf(model.props.type);
+    if (tb == "tBtn") {
+        recordModelColors(model, "background", designerFaceColors());
+        recordModelColors(model, "border", designerBorderColors());
+        recordModelColors(model, "text", designerTextColors());
+        recordModelColors(model, "text-shadow", designerShadowColors());
+    } else if (tb == "tTabs") {
+        recordModelColors(model, "text", designerTabTextColors());
+        recordModelColors(model, "background", designerFaceColors());
+        recordModelColors(model, "border", designerBorderColors());
+    } else if (tb == "tLabel" || tb == "tCheck" || tb == "tNum" || tb == "tCombo") {
+        recordModelColors(model, "text", designerTextColors());
+        if (tb == "tCheck") model.props.extended["border-visible"] = false;
+        if (tb == "tLabel") model.props.extended["font-size"] = 14.0f;   // 与放置时 CreateLabel(14) 一致
+    }
+}
+
+bool CanvasPane::ResetSelectedDefaults() {
+    if (!m_viewport) return false;
+    if (m_slotPropEditActive) {
+        setStatusHint(u8"槽属性编辑中：请先结束槽属性编辑再重置默认值");
+        return false;
+    }
+    std::vector<std::string> ids = m_selIds;
+    if (ids.empty() && !m_selectedId.empty()) ids.push_back(m_selectedId);
+    if (ids.empty()) {
+        setStatusHint(u8"请先选中一个控件，再重置默认值");
+        return false;
+    }
+    const std::string primary = m_selectedId;
+    const nlohmann::json beforeLayout = serializeLayoutJson(false);
+    bool any = false;
+    bool compReset = false;
+    for (const auto& id : ids) {
+        ControlModel* m = findModel(id);
+        if (!m) continue;
+        any = true;
+        if (isComponentType(m->props.type)) {
+            m->props.extended["props"] = nlohmann::json::object();
+            m->props.extended.erase("parts");   // 实例部件覆盖同样回退模板默认
+            compReset = true;
+        }
+        resetModelAppearanceToDefaults(*m);
+    }
+    if (!any) {
+        setStatusHint(u8"当前没有可重置的选中控件");
+        return false;
+    }
+    const nlohmann::json layout = serializeLayoutJson(false);
+    if (!buildFromLayoutJson(layout, false)) {
+        buildFromLayoutJson(beforeLayout, false);   // 回滚已修改的内存模型
+        m_rowsBuiltSig.clear();
+        std::vector<std::string> restored;
+        for (const auto& id : ids)
+            if (id != primary && findModel(id)) restored.push_back(id);
+        if (!primary.empty() && findModel(primary)) restored.push_back(primary);
+        if (!restored.empty()) setSelection(restored);
+        setStatusHint(u8"重置默认值失败：无法重建画布");
+        return false;
+    }
+    m_rowsBuiltSig.clear();   // 属性行动态句柄随控件重建——强制刷新
+    std::vector<std::string> restored;
+    for (const auto& id : ids)
+        if (id != primary && findModel(id)) restored.push_back(id);
+    if (!primary.empty() && findModel(primary)) restored.push_back(primary);
+    if (!restored.empty()) setSelection(restored);
+    commitUndo("reset-defaults");
+    setStatusHint(compReset ? u8"已重置组件实例属性和外观为默认值"
+                            : u8"已重置选中控件外观为默认值（预览/导出将重新应用主题）");
+    return true;
+}
+
+void CanvasPane::OnDesignerThemeChanged() {
+    if (m_propSplit.IsValid()) {
+        m_propSplit.SetColor(PropertyNames::kLine, Palette::PropSplitLine());
+        m_propSplit.SetColor(PropertyNames::kLineHover, Palette::PropSplitHover());
+        m_propSplit.SetColor(PropertyNames::kLineDrag, Palette::PropSplitDrag());
+    }
+    if (m_propTree.IsValid()) {
+        applyDesignerTreePalette(m_propTree, m_ui);
+    }
+    applyDesignerTreePalette(m_toolboxTree, m_ui);
+    applyDesignerTreePalette(m_canvasTree, m_ui);
+    applyDesignerTreePalette(m_evMenuTree, m_ui);
+    if (m_compBar.IsValid()) {
+        m_compBar.SetColor(PropertyNames::kBackground, Palette::CompBarBg());
+        if (m_compBarLabel.IsValid())
+            m_compBarLabel.SetColor(PropertyNames::kText, Palette::CompBarText());
+    }
+    m_codeEditor.RefreshThemePalette();
+    m_rowsBuiltSig.clear();
+    m_pendingPropRowsRebuild = true;   // 动态属性行/树内编辑器在下一 tick 按新调色板重建
+    fillPropertyPanel();               // 固定行回填
 }
 
 bool CanvasPane::ApplyThemeFile(const std::string& path) {
@@ -35142,12 +36260,12 @@ void CanvasPane::ShowSlotManagerDialog() {
         m_slotDlg.SetBool(PropertyNames::kCloseOnEsc, 0);
         // 统一 18 号字、36px 行高；左列标签 88px，字段从 x=112 起对齐
         auto label = m_ui->CreateLabel(u8"槽目标", 18.0f, 16, 16, 88, 36);
-        m_slotTargetCombo = m_ui->CreateComboBox(112, 16, 632, 36);
+        m_slotTargetCombo = Palette::CreateThemedComboBox(m_ui, 112, 16, 632, 36);
         m_slotHint = m_ui->CreateLabel(u8"", 18.0f, 112, 60, 632, 26);
         auto kindLabel = m_ui->CreateLabel(u8"槽位类型", 18.0f, 16, 98, 88, 36);
-        m_slotKindCombo = m_ui->CreateComboBox(112, 98, 200, 36);
+        m_slotKindCombo = Palette::CreateThemedComboBox(m_ui, 112, 98, 200, 36);
         auto typeLabel = m_ui->CreateLabel(u8"新建类型", 18.0f, 324, 98, 88, 36);
-        m_slotTypeCombo = m_ui->CreateComboBox(420, 98, 200, 36);
+        m_slotTypeCombo = Palette::CreateThemedComboBox(m_ui, 420, 98, 200, 36);
         m_slotCellHint = m_ui->CreateLabel(u8"行/列(0起)", 18.0f, 16, 146, 88, 36);
         m_slotCellRow = m_ui->CreateNumericUpDown(112, 146, 200, 36);
         m_slotCellCol = m_ui->CreateNumericUpDown(324, 146, 200, 36);
@@ -36576,14 +37694,14 @@ void CanvasPane::ensureCompBar() {
     if (m_compBar.IsValid() || !m_ui) return;
     m_compBar = m_ui->CreatePanel(0, 0, 100, 36);
     if (!m_compBar.IsValid()) return;
-    m_compBar.SetColor(PropertyNames::kBackground, UIColor{ 0x22, 0x26, 0x2E, 0xFF });
+    m_compBar.SetColor(PropertyNames::kBackground, Palette::CompBarBg());
     m_compBarLabel = m_ui->CreateLabel(u8"", 15.0f, 8, 6, 300, 24);
     m_compBarParts = m_ui->CreateButton(u8"组件部件…", 316, 4, 110, 28);
     m_compBarProps = m_ui->CreateButton(u8"组件属性…", 434, 4, 110, 28);
     m_compBarExit = m_ui->CreateButton(u8"返回画布", 552, 4, 110, 28);
     if (m_compBarLabel.IsValid()) {
         m_compBarLabel.SetBool(PropertyNames::kVisible, 1);
-        m_compBarLabel.SetColor(PropertyNames::kText, UIColor{ 0x8F, 0xC8, 0xFF, 0xFF });
+        m_compBarLabel.SetColor(PropertyNames::kText, Palette::CompBarText());
         m_compBar.AddChild(m_compBarLabel);
     }
     if (m_compBarParts.IsValid()) {
@@ -36591,18 +37709,21 @@ void CanvasPane::ensureCompBar() {
             ShowComponentPartsDialog();
         });
         m_compBar.AddChild(m_compBarParts);
+        Palette::ApplyThemeToDynamicControl(m_compBarParts);
     }
     if (m_compBarProps.IsValid()) {
         m_compBarProps.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
             ShowComponentPropsDialog();
         });
         m_compBar.AddChild(m_compBarProps);
+        Palette::ApplyThemeToDynamicControl(m_compBarProps);
     }
     if (m_compBarExit.IsValid()) {
         m_compBarExit.SetCallback(PropertyNames::kEventClick, [this](const Event&) {
             m_pendingExitComponent = 1;   // 延迟到 tick（按钮回调内重建画布 ✗）
         });
         m_compBar.AddChild(m_compBarExit);
+        Palette::ApplyThemeToDynamicControl(m_compBarExit);
     }
     m_compBar.SetBool(PropertyNames::kVisible, 0);
 }
@@ -37078,7 +38199,7 @@ void CanvasPane::ShowComponentPartsDialog() {
             if (lb.IsValid()) m_compPartsDlg.AddChild(lb);
         };
         addLabel(u8"目标子控件", 20, 19, 130);
-        m_compPartsChild = m_ui->CreateComboBox(150, 17, 430, 30);
+        m_compPartsChild = Palette::CreateThemedComboBox(m_ui, 150, 17, 430, 30);
         DialogStyle::styleInput(m_compPartsChild);
         if (m_compPartsChild.IsValid()) m_compPartsDlg.AddChild(m_compPartsChild);
         addLabel(u8"部件名称", 20, 58, 130);
@@ -37118,6 +38239,7 @@ void CanvasPane::ShowComponentPartsDialog() {
             m_ui->ListViewAddColumn(m_compPartsList, u8"目标控件", 160);
             m_ui->ListViewAddColumn(m_compPartsList, u8"状态", 240);
             m_compPartsDlg.AddChild(m_compPartsList);
+            Palette::ConfigureDesignerScrollBars(m_ui, m_compPartsList);
         }
         m_compPartsListRows = 0;
         m_compPartsSaveBtn = m_ui->CreateButton(u8"保存部件", 20, 660, 120, 30);
@@ -38025,6 +39147,7 @@ void CanvasPane::ShowGenerateComponentMapDialog(const std::vector<std::string>& 
             m_mapPreview.SetBool(PropertyNames::kReadOnly, 1);
             m_mapPreview.SetBool(PropertyNames::kAutoScroll, 1);
             m_mapDlg.AddChild(m_mapPreview);
+            Palette::ConfigureDesignerScrollBars(m_ui, m_mapPreview);
             DialogFocus::registerDialogInputs(m_mapDlg, { m_mapPreview });
         }
         m_mapDlg.SetCallback(PropertyNames::kEventClose, [this](const Event& e) {

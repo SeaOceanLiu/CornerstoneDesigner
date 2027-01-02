@@ -172,16 +172,22 @@ bool matchStringOrCharPrefix(const std::string& text, std::size_t i, char& quote
 
 }  // namespace
 
-std::string CppDarkStyleDefsJson() {
+std::string CppStyleDefsJson(bool light) {
+    if (light) {
+        return R"JSON({"version":1,"name":"cpp-light","styles":{"comment":{"foreground":"#5C7699"},"preprocessor":{"foreground":"#8250DF"},"string":{"foreground":"#B45309"},"char":{"foreground":"#B45309"},"keyword":{"foreground":"#1D4ED8"},"type":{"foreground":"#0F766E"},"function":{"foreground":"#7C3AED"},"number":{"foreground":"#047857"}}})JSON";
+    }
     return R"JSON({"version":1,"name":"cpp-dark","styles":{"comment":{"foreground":"#6A9955"},"preprocessor":{"foreground":"#C586C0"},"string":{"foreground":"#CE9178"},"char":{"foreground":"#CE9178"},"keyword":{"foreground":"#569CD6"},"type":{"foreground":"#4EC9B0"},"function":{"foreground":"#DCDCAA"},"number":{"foreground":"#B5CEA8"}}})JSON";
 }
 
-std::string JsonDarkStyleDefsJson() {
+std::string JsonStyleDefsJson(bool light) {
+    if (light) {
+        return R"JSON({"version":1,"name":"json-light","styles":{"comment":{"foreground":"#5C7699"},"key":{"foreground":"#1D4ED8"},"string":{"foreground":"#B45309"},"number":{"foreground":"#047857"},"literal":{"foreground":"#7C3AED"},"punctuation":{"foreground":"#52627A"}}})JSON";
+    }
     return R"JSON({"version":1,"name":"json-dark","styles":{"comment":{"foreground":"#6A9955"},"key":{"foreground":"#9CDCFE"},"string":{"foreground":"#CE9178"},"number":{"foreground":"#B5CEA8"},"literal":{"foreground":"#569CD6"},"punctuation":{"foreground":"#9AA7B8"}}})JSON";
 }
 
-std::string StyleDefsJson(Language language) {
-    return language == Language::Json ? JsonDarkStyleDefsJson() : CppDarkStyleDefsJson();
+std::string StyleDefsJson(Language language, bool light) {
+    return language == Language::Json ? JsonStyleDefsJson(light) : CppStyleDefsJson(light);
 }
 
 Language LanguageForPath(const std::string& relPath) {

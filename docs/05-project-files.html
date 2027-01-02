@@ -134,10 +134,13 @@
   <li><code>lastFileDir</code>：文件对话框记忆目录；</li>
   <li><code>lastFolderDir</code>：目录对话框记忆目录；</li>
   <li><code>recentFiles</code>：最近工程/文件列表（≤10）；</li>
-  <li><code>codeEditor</code>：代码编辑选项（<code>font</code> / <code>fontSize</code> / <code>lineHeight</code> / <code>showLineNumbers</code> / <code>currentLineHighlight</code> / <code>tabWidth</code>）。</li>
+  <li><code>codeEditor</code>：代码编辑选项（<code>font</code> / <code>fontSize</code> / <code>lineHeight</code> / <code>showLineNumbers</code> / <code>currentLineHighlight</code> / <code>tabWidth</code>）；</li>
+  <li><code>designerTheme</code>：设计器 UI 主题（<code>dark</code> 暗色 / <code>light</code> 明亮极光；视图菜单切换时写入）；</li>
+  <li><code>windowWidth</code> / <code>windowHeight</code>：上次正常窗口客户区尺寸（退出时写入；下次启动恢复，超过当前屏幕可用区域则最大化）；</li>
+  <li><code>windowMaximized</code>：上次退出时是否最大化（下次启动保持最大化）。</li>
 </ul>
 
-<p>文件损坏或缺失时设计器使用空设置启动，不会阻止打开工程。</p>
+<p>文件损坏或缺失时设计器使用空设置启动，不会阻止打开工程。设计器主题切换与最近文件变更会立即写入 <code>designer_settings.json</code>，窗口尺寸/最大化状态会在退出时写入，下次启动自动恢复所选主题、最近文件与窗口大小；若保存的窗口尺寸超过当前屏幕可用区则以最大化模式打开。<code>make_release.bat</code> 重建发布目录时保留已有设置文件。</p>
 
 <h2>6.10 工程文件里有什么</h2>
 

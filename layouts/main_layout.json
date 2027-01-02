@@ -10,11 +10,6 @@
                 "w": 1920,
                 "h": 1080
             },
-            "colors": {
-                "background": {
-                    "normal": "#202020FF"
-                }
-            },
             "children": [
                 {
                     "type": "menu-bar",
@@ -377,6 +372,21 @@
                                     "type": "separator"
                                 },
                                 {
+                                    "caption": "设计器主题：暗色",
+                                    "events": {
+                                        "onClick": "onMenuDesignerThemeDark"
+                                    }
+                                },
+                                {
+                                    "caption": "设计器主题：明亮（极光玻璃）",
+                                    "events": {
+                                        "onClick": "onMenuDesignerThemeLight"
+                                    }
+                                },
+                                {
+                                    "type": "separator"
+                                },
+                                {
                                     "caption": "重新加载设计器主题",
                                     "events": {
                                         "onClick": "onMenuReloadDesignerTheme"
@@ -418,11 +428,6 @@
                                 "h": 744
                             },
                             "flow-weight": 0,
-                            "colors": {
-                                "border": {
-                                    "normal": "#404040FF"
-                                }
-                            },
                             "children": [
                                 {
                                     "type": "tab-control",
@@ -430,27 +435,6 @@
                                     "position": "top",
                                     "font-size": 20,
                                     "content-padding": { "top": 6 },
-                                    "colors": {
-                                        "text": {
-                                            "normal": "#888888FF",
-                                            "hover": "#B8B8B8FF",
-                                            "pressed": "#B8B8B8FF",
-                                            "disabled": "#606060FF"
-                                        },
-                                        "background": {
-                                            "normal": "#2A2A2AFF",
-                                            "hover": "#383838FF",
-                                            "pressed": "#404040FF",
-                                            "disabled": "#2A2A2AFF"
-                                        },
-                                        "border": {
-                                            "normal": "#3A3A3AFF",
-                                            "hover": "#4A4A4AFF",
-                                            "pressed": "#4A90D9FF",
-                                            "disabled": "#303030FF"
-                                        }
-                                    },
-                                    "selected-text": "#FFFFFFFF",
                                     "tabs": [
                                         {
                                             "title": "工程",
@@ -929,11 +913,6 @@
                                 "h": 744
                             },
                             "flow-weight": 1,
-                            "colors": {
-                                "border": {
-                                    "normal": "#404040FF"
-                                }
-                            },
                             "children": [
                                 {
                                     "type": "tab-control",
@@ -948,27 +927,6 @@
                                         "w": 708,
                                         "h": 40
                                     },
-                                    "colors": {
-                                        "text": {
-                                            "normal": "#888888FF",
-                                            "hover": "#B8B8B8FF",
-                                            "pressed": "#B8B8B8FF",
-                                            "disabled": "#606060FF"
-                                        },
-                                        "background": {
-                                            "normal": "#2A2A2AFF",
-                                            "hover": "#383838FF",
-                                            "pressed": "#404040FF",
-                                            "disabled": "#2A2A2AFF"
-                                        },
-                                        "border": {
-                                            "normal": "#3A3A3AFF",
-                                            "hover": "#4A4A4AFF",
-                                            "pressed": "#4A90D9FF",
-                                            "disabled": "#303030FF"
-                                        }
-                                    },
-                                    "selected-text": "#FFFFFFFF",
                                     "tabs": [
                                         {
                                             "title": "画布",
@@ -996,14 +954,6 @@
                                         "y": 40,
                                         "w": 708,
                                         "h": 40
-                                    },
-                                    "colors": {
-                                        "background": {
-                                            "normal": "#282828FF"
-                                        },
-                                        "border": {
-                                            "normal": "#404040FF"
-                                        }
                                     },
                                     "layout": {
                                         "type": "h-flow",
@@ -1328,11 +1278,6 @@
                                 "h": 744
                             },
                             "flow-weight": 0,
-                            "colors": {
-                                "border": {
-                                    "normal": "#404040FF"
-                                }
-                            },
                             "layout": {
                                 "type": "anchor"
                             },
@@ -1352,27 +1297,6 @@
                                         "name": "harmonyos-sans-sc-regular",
                                         "size": 20
                                     },
-                                    "colors": {
-                                        "text": {
-                                            "normal": "#888888FF",
-                                            "hover": "#B8B8B8FF",
-                                            "pressed": "#B8B8B8FF",
-                                            "disabled": "#606060FF"
-                                        },
-                                        "background": {
-                                            "normal": "#2A2A2AFF",
-                                            "hover": "#383838FF",
-                                            "pressed": "#404040FF",
-                                            "disabled": "#2A2A2AFF"
-                                        },
-                                        "border": {
-                                            "normal": "#3A3A3AFF",
-                                            "hover": "#4A4A4AFF",
-                                            "pressed": "#4A90D9FF",
-                                            "disabled": "#303030FF"
-                                        }
-                                    },
-                                    "selected-text": "#FFFFFFFF",
                                     "tabs": [
                                         {
                                             "title": "属性",
@@ -1386,11 +1310,6 @@
                                                     "h": 744
                                                 },
                                                 "anchor": "fill",
-                                                "colors": {
-                                                    "background": {
-                                                        "normal": "#282828FF"
-                                                    }
-                                                },
                                                 "children": [
                                                     {
                                                         "type": "label",
@@ -1405,11 +1324,6 @@
                                                         "font": {
                                                             "name": "harmonyos-sans-sc-regular",
                                                             "size": 18
-                                                        },
-                                                        "colors": {
-                                                            "text": {
-                                                                "normal": "#808080FF"
-                                                            }
                                                         }
                                                     },
                                                     {
@@ -1679,11 +1593,6 @@
                                                         "font": {
                                                             "name": "harmonyos-sans-sc-regular",
                                                             "size": 18
-                                                        },
-                                                        "colors": {
-                                                            "text": {
-                                                                "normal": "#808080FF"
-                                                            }
                                                         }
                                                     },
                                                     {
@@ -1877,11 +1786,6 @@
                                                         "font": {
                                                             "name": "harmonyos-sans-sc-regular",
                                                             "size": 18
-                                                        },
-                                                        "colors": {
-                                                            "text": {
-                                                                "normal": "#808080FF"
-                                                            }
                                                         }
                                                     },
                                                     {
@@ -1893,11 +1797,6 @@
                                                             "y": 0,
                                                             "w": 464,
                                                             "h": 0
-                                                        },
-                                                        "colors": {
-                                                            "border": {
-                                                                "normal": "#404040FF"
-                                                            }
                                                         },
                                                         "borderVisible": true
                                                     },
@@ -1916,26 +1815,6 @@
                                                             "name": "harmonyos-sans-sc-regular",
                                                             "size": 16
                                                         },
-                                                        "colors": {
-                                                            "background": {
-                                                                "normal": "#3A3A3AFF",
-                                                                "hover": "#4A90D9FF",
-                                                                "pressed": "#2F6FB0FF",
-                                                                "disabled": "#323232FF"
-                                                            },
-                                                            "border": {
-                                                                "normal": "#6A6A6AFF",
-                                                                "hover": "#8AC0F0FF",
-                                                                "pressed": "#8AC0F0FF",
-                                                                "disabled": "#4A4A4AFF"
-                                                            },
-                                                            "text": {
-                                                                "normal": "#E8E8E8FF",
-                                                                "hover": "#FFFFFFFF",
-                                                                "pressed": "#FFFFFFFF",
-                                                                "disabled": "#909090FF"
-                                                            }
-                                                        },
                                                         "borderVisible": true
                                                     },
                                                     {
@@ -1951,11 +1830,6 @@
                                                         "font": {
                                                             "name": "harmonyos-sans-sc-regular",
                                                             "size": 16
-                                                        },
-                                                        "colors": {
-                                                            "border": {
-                                                                "normal": "#505050FF"
-                                                            }
                                                         }
                                                     }
                                                 ],
@@ -1976,11 +1850,6 @@
                                             "page": {
                                                 "type": "panel",
                                                 "id": "tabEvent",
-                                                "colors": {
-                                                    "background": {
-                                                        "normal": "#282828FF"
-                                                    }
-                                                },
                                                 "rect": {
                                                     "x": 0,
                                                     "y": 0,
@@ -2234,11 +2103,6 @@
                                                             "name": "harmonyos-sans-sc-regular",
                                                             "size": 18
                                                         },
-                                                        "colors": {
-                                                            "text": {
-                                                                "normal": "#E06060FF"
-                                                            }
-                                                        },
                                                         "visible": false
                                                     },
                                                     {
@@ -2254,11 +2118,6 @@
                                                         "font": {
                                                             "name": "harmonyos-sans-sc-regular",
                                                             "size": 18
-                                                        },
-                                                        "colors": {
-                                                            "text": {
-                                                                "normal": "#808080FF"
-                                                            }
                                                         }
                                                     },
                                                     {
@@ -2360,11 +2219,6 @@
                                                                 "font": {
                                                                     "name": "harmonyos-sans-sc-regular",
                                                                     "size": 18
-                                                                },
-                                                                "colors": {
-                                                                    "text": {
-                                                                        "normal": "#A0A0A0FF"
-                                                                    }
                                                                 }
                                                             },
                                                             {
@@ -2380,11 +2234,6 @@
                                                                 "font": {
                                                                     "name": "harmonyos-sans-sc-regular",
                                                                     "size": 18
-                                                                },
-                                                                "colors": {
-                                                                    "text": {
-                                                                        "normal": "#A0A0A0FF"
-                                                                    }
                                                                 }
                                                             },
                                                             {
@@ -2400,11 +2249,6 @@
                                                                 "font": {
                                                                     "name": "harmonyos-sans-sc-regular",
                                                                     "size": 18
-                                                                },
-                                                                "colors": {
-                                                                    "text": {
-                                                                        "normal": "#A0A0A0FF"
-                                                                    }
                                                                 }
                                                             },
                                                             {
@@ -2437,11 +2281,6 @@
                                                         "font": {
                                                             "name": "harmonyos-sans-sc-regular",
                                                             "size": 18
-                                                        },
-                                                        "colors": {
-                                                            "text": {
-                                                                "normal": "#606060FF"
-                                                            }
                                                         }
                                                     }
                                                 ]
@@ -2466,20 +2305,6 @@
                         "y": 0,
                         "w": 1200,
                         "h": 28
-                    },
-                    "colors": {
-                        "background": {
-                            "normal": "#007ACCFF",
-                            "hover": "#037FD0FF",
-                            "pressed": "#037FD0FF",
-                            "disabled": "#007ACCFF"
-                        },
-                        "text": {
-                            "normal": "#EBEBEBFF",
-                            "hover": "#FFFFFFFF",
-                            "pressed": "#FFFFFFFF",
-                            "disabled": "#A0A0A0FF"
-                        }
                     },
                     "font-size": 20,
                     "items": [
@@ -2535,12 +2360,7 @@
                         "h": 56
                     },
                     "font-size": 16,
-                    "alignment": "center",
-                    "colors": {
-                        "text": {
-                            "normal": "#E8E8E8FF"
-                        }
-                    }
+                    "alignment": "center"
                 }
             ]
         }

@@ -279,6 +279,8 @@ public:
     std::vector<std::pair<std::string, std::string>> collectTooltipCallbacks() const;
     nlohmann::json tooltipCallbacksJson() const;
     bool ApplyThemeFile(const std::string& path);   // 独立加载/应用主题文件（模板/用户文件）
+    bool ResetSelectedDefaults();                    // 重置选中控件/组件实例的外观显式覆盖（回退主题/默认）
+    void OnDesignerThemeChanged();                   // 设计器 UI 主题切换后刷新属性面板等动态配色
     bool ExportThemePackage(const std::string& path);   // 设计 19：导出 cornerstone.theme 主题包
     std::string ProjectThemeText() const;   // 项目主题 JSON（预览实例即时同步用）
     // 设计 19：组件包导出/导入（阶段 A）与组件映射表生成（阶段 G）
@@ -825,6 +827,7 @@ private:
     std::set<std::string> m_collapsedGroups = {
         "背景色", "边框色", "字体及阴影", "常规", "轮廓阴影", "多图元", "内嵌文本",
         "轮廓阴影 · hover", "轮廓阴影 · pressed", "轮廓阴影 · disabled",
+        u8"内嵌滚动条",
         u8"内嵌按钮(confirm)", u8"内嵌按钮(cancel)",
         u8"内嵌按钮(confirm) · 内嵌文本", u8"内嵌按钮(cancel) · 内嵌文本"};   // 缺省全收起：展开组时才创建/刷新动态行（含取色器 swatch）
     // CR20261213001：组件实例嵌套部件分组（默认收起；键=part 路径）

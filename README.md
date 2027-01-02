@@ -1,6 +1,6 @@
 ﻿# CornerstoneDesigner
 
-当前发布：**CornerstoneDesigner v0.2.0**，同步 **UICornerstone v1.3.0**。
+当前发布：**CornerstoneDesigner v0.3.0**，同步 **UICornerstone v1.4.0**。
 
 CornerstoneDesigner 是 [UICornerstone](https://github.com/SeaOceanLiu/UICornerstone) 的可视化 UI 设计器。它采用 Dogfooding 方式：设计器自身就是 UICornerstone 应用（SDL3 后端），用同一套控件、布局、主题和事件体系完成 UI 设计，并导出可直接运行的 JSON 布局或项目报告；工程目录可直接用 CMake/构建脚本编译运行。
 
@@ -16,7 +16,8 @@ CornerstoneDesigner 是 [UICornerstone](https://github.com/SeaOceanLiu/UICorners
 - **组件系统**：从选中子树创建组件，声明 props/部件 parts，支持嵌套组件部件覆盖，使用 `{{prop}}` 占位符和 `_comp_` 实例事件。
 - **组件与主题包**：主题包、组件包导出/导入（依赖闭包、冲突改名、严格校验）与映射表生成，以及运行时组件包独立加载与可选稀疏映射。
 - **工程模式与源码编辑**：支持 `.cdproj` 工程与旧 `.csd` 转换；事件回调与生成胶水分离，多标签 C/C++ 代码编辑器支持语法着色、独立撤销/重做和 Tab/Shift+Tab 缩进；生成文件具备基线防覆盖保护。
-- **主题系统**：CSS-like 主题、变量、类、变体、媒体/容器条件和内置明亮/暗黑模板。
+- **主题系统**：CSS-like 主题、变量、类、变体、媒体/容器条件和覆盖全部控件的内置明亮/暗黑基础模板（与设计器明亮极光/暗色主题同源调色板、保留项目语义类，含 CodeEditor 亮/暗配色）；设计器自身 UI 支持暗色/明亮（极光玻璃）切换并持久化，代码编辑区随主题切换亮/暗语法高亮。
+- **设置记忆与启动窗口**：最近文件、对话框目录、设计器主题、代码编辑选项、窗口尺寸与最大化状态持久化；启动恢复上次窗口大小，保存尺寸超过当前屏幕可用区时自动最大化（高 DPI 口径统一）。
 - **预览与导出**：独立预览窗体；导出 JSON 与项目报告；工程可通过工程目录 CMake/构建脚本编译运行。
 - **Launcher**：启动进度界面、隐藏创建主窗口、ready 后平滑切换。
 - **构建信息**：帮助 → 关于显示当前构建时间戳。
@@ -90,7 +91,7 @@ build_scripts\make_release.bat
 
 脚本会先构建 Release，然后把运行文件、`assets/`、`themes/`、`schema/`、`sdk/`、用户手册、README 和 LICENSE 归档到项目根目录的 `release/`。`release/` 已加入 `.gitignore`，不会进入版本库。
 
-发布包不包含 `designer_settings.json`、运行日志或 `Temp/` 测试产物。Release 版 Designer/Launcher 使用 Windows GUI 子系统，不打开新的 Console 窗口；Designer 日志写入 exe 同目录 `designer.log`，Launcher 写入 `launcher.log`。日志单文件上限：`designer.log` 16 MiB、`launcher.log` 2 MiB；超过时保留一份 `.1` 备份并继续写新文件。发布前请在干净的 Windows 环境验证启动、预览和导出流程。
+发布包不包含 `designer_settings.json`、运行日志或 `Temp/` 测试产物；本地用 `make_release.bat` 重新生成 `release/` 时会保留该目录中已有的 `designer_settings.json`（最近文件、设计器主题选择、窗口尺寸与最大化状态）。Release 版 Designer/Launcher 使用 Windows GUI 子系统，不打开新的 Console 窗口；Designer 日志写入 exe 同目录 `designer.log`，Launcher 写入 `launcher.log`。日志单文件上限：`designer.log` 16 MiB、`launcher.log` 2 MiB；超过时保留一份 `.1` 备份并继续写新文件。发布前请在干净的 Windows 环境验证启动、预览和导出流程。
 
 发布包同时包含：
 

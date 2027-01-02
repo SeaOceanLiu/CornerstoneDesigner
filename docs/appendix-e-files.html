@@ -100,6 +100,10 @@
 <pre><code>{
   "lastFileDir": "D:/Projects",
   "lastFolderDir": "D:/Exports",
+  "designerTheme": "dark",
+  "windowWidth": 1280,
+  "windowHeight": 800,
+  "windowMaximized": false,
   "recentFiles": ["D:/Projects/Demo/Demo.cdproj"],
   "codeEditor": {
     "font": "maplemono-nf-cn-regular",
@@ -111,9 +115,13 @@
   }
 }</code></pre>
 
+<p>视图菜单切换设计器主题、打开或保存工程（更新最近文件）及对话框选择目录后会立即写回 <code>designer_settings.json</code>，退出时还会写入 <code>windowWidth</code>/<code>windowHeight</code>（正常窗口客户区尺寸）与 <code>windowMaximized</code>；下次启动自动恢复主题、最近文件与窗口大小，若保存尺寸超过当前屏幕可用区则最大化打开。<code>make_release.bat</code> 重建 <code>release/</code> 时会保留已有的 <code>designer_settings.json</code>；清理构建/测试临时文件时请勿删除该文件。</p>
+
 <h2>E.6 设计器 UI 主题</h2>
 
-<p><code>designer_theme.json</code>（exe 同目录）：主题对象，结构同项目主题，但不属于任何工程。源码位置为 <code>layouts/designer_theme.json</code>，构建时复制到输出目录。</p>
+<p>设计器自身 UI 主题源码位于 <code>layouts/</code>，构建时复制到 exe 同目录：暗色 <code>designer_theme.json</code>（默认）、明亮极光 <code>designer_theme_light.json</code>。两项均为主题对象，结构相同并覆盖全部控件类型（CodeEditor 随主题切换亮/暗表面与语法高亮），但不属于任何工程；通过 <span class="menu-path">视图 → 设计器主题：暗色 / 设计器主题：明亮（极光玻璃）</span> 切换并记入 <code>designer_settings.json</code> 的 <code>designerTheme</code>，<span class="menu-path">视图 → 重新加载设计器主题</span> 重载当前选择。</p>
+
+<p>内置项目主题模板位于 <code>themes/</code>（构建时复制到 exe 同目录 <code>themes/</code>）：<code>theme_light.json</code>（与设计器明亮极光主题同源）与 <code>theme_dark.json</code>（与设计器暗色主题同源）。两者以同构选择器覆盖全部控件类型及主要状态，保留 <code>panel.card</code>/<code>button.primary</code>/<code>button.secondary</code>/<code>button.danger</code> 项目语义类，并含 <code>code-editor</code> 的亮/暗表面配色；编辑菜单“应用明亮主题模板 / 应用暗黑主题模板”快捷应用。</p>
 
 <h2>E.7 资源提供者</h2>
 

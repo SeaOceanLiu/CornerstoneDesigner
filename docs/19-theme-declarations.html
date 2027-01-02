@@ -141,9 +141,16 @@ content-padding: { "left": 16, "top": 8, "right": 16, "bottom": 8 }</code></pre>
     "header-background": "#202838", "font-size": 14 } }
 
 { "selector": "progress-bar", "declarations": {
-    "progress-color": "#22C55E" } }</code></pre>
+    "progress": "#22C55E" } }
 
-<p>值会按形态尝试颜色、数字或字符串，最终落到控件对应的属性通道。具体键以属性面板和 schema 为准。</p>
+{ "selector": "code-editor", "declarations": {
+    "background": "#FFFFFFFF", "text-color": "#0B1F3AFF",
+    "gutter-background": "#F4FAFFFF", "gutter-text-color": "#6B7F99FF",
+    "current-line-background": "#EAF4FFFF", "selection-background": "#C7E0FFFF" } }</code></pre>
+
+<p>值会按形态尝试颜色、数字或字符串，最终落到控件对应的属性通道。具体键以属性面板和 schema 为准。内置明亮/暗黑模板已覆盖全部控件类型（包括进度条、滑块、滚动条、列表/树/页签、菜单/弹窗/对话框、状态栏、分隔条、WinFrame、Shape、图片/动画与 CodeEditor）。CodeEditor 的这些颜色键只控制编辑区表面与选区等基础配色；语法 token 颜色由宿主通过 <code>CodeEditorLoadStyleDefs</code> 加载亮/暗样式定义 JSON。</p>
+
+<p>内置明亮/暗黑模板与设计器主题的常用视觉约定：<code>color-picker</code> 收起态保持透明无边框（<code>transparent: true</code>、<code>border-visible: false</code>，字符由 <code>text-color</code> 转发）；<code>edit-box</code> 垂直 <code>content-padding</code> 为 0，避免 18 号字在 26px 动态行内被裁剪；亮色 <code>combo-box</code> 的 <code>item-selected</code> 使用浅蓝选中底（与深色文字可读对比），暗色保持蓝底浅字；<code>scroll-bar</code> 的 <code>thumb</code> 与 <code>splitter</code> 的 <code>line</code> 使用不同色值以便相邻时区分。NumericUpDown 箭头区域支持 7 个主题颜色键（<code>arrow</code>/<code>arrow-hover</code>/<code>arrow-pressed</code>、<code>arrow-bg</code>/<code>arrow-bg-hover</code>/<code>arrow-bg-pressed</code>、<code>arrow-separator</code>）；设计器双主题均显式声明这 7 键，并在 <code>scroll-bar</code> 中设置 <code>thickness: 8</code> 统一设计器内嵌滚动条厚度。TreeView/ListView/ComboBox/TextArea/CodeEditor 的具体厚度与颜色也可用宿主节点上的内嵌部件对象 <code>scroll-bar</code>/<code>h-scroll-bar</code>/<code>list-scroll-bar</code> 覆盖（仅 <code>thickness</code> + 4 色，横条无厚度），详见 13.11 滚动条与 32.3。项目内置明亮/暗黑模板与设计器双主题同源调色板（通用规则映射为项目变量并保留项目语义类），模板文件仍为独立项目主题。</p>
 
 <h3>19.6 案例：Tooltip（悬停提示）样式</h3>
 
@@ -161,7 +168,7 @@ content-padding: { "left": 16, "top": 8, "right": 16, "bottom": 8 }</code></pre>
   <li>子控件/内部条目（树行、列表单元格、页签、状态栏段、菜单项等）的提示优先于容器显式提示。</li>
 </ul>
 
-<p>项目主题里的这条规则作用于预览和工程运行的界面（设计画布不套用项目主题）；设计器自身的提示（例如属性面板长标签）使用 <code>layouts/designer_theme.json</code> 中的同名 <code>label.tooltip</code> 规则，修改后通过“视图 → 重新加载设计器主题”生效。</p>
+<p>项目主题里的这条规则作用于预览和工程运行的界面（设计画布不套用项目主题）；设计器自身的提示（例如属性面板长标签）使用当前设计器主题（暗色 <code>layouts/designer_theme.json</code> / 明亮极光 <code>layouts/designer_theme_light.json</code>）中的同名 <code>label.tooltip</code> 规则，修改后通过“视图 → 重新加载设计器主题”生效。</p>
 
 <div class="tip">只需要改一两个控件的提示内容时，用属性面板的“提示文本（悬停）”字段即可；需要统一换色、圆角或内边距时，再改主题里的 <code>label.tooltip</code>。</div>
 

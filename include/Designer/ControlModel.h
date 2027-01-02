@@ -1,4 +1,4 @@
-// ControlModel.h
+﻿// ControlModel.h
 // CornerstoneDesigner
 //
 // 控件内存模型：被设计布局的控件树（画布内容），供画布渲染/拖拽/放置/选中。

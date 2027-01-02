@@ -121,6 +121,9 @@ public:
     // 代码编辑显示选项（字体名/字号/行高/行号/当前行高亮/缩进宽度）；运行中即时应用到编辑控件并持久化由宿主负责。
     void SetOptions(const CodeEditorOptions& options);
     const CodeEditorOptions& Options() const { return m_options; }
+    // 设计器 UI 主题切换后刷新代码编辑器外围（工程树/状态行/页签关闭按钮）的调色板配色，
+    // 并按当前亮/暗主题重载代码语法高亮样式定义、重刷当前文件 span。
+    void RefreshThemePalette();
     bool SaveCurrent(std::string& err);
     bool SaveAll(std::string& err);
     bool SaveFile(const std::string& relPath, std::string& err);

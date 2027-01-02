@@ -9,7 +9,9 @@
 #include "Designer/CodeEditor.h"
 
 #include "Designer/CodeSyntax.h"
+#include "Designer/ConstDef.h"
 #include "Designer/DialogStyle.h"
+#include "Designer/DesignerPalette.h"
 #include "Event.h"
 #include "PropertyNames.h"
 #include "UICornerstone.h"
@@ -84,24 +86,9 @@ constexpr float kSaveConflictReloadBtnW = 120.0f;
 constexpr float kSaveConflictCancelBtnW = 96.0f;
 constexpr std::size_t kMaxFailureDetailCount = 3;
 
-const UIColor kColPanel{0x25, 0x2B, 0x35, 0xFF};
-const UIColor kColField{0x17, 0x1B, 0x22, 0xFF};
-const UIColor kColTreeBg{0x1B, 0x1F, 0x27, 0xFF};
-const UIColor kColPanelAlt{0x2D, 0x34, 0x40, 0xFF};
-const UIColor kColLine{0x3C, 0x46, 0x55, 0xFF};
-const UIColor kColText{0xDC, 0xE5, 0xF2, 0xFF};
-const UIColor kColMuted{0x9A, 0xA7, 0xB8, 0xFF};
-const UIColor kColAccent{0x3B, 0x73, 0xD1, 0xFF};
-const UIColor kColSelected{0x2A, 0x4A, 0x7A, 0xFF};
-const UIColor kColHover{0x2D, 0x34, 0x40, 0xFF};
-const UIColor kColError{0xFF, 0x90, 0x90, 0xFF};
-const UIColor kColCurrentLine{0x21, 0x2B, 0x3A, 0xFF};
-const UIColor kColGutterBg{0x1B, 0x1F, 0x27, 0xFF};
-const UIColor kColGutterText{0x9A, 0xA7, 0xB8, 0xFF};
-const UIColor kColGutterBorder{0x3C, 0x46, 0x55, 0xFF};
 constexpr float kEditorMarginX = 8.0f;
 constexpr float kEditorMarginY = 6.0f;
-constexpr float kEditorScrollbarThickness = 12.0f;
+constexpr float kEditorScrollbarThickness = Designer::ConstDef::kScrollbarThickness;
 constexpr float kDefaultGutterMinWidth = 48.0f;
 constexpr float kDefaultGutterPadding = 8.0f;
 constexpr float kDefaultGutterBorderWidth = 1.0f;
@@ -685,6 +672,30 @@ void CodeEditor::SetPageChangedNotify(std::function<void(bool)> pageChangedNotif
     m_pageChangedNotify = std::move(pageChangedNotify);
 }
 
+void CodeEditor::RefreshThemePalette() {
+    if (!m_uiReady) return;
+    if (m_tree.IsValid()) {
+        const UIColor bg = Palette::PropTreeBg();
+        const UIColor text = Palette::PropTreeText();
+        const UIColor border = Palette::PropTreeBorder();
+        m_tree.SetStateColor(PropertyNames::kBackground, UIStateColor{bg, bg, bg, bg});
+        m_tree.SetStateColor(PropertyNames::kText, UIStateColor{text, text, text, text});
+        m_tree.SetStateColor(PropertyNames::kBorder, UIStateColor{border, border, border, border});
+        m_tree.SetColor(PropertyNames::kTreeHover, Palette::PropTreeHover());
+        m_tree.SetColor(PropertyNames::kTreeSelected, Palette::PropTreeSelected());
+        Palette::ConfigureDesignerScrollBars(m_ui, m_tree, kEditorScrollbarThickness);
+    }
+    if (m_status.IsValid())
+        m_status.SetColor(PropertyNames::kText,
+                          m_statusNoteError ? Palette::ErrorText() : Palette::Muted());
+    if (m_workspaceTabs.IsValid()) RefreshTabs();   // 重设页签关闭按钮四态配色
+    if (m_edit.IsValid()) {
+        // 代码编辑区底色/边框由设计器主题 code-editor 规则应用；这里按新主题重载语法配色并重刷 span。
+        m_syntaxLanguage = -1;
+        ApplySyntaxHighlight();
+    }
+}
+
 // ───────────────────────── 工程生命周期 / 窗口 ─────────────────────────
 
 bool CodeEditor::Open(UICornerstone::UICornerstone* ui, const std::string& projectRoot,
@@ -950,25 +961,32 @@ bool CodeEditor::EnsureUi() {
 
     m_canvasArea.AddChild(m_edit);
     m_canvasArea.AddChild(m_status);
-    m_status.SetColor(PropertyNames::kText, kColMuted);
+    m_status.SetColor(PropertyNames::kText, Palette::Muted());
 
-    m_tree.SetColor(PropertyNames::kBackground, kColTreeBg);
-    m_tree.SetColor(PropertyNames::kText, kColText);
-    m_tree.SetColor(PropertyNames::kBorder, kColLine);
-    m_tree.SetColor(PropertyNames::kTreeHover, kColHover);
-    m_tree.SetColor(PropertyNames::kTreeSelected, kColSelected);
+    const UIColor treeBg = Palette::PropTreeBg();
+    const UIColor treeText = Palette::PropTreeText();
+    const UIColor treeBorder = Palette::PropTreeBorder();
+    m_tree.SetStateColor(PropertyNames::kBackground,
+                         UIStateColor{treeBg, treeBg, treeBg, treeBg});
+    m_tree.SetStateColor(PropertyNames::kText,
+                         UIStateColor{treeText, treeText, treeText, treeText});
+    m_tree.SetStateColor(PropertyNames::kBorder,
+                         UIStateColor{treeBorder, treeBorder, treeBorder, treeBorder});
+    m_tree.SetColor(PropertyNames::kTreeHover, Palette::PropTreeHover());
+    m_tree.SetColor(PropertyNames::kTreeSelected, Palette::PropTreeSelected());
+    Palette::ConfigureDesignerScrollBars(m_ui, m_tree, kEditorScrollbarThickness);
 
     m_edit.SetString(PropertyNames::kFont, m_options.fontName.c_str());
     m_edit.SetInt(PropertyNames::kFontSize, m_options.fontSize);
     m_edit.SetInt(PropertyNames::kLineHeight, m_options.lineHeight);
-    m_edit.SetFloat(PropertyNames::kScrollbarThickness, kEditorScrollbarThickness);
+    Palette::ConfigureDesignerScrollBars(m_ui, m_edit, kEditorScrollbarThickness);
     m_edit.SetFloat(PropertyNames::kMarginLeft, kEditorMarginX);
     m_edit.SetFloat(PropertyNames::kMarginTop, kEditorMarginY);
     m_edit.SetFloat(PropertyNames::kMarginRight, kEditorMarginX);
     m_edit.SetFloat(PropertyNames::kMarginBottom, kEditorMarginY);
-    m_edit.SetColor(PropertyNames::kBackground, kColField);
-    m_edit.SetColor(PropertyNames::kText, kColText);
-    m_edit.SetColor(PropertyNames::kBorder, kColLine);
+    m_edit.SetColor(PropertyNames::kBackground, Palette::CodeEditorBg());
+    m_edit.SetColor(PropertyNames::kText, Palette::CodeEditorText());
+    m_edit.SetColor(PropertyNames::kBorder, Palette::CodeEditorBorder());
     m_edit.SetBool(PropertyNames::kBorderVisible, true);
     m_edit.SetBool(PropertyNames::kShowLineNumbers, true);
     m_edit.SetBool(PropertyNames::kCurrentLineHighlight, true);
@@ -976,16 +994,17 @@ bool CodeEditor::EnsureUi() {
     m_edit.SetFloat(PropertyNames::kGutterMinWidth, kDefaultGutterMinWidth);
     m_edit.SetFloat(PropertyNames::kGutterPadding, kDefaultGutterPadding);
     m_edit.SetFloat(PropertyNames::kGutterBorderWidth, kDefaultGutterBorderWidth);
-    m_edit.SetColor(PropertyNames::kGutterBackground, kColGutterBg);
-    m_edit.SetColor(PropertyNames::kGutterTextColor, kColGutterText);
-    m_edit.SetColor(PropertyNames::kGutterBorderColor, kColGutterBorder);
-    m_edit.SetColor(PropertyNames::kCurrentLineBackground, kColCurrentLine);
-    m_edit.SetColor(PropertyNames::kSelectionBackground, kColSelected);
+    m_edit.SetColor(PropertyNames::kGutterBackground, Palette::CodeEditorGutterBg());
+    m_edit.SetColor(PropertyNames::kGutterTextColor, Palette::CodeEditorGutterText());
+    m_edit.SetColor(PropertyNames::kGutterBorderColor, Palette::CodeEditorGutterBorder());
+    m_edit.SetColor(PropertyNames::kCurrentLineBackground, Palette::CodeEditorCurrentLine());
+    m_edit.SetColor(PropertyNames::kSelectionBackground, Palette::CodeEditorSelection());
     m_edit.SetBool(PropertyNames::kReadOnly, true);
     m_ui->ClearThemeOverrides(m_edit);
     ApplyOptionsToEditor();
     m_syntaxLanguage = (int)CodeSyntax::Language::Cpp;
-    if (!m_ui->CodeEditorLoadStyleDefs(m_edit, CodeSyntax::CppDarkStyleDefsJson()))
+    if (!m_ui->CodeEditorLoadStyleDefs(
+            m_edit, CodeSyntax::StyleDefsJson(CodeSyntax::Language::Cpp, Palette::IsLight())))
         std::printf("[CodeEditor] code-editor style definitions load failed\n");
 
     m_uiReady = true;
@@ -1404,7 +1423,8 @@ void CodeEditor::ApplySyntaxHighlight() {
         lang = (buf.language == "json") ? CodeSyntax::Language::Json : CodeSyntax::Language::Cpp;
     }
     if ((int)lang != m_syntaxLanguage) {
-        if (!m_ui->CodeEditorLoadStyleDefs(m_edit, CodeSyntax::StyleDefsJson(lang))) {
+        if (!m_ui->CodeEditorLoadStyleDefs(
+                m_edit, CodeSyntax::StyleDefsJson(lang, Palette::IsLight()))) {
             std::printf("[CodeEditor] code-editor style definitions load failed\n");
             m_ui->CodeEditorSetStyleSpans(m_edit, {});
             return;
@@ -1420,7 +1440,7 @@ void CodeEditor::ApplySyntaxHighlight() {
         s.start = h.start;
         s.end = h.end;
         s.styleName = h.styleName;
-        s.foreground = kColText;
+        s.foreground = Palette::CodeEditorText();
         spans.push_back(std::move(s));
     }
     m_ui->CodeEditorSetStyleSpans(m_edit, spans);
@@ -1543,13 +1563,19 @@ void CodeEditor::RefreshTabs() {
     setTitle(0, u8"画布");
     UIColor tabBg = m_workspaceTabs.GetColor(PropertyNames::kTabBackground);
     UIColor tabSel = m_workspaceTabs.GetColor(PropertyNames::kTabSelectedBackground);
-    if (tabBg.a == 0) tabBg = UIColor{0x25, 0x2B, 0x35, 0xFF};
-    if (tabSel.a == 0) tabSel = UIColor{0x2D, 0x34, 0x40, 0xFF};
+    if (tabBg.a == 0) tabBg = Palette::PanelBg();
+    if (tabSel.a == 0) tabSel = Palette::PanelAlt();
     const UIStateColor closeBg{
-        tabBg,                                // 常态：与当前 Tab 页背景一致（下方按激活页覆盖）
-        UIColor{0x4C, 0x8D, 0xFF, 0xFF},      // hover：清晰可见
-        UIColor{0x3B, 0x73, 0xD1, 0xFF},      // pressed：清晰可见
-        UIColor{0x2B, 0x30, 0x38, 0xFF}       // disabled
+        tabBg,                       // 常态：与当前 Tab 页背景一致（下方按激活页覆盖）
+        Palette::Accent(),           // hover：清晰可见
+        Palette::AccentPressed(),    // pressed：清晰可见
+        Palette::DisabledBg()        // disabled
+    };
+    const UIStateColor closeText{
+        Palette::Muted(),            // 常态
+        UIColor{0xFF, 0xFF, 0xFF, 0xFF},
+        UIColor{0xFF, 0xFF, 0xFF, 0xFF},
+        Palette::DisabledText()
     };
     for (std::size_t i = 0; i < n; ++i) {
         const int tabIdx = (int)i + 1;
@@ -1577,6 +1603,7 @@ void CodeEditor::RefreshTabs() {
         UIStateColor bg = closeBg;
         bg.normal = activeTab ? tabSel : tabBg;
         btn.SetStateColor(PropertyNames::kBackground, bg);
+        btn.SetStateColor(PropertyNames::kText, closeText);
         btn.SetBool(PropertyNames::kBorderVisible, false);
         btn.SetBool(PropertyNames::kVisible, true);
     }
@@ -1612,7 +1639,7 @@ void CodeEditor::RefreshStatus() {
     m_statusCache = ComposeStatus();
     if (m_status.IsValid()) {
         m_status.SetString(PropertyNames::kCaption, m_statusCache);
-        m_status.SetColor(PropertyNames::kText, m_statusNoteError ? kColError : kColMuted);
+        m_status.SetColor(PropertyNames::kText, m_statusNoteError ? Palette::ErrorText() : Palette::Muted());
         // 引擎 Label::setCaption 会 recreate() 并 setVisible(true)；隐藏页（画布页/无工程）改状态文本后
         // 必须恢复隐藏，避免状态行在画布页透出。
         if (!IsOpen()) m_status.SetBool(PropertyNames::kVisible, false);
@@ -2365,7 +2392,7 @@ bool CodeEditor::EnsureConfirmDialog() {
         m_confirmCloseWindow = false;
         return false;
     }
-    m_confirmLabel.SetColor(PropertyNames::kText, kColText);
+    m_confirmLabel.SetColor(PropertyNames::kText, Palette::Text());
     m_confirmDlg.AddChild(m_confirmLabel);
     m_confirmDlg.AddChild(m_confirmSaveBtn);
     m_confirmDlg.AddChild(m_confirmDiscardBtn);
@@ -2805,7 +2832,7 @@ bool CodeEditor::EnsureExternalPromptDialog() {
         m_externalPromptDirty = true;
         return false;
     }
-    m_externalLabel.SetColor(PropertyNames::kText, kColText);
+    m_externalLabel.SetColor(PropertyNames::kText, Palette::Text());
     m_externalDlg.AddChild(m_externalLabel);
     m_externalDlg.AddChild(m_externalReloadBtn);
     m_externalDlg.AddChild(m_externalKeepBtn);
@@ -2882,7 +2909,7 @@ bool CodeEditor::EnsureSaveConflictDialog() {
         m_saveConflictPromptDirty = true;
         return false;
     }
-    m_saveConflictLabel.SetColor(PropertyNames::kText, kColText);
+    m_saveConflictLabel.SetColor(PropertyNames::kText, Palette::Text());
     m_saveConflictDlg.AddChild(m_saveConflictLabel);
     m_saveConflictDlg.AddChild(m_saveConflictOverwriteBtn);
     m_saveConflictDlg.AddChild(m_saveConflictReloadBtn);

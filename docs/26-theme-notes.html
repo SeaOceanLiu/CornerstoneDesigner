@@ -17,10 +17,10 @@
 <table>
 <tr><th>目标</th><th>选择器</th><th>主要声明</th></tr>
 <tr><td>主按钮</td><td><code>button.primary</code></td><td>background、text-color、border-radius</td></tr>
-<tr><td>次按钮</td><td><code>button.secondary</code></td><td>background 浅灰、border-color</td></tr>
+<tr><td>次按钮</td><td><code>button.secondary</code></td><td>background 浅色（浅灰/浅紫等）、border-color</td></tr>
 <tr><td>危险按钮</td><td><code>button.danger</code></td><td>background 红、text-color 白</td></tr>
 <tr><td>卡片</td><td><code>panel.card</code></td><td>background、border-color、border-radius、box-shadow</td></tr>
-<tr><td>主按钮柔光</td><td><code>button.primary</code> / <code>button.primary:hover</code></td><td>box-shadow（normal + hover 状态）</td></tr>
+<tr><td>按钮柔光</td><td><code>button.primary</code> / <code>button</code>（或 <code>button.secondary</code> / <code>button.danger</code>）</td><td><code>box-shadow</code>（按需声明单层常态柔光；需要状态阴影时用 <code>:hover</code> 等单独声明；内置明亮模板当前仅对 <code>button.secondary</code> / <code>button.danger</code> 与 <code>panel.card</code> 保留常态柔光，基础/主按钮不加柔光以对齐设计器主题，暗黑模板无按钮柔光）</td></tr>
 <tr><td>输入框</td><td><code>edit-box</code></td><td>background、border-color、content-padding</td></tr>
 <tr><td>标题</td><td><code>label.title</code></td><td>font-size、text-color、font-style</td></tr>
 <tr><td>侧栏紧凑</td><td><code>panel.sidebar</code> + 容器条件</td><td>font-size、content-padding</td></tr>
@@ -28,7 +28,7 @@
 </table>
 <h2>32.2 内置主题模板与独立加载</h2>
 
-<p>设计器自带两套可直接使用的项目主题模板：<strong>明亮</strong>和<strong>暗黑</strong>。模板是独立的 JSON 文件，不依赖当前画布结构；应用后只设置项目主题，不会删除控件、改布局或清空已分配的类。</p>
+<p>设计器自带两套可直接使用的项目主题模板：<strong>明亮</strong>和<strong>暗黑</strong>。模板是独立的 JSON 文件，不依赖当前画布结构；应用后只设置项目主题，不会删除控件、改布局或清空已分配的类。两套模板均与设计器当前明亮极光 / 暗色 UI 主题<strong>同源调色板</strong>：通用控件规则从设计器主题同步（窗体底色 <code>--bg</code>、面板/卡片、按钮、输入框/文本域、下拉框/数字框/取色器、进度条、滑块、滚动条、列表/树、页签、菜单栏/菜单面板、弹窗/对话框/右键菜单、状态栏、分隔条、WinFrame、Shape、图片/动画、CodeEditor 亮/暗表面配色），并保留项目语义类（<code>panel.card</code>、<code>button.primary</code>、<code>button.secondary</code>、<code>button.danger</code> 及状态规则）；<code>#root</code> 使用窗体底色，普通面板使用主题面板色。明亮模板沿用冰蓝窗体底色、白色面板/卡片与青蓝强调色；暗黑模板采用深灰窗体、深色面板与亮蓝强调色。项目主题独立保存在工程中，修改设计器主题不会自动改写已有项目主题。</p>
 
 <table>
 <tr><th>菜单</th><th>作用</th></tr>
@@ -40,12 +40,12 @@
 
 <div class="grid2">
   <div class="shot">
-    <img src="assets/screenshots/theme-template-light.png" alt="明亮主题模板效果">
-    <div class="cap">应用明亮主题模板：浅色背景、白色卡片、蓝色主按钮</div>
+    <img src="assets/screenshots/theme-template-light.png" alt="极光玻璃明亮主题模板效果">
+    <div class="cap">应用明亮主题模板（与设计器明亮极光主题同源）：冰蓝窗体底色、白色面板/卡片、青蓝主按钮、暮紫次按钮与红色危险按钮</div>
   </div>
   <div class="shot">
     <img src="assets/screenshots/theme-template-dark.png" alt="暗黑主题模板效果">
-    <div class="cap">应用暗黑主题模板：深色背景、深色卡片、亮色按钮</div>
+    <div class="cap">应用暗黑主题模板（与设计器暗色主题同源）：深灰窗体底色、深色面板/卡片、亮蓝主按钮与深色次按钮</div>
   </div>
 </div>
 
@@ -58,32 +58,39 @@
 
 <p>模板文件位于 exe 同目录的 <code>themes/theme_light.json</code> 和 <code>themes/theme_dark.json</code>（源码在仓库 <code>themes/</code>）。用户可以复制一份修改，或通过“加载主题文件…”应用自己的主题文件。</p>
 
+<div class="note">项目主题可以设置 <code>code-editor</code> 控件的背景、文字、边框、<code>gutter-background</code>、<code>gutter-text-color</code>、<code>gutter-border-color</code>、<code>current-line-background</code> 与 <code>selection-background</code>；具体语法 token 颜色由宿主程序通过 <code>CodeEditorLoadStyleDefs</code> 加载对应亮/暗样式定义 JSON，与所选项目主题搭配使用。</div>
+
 <div class="warn">模板只覆盖主题规则，不会覆盖控件的显式属性。如果按钮/面板在属性面板里已经显式设置颜色，模板不会改变它；“类”和“显式属性”的优先级仍按 15/18 的规则。</div>
 
-<div class="note"><strong>设计器放置控件时写入的默认外观不算“用户显式样式”。</strong>应用模板后，预览/工程运行会自动忽略按钮 <code>#FAFAFA</code>、标签 <code>#333333</code> 这类设计器缺省颜色，让模板生效；你手动改过的颜色仍会保留并继续覆盖模板。设计画布本身仍显示设计态默认外观，请以预览/工程运行为准。</div>
+<div class="note"><strong>设计器放置控件时写入的默认外观不算“用户显式样式”。</strong>应用模板后，预览/工程运行会自动忽略按钮 <code>#FAFAFA</code>、标签 <code>#333333</code> 这类设计器缺省颜色，让模板生效；你手动改过的颜色仍会保留并继续覆盖模板。CheckBox 的默认文字色与 Label 的默认字号 14 属设计态显式样式，仍优先于主题。设计画布本身仍显示设计态默认外观，请以预览/工程运行为准。</div>
 
 <div class="note">“加载主题文件…”接受标准主题包 <code>*.ctheme.json</code>（<code>format</code> 为 <code>cornerstone.theme</code>、<code>version</code> 为正整数且不超过当前支持版本 1、<code>theme</code> 为对象；<code>meta</code> 若存在须为对象且 <code>meta.id</code>/<code>meta.version</code> 若存在须为字符串），也接受直接的主题对象和带 <code>"theme"</code> 字段的旧布局 JSON。主题包中的 <code>theme</code> 对象原样应用并保留未知字段；加载可撤销。</div>
 <div class="warn">导入主题包时会拒绝组件包（<code>cornerstone.components</code>）、未知格式、版本过新/非法、<code>meta</code> 非法或 <code>theme</code> 缺失的文件，状态栏给出原因并弹窗提示，当前主题不变。导出主题包时若当前项目没有主题样式会被拒绝并弹窗提示；“导出主题包…”默认以输出文件名 stem 填充 <code>meta.id</code>/<code>meta.name</code>，<code>meta.version</code> 为 <code>1.0.0</code>，不会打包字体文件或预览截图。</div>
 <div class="note">预览已经打开时，通过菜单应用模板会自动重建预览；直接修改主题 JSON 后仍建议刷新预览。</div>
 <h2>32.3 设计器自身 UI 主题</h2>
 
-<p>设计器界面（菜单、工具箱、属性面板）使用另一份主题文件：exe 同目录的 <code>designer_theme.json</code>。它和项目主题<strong>完全分离</strong>：</p>
+<p>设计器界面（菜单、工具箱、属性面板、状态栏）使用独立的设计器 UI 主题，与项目主题<strong>完全分离</strong>：</p>
 
 <ul>
-  <li>修改项目主题不会改变设计器界面；</li>
-  <li>修改设计器主题不会影响用户画布、预览和工程运行；</li>
-  <li>源码文件在 <code>layouts/designer_theme.json</code>，构建时复制到输出目录；</li>
-  <li>修改后使用 <span class="menu-path">视图 → 重新加载设计器主题</span> 热重载。</li>
+  <li>暗色（默认）：<code>designer_theme.json</code>；明亮（极光玻璃）：<code>designer_theme_light.json</code>（源码在 <code>layouts/</code>，构建时复制到输出目录）；</li>
+  <li>视图 → <span class="menu-path">设计器主题：暗色</span> / <span class="menu-path">设计器主题：明亮（极光玻璃）</span> 即时切换，并记住到 <code>designer_settings.json</code>，下次启动自动恢复所选主题（无需再次选择）；</li>
+  <li>视图 → <span class="menu-path">重新加载设计器主题</span> 重新加载当前选择（修改主题文件后可热重载）；</li>
+  <li>修改项目主题不会改变设计器界面；修改设计器主题不会影响用户画布、预览和工程运行；内置项目模板与设计器双主题同源调色板，但仍是独立文件；</li>
+  <li>代码编辑区跟随当前设计器主题：暗色主题使用暗色背景/浅色文字，明亮主题使用浅色背景/深色文字；语法高亮样式定义（C/C++、JSON）同步切换亮/暗配色，切换主题后当前文件立即重刷高亮。项目主题中的 <code>code-editor</code> 规则独立作用于预览/工程运行，不影响设计器自身代码编辑区。</li>
+  <li>明亮主题细节：工程树/工具树/控件树/属性树/事件页菜单事件树统一调色板（悬停 <code>#EAF6FF</code>、选中 <code>#C9E8FF</code>、文字 <code>#0B1F3A</code>）；设计器滚动条统一收细为 8px（由 <code>scroll-bar { thickness: 8 }</code> 与动态控件内嵌滚动条统一配置生效；画布、属性动态区、CodeEditor、属性行 TextArea、主界面 TreeView/ListView/ComboBox 内建条一致），滑块色与分隔条区分（亮色滑块 <code>#8FB6E8</code>）；输入框垂直内边距归零避免 26px 动态行文字被截断；取色器收起态透明无边框、关闭态字符使用主题文字色；ComboBox 选中项在亮色主题下使用浅蓝底深字，下拉滚动条随设计器主题即时着色；最近文件子菜单与主菜单/嵌套子菜单由引擎继承同一主题。NumericUpDown 上下箭头与箭头区背景/分隔线使用 7 个主题颜色键（暗/亮主题均已声明），ColorPicker 弹窗首次展开及主题切换后由引擎直接应用当前主题（按钮、Hex 输入框、<code>#</code>/<code>R/G/B/A</code> 标签与滑块同步亮/暗样式）。</li>
+  <li>已创建并保留的普通对话框不随主题切换回刷；ColorPicker 弹窗与菜单子菜单会在打开时应用当前主题；普通对话框在重启或重新创建后使用新主题配色。</li>
 </ul>
 
-<p>文件缺失或 JSON 非法时只输出诊断，不阻止启动。</p>
+<div class="note">引擎 CR20261230001~30004 与 CR20261231001 已交付并完成设计器集成：NumericUpDown 7 色键、五类宿主内嵌受管滚动条（<code>part-scroll-bar</code> / GetPtr / 主题 class / 8px 厚度）、ColorPicker 弹窗主题化、菜单子菜单主题传播与 TextArea/CodeEditor 大圆角内缩均已生效，设计器已移除内建条遮罩叠加、下拉滚动条显式着色、ColorPicker 弹窗轮询与最近文件子菜单显式配色等临时兜底。TextArea/CodeEditor 旧布局中的顶层 <code>scrollbar-thickness</code> 不再运行期兼容（strict 校验拒绝并提示迁移），请改用宿主内嵌部件对象 <code>scroll-bar.thickness</code>；属性面板的“内嵌滚动条”组可可视化编辑各宿主主条厚度与 4 色。</div>
+
+<p>文件缺失或 JSON 非法时只输出诊断，不阻止启动：启动时若所选明亮主题不可用会回退暗色主题；菜单切换失败则保留当前主题并在状态栏提示。</p>
 <h2>32.4 排查：为什么主题没生效</h2>
 
 <ol class="steps">
   <li><strong>看的是设计画布还是预览？</strong> 当前设计画布主要显示显式样式和设计态；请在预览或工程运行界面看完整主题。</li>
   <li><strong>控件有类吗？</strong> 规则 <code>button.primary</code> 需要控件 classes 含 <code>primary</code>。</li>
   <li><strong>选择器写对了吗？</strong> 不支持空格后代选择器、逗号分组、属性选择器和 <code>!important</code>。</li>
-  <li><strong>属性面板是否显式设过颜色？</strong> 显式属性优先于主题；清除显式覆盖或改用类统一管理。</li>
+  <li><strong>属性面板是否显式设过颜色/字体等外观？</strong> 显式属性优先于主题；可选中控件点击属性面板底部“重置默认值”清除显式外观覆盖（保留控件 id、位置尺寸、子控件、内容与事件），或在“主题 JSON…”中调整主题规则。注意重置后 Label 默认字号 14 与 CheckBox 默认文字色仍为设计态显式值，主题字号/文字色不会覆盖它们。</li>
   <li><strong>作用域对吗？</strong> 媒体/容器/变体规则只在对应作用域和条件命中时生效。</li>
   <li><strong>规则保存了吗？</strong> 修改已有规则后点“应用”或切换到别的规则；不要误点“新增规则”。</li>
   <li><strong>是否用了变量？</strong> 检查 <code>var(--name)</code> 拼写和变量是否存在；未定义变量会回退。</li>

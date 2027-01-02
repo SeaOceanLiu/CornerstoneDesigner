@@ -31,6 +31,7 @@ public:
     bool init();
     int  run(int autoSeconds = 0);   // autoSeconds>0 时无人值守渲染指定秒数后干净退出
     void setOpenPathArg(const std::string& p) { m_openPathArg = p; }   // 命令行路径参数（启动即打开；长路径不经对话框）
+    void setAutoModeHint(bool v) { m_autoModeHint = v; }                // auto 模式：启动窗口固定确定性基线（不应用保存几何）
     void setStartupOptions(bool hidden, bool progressStdio) { m_startupHidden = hidden; m_startupProgressStdio = progressStdio; }
     void setStartupProgressFile(const std::string& path) { m_startupProgressFile = path; }
     void setDetachConsoleAfterReady(bool detach) { m_detachConsoleAfterReady = detach; }
@@ -44,6 +45,9 @@ private:
     void registerActions();
     bool loadSkeleton();
     void syncRootToWindow();            // 检测窗口尺寸变化 → root SetRect 触发布局重排
+    void applyStartupWindowGeometry();  // 启动：恢复上次窗口尺寸；超出屏幕可用区则最大化
+    void captureWindowGeometry();       // 退出：记录正常窗口尺寸与最大化状态
+    bool queryUsableDisplayBounds(int& x, int& y, int& w, int& h) const;
     void loadSettings();                // 启动：读 designer_settings.json（对话框记忆目录）
     void saveSettings() const;          // 变更即写（对话框选择后）
     bool applyDesignerTheme();          // 设计器自身 UI 主题（designer_theme.json）
@@ -104,11 +108,20 @@ private:
 
     // SDL3.dll 动态解析（UICS 未暴露窗口尺寸查询；窗口 resize 需要主动同步 root）
     struct SdlApi {
+        struct SdlRect { int x; int y; int w; int h; };
         bool loaded = false;
         void* dll = nullptr;
         void* (*getWindows)(int*) = nullptr;
-        void* (*setWindowSize)(void*, int, int) = nullptr;
-        int   (*getWindowSize)(void*, int*, int*) = nullptr;
+        bool  (*setWindowSize)(void*, int, int) = nullptr;
+        bool  (*getWindowSize)(void*, int*, int*) = nullptr;
+        unsigned (*getDisplayForWindow)(void*) = nullptr;      // SDL_GetDisplayForWindow
+        unsigned (*getPrimaryDisplay)() = nullptr;             // SDL_GetPrimaryDisplay
+        bool  (*getDisplayUsableBounds)(unsigned, SdlRect*) = nullptr;  // SDL_GetDisplayUsableBounds
+        bool  (*getDisplayBounds)(unsigned, SdlRect*) = nullptr;        // SDL_GetDisplayBounds
+        unsigned long long (*getWindowFlags)(void*) = nullptr; // SDL_GetWindowFlags
+        bool  (*maximizeWindow)(void*) = nullptr;              // SDL_MaximizeWindow
+        bool  (*setWindowPosition)(void*, int, int) = nullptr; // SDL_SetWindowPosition
+        bool  (*getWindowBordersSize)(void*, int*, int*, int*, int*) = nullptr; // SDL_GetWindowBordersSize
         void  (*setWindowTitle)(void*, const char*) = nullptr;   // SDL_SetWindowTitle（F5.4 窗口标题）
         unsigned (*getMouseState)(float*, float*) = nullptr;   // SDL_GetMouseState
         void*    (*getMouseFocus)() = nullptr;                 // SDL_GetMouseFocus
@@ -203,6 +216,10 @@ private:
     bool m_codeEditorMenuOpen = false;        // 菜单“代码编辑器/隐藏代码编辑器”状态同步缓存
     std::string m_lastFileDir;                // 文件对话框记忆目录（UTF-8；settings 持久化）
     std::string m_lastFolderDir;              // 目录对话框记忆目录（UTF-8）
+    std::string m_designerTheme = "dark";     // 设计器 UI 主题：dark | light（settings 持久化）
+    bool m_autoSettingsGuard = false;         // auto 模式：恢复用户设置文件并保护持久化主题选择
+    std::string m_autoOriginalDesignerTheme;  // auto 模式启动时的持久化主题（不写回覆盖）
+    bool m_autoSettingsWriteBlocked = false;  // auto 模式：既有设置不可读时不写盘/不删除
     // F5.4 最近文件（≤10；settings 持久化）+ 窗口标题（项目名 + 未保存 *）
     std::vector<std::string> m_recentFiles;   // 最近项目路径（UTF-8，分隔符统一 '\'；[0]=最近）
     Control m_recentPanel;                    // 自持"最近文件"子菜单面板（P0-98 动态：Remove/Add 复用，零泄漏）
@@ -236,6 +253,9 @@ private:
     int m_pendingRecentOpen = -1;            // 最近文件：延迟打开索引
     int m_pendingRecentWait = 0;             // 额外等待帧（菜单关闭/Recent 面板收起）
     int m_lastWinW = 0, m_lastWinH = 0;    // 上次已同步的窗口尺寸
+    int m_windowW = 0, m_windowH = 0;      // 上次窗口正常客户区尺寸（settings 持久化；0=未设置）
+    bool m_windowMaximized = false;        // 上次窗口最大化状态（settings 持久化）
+    bool m_autoModeHint = false;           // main 在 init 前告知 auto 模式（窗口几何使用默认基线）
 };
 
 }  // namespace Designer

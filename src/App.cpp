@@ -9,6 +9,7 @@
 #include "Designer/ControlModel.h"
 #include "Designer/DialogFocus.h"
 #include "Designer/DialogStyle.h"
+#include "Designer/DesignerPalette.h"
 #include "Designer/LogFile.h"
 
 #include "UICornerstone.h"
@@ -77,6 +78,13 @@ std::string wideToUtf8(const wchar_t* w) {
 
 // 对话框记忆目录配置文件（exe 同目录；F5.4 最近文件规划复用同一配置）
 constexpr const char* kSettingsFileName = "designer_settings.json";
+constexpr int kDefaultWindowWidth = 1920;
+constexpr int kDefaultWindowHeight = 1080;
+constexpr int kMinWindowWidth = 320;
+constexpr int kMinWindowHeight = 240;
+constexpr int kMaxSavedWindowSide = 16384;   // settings 中窗口尺寸上限（非法值忽略）
+constexpr unsigned long long kSdlWindowMinimizedFlag = 0x40ULL;   // SDL_WINDOW_MINIMIZED
+constexpr unsigned long long kSdlWindowMaximizedFlag = 0x80ULL;   // SDL_WINDOW_MAXIMIZED
 
 // 设计 21 阶段 2：退出确认对话框布局（具名常量，避免魔鬼数字）
 constexpr float kExitConfirmDlgW = 620.0f;
@@ -216,8 +224,19 @@ bool App::SdlApi::load() {
     if (!dll) return false;
 #ifdef _WIN32
     getWindows   = reinterpret_cast<void*(*)(int*)>(GetProcAddress((HMODULE)dll, "SDL_GetWindows"));
-    setWindowSize = reinterpret_cast<void*(*)(void*, int, int)>(GetProcAddress((HMODULE)dll, "SDL_SetWindowSize"));
-    getWindowSize = reinterpret_cast<int(*)(void*, int*, int*)>(GetProcAddress((HMODULE)dll, "SDL_GetWindowSize"));
+    setWindowSize = reinterpret_cast<bool(*)(void*, int, int)>(GetProcAddress((HMODULE)dll, "SDL_SetWindowSize"));
+    getWindowSize = reinterpret_cast<bool(*)(void*, int*, int*)>(GetProcAddress((HMODULE)dll, "SDL_GetWindowSize"));
+    getDisplayForWindow = reinterpret_cast<unsigned(*)(void*)>(GetProcAddress((HMODULE)dll, "SDL_GetDisplayForWindow"));
+    getPrimaryDisplay = reinterpret_cast<unsigned(*)()>(GetProcAddress((HMODULE)dll, "SDL_GetPrimaryDisplay"));
+    getDisplayUsableBounds = reinterpret_cast<bool(*)(unsigned, SdlRect*)>(
+        GetProcAddress((HMODULE)dll, "SDL_GetDisplayUsableBounds"));
+    getDisplayBounds = reinterpret_cast<bool(*)(unsigned, SdlRect*)>(
+        GetProcAddress((HMODULE)dll, "SDL_GetDisplayBounds"));
+    getWindowFlags = reinterpret_cast<unsigned long long(*)(void*)>(GetProcAddress((HMODULE)dll, "SDL_GetWindowFlags"));
+    maximizeWindow = reinterpret_cast<bool(*)(void*)>(GetProcAddress((HMODULE)dll, "SDL_MaximizeWindow"));
+    setWindowPosition = reinterpret_cast<bool(*)(void*, int, int)>(GetProcAddress((HMODULE)dll, "SDL_SetWindowPosition"));
+    getWindowBordersSize = reinterpret_cast<bool(*)(void*, int*, int*, int*, int*)>(
+        GetProcAddress((HMODULE)dll, "SDL_GetWindowBordersSize"));
     setWindowTitle = reinterpret_cast<void(*)(void*, const char*)>(GetProcAddress((HMODULE)dll, "SDL_SetWindowTitle"));
     getMouseState = reinterpret_cast<unsigned(*)(float*, float*)>(GetProcAddress((HMODULE)dll, "SDL_GetMouseState"));
     getMouseFocus = reinterpret_cast<void*(*)()>(GetProcAddress((HMODULE)dll, "SDL_GetMouseFocus"));
@@ -231,8 +250,19 @@ bool App::SdlApi::load() {
     destroyCursor = reinterpret_cast<void(*)(void*)>(GetProcAddress((HMODULE)dll, "SDL_DestroyCursor"));
 #else
     getWindows   = reinterpret_cast<void*(*)(int*)>(dlsym(dll, "SDL_GetWindows"));
-    setWindowSize = reinterpret_cast<void*(*)(void*, int, int)>(dlsym(dll, "SDL_SetWindowSize"));
-    getWindowSize = reinterpret_cast<int(*)(void*, int*, int*)>(dlsym(dll, "SDL_GetWindowSize"));
+    setWindowSize = reinterpret_cast<bool(*)(void*, int, int)>(dlsym(dll, "SDL_SetWindowSize"));
+    getWindowSize = reinterpret_cast<bool(*)(void*, int*, int*)>(dlsym(dll, "SDL_GetWindowSize"));
+    getDisplayForWindow = reinterpret_cast<unsigned(*)(void*)>(dlsym(dll, "SDL_GetDisplayForWindow"));
+    getPrimaryDisplay = reinterpret_cast<unsigned(*)()>(dlsym(dll, "SDL_GetPrimaryDisplay"));
+    getDisplayUsableBounds = reinterpret_cast<bool(*)(unsigned, SdlRect*)>(
+        dlsym(dll, "SDL_GetDisplayUsableBounds"));
+    getDisplayBounds = reinterpret_cast<bool(*)(unsigned, SdlRect*)>(
+        dlsym(dll, "SDL_GetDisplayBounds"));
+    getWindowFlags = reinterpret_cast<unsigned long long(*)(void*)>(dlsym(dll, "SDL_GetWindowFlags"));
+    maximizeWindow = reinterpret_cast<bool(*)(void*)>(dlsym(dll, "SDL_MaximizeWindow"));
+    setWindowPosition = reinterpret_cast<bool(*)(void*, int, int)>(dlsym(dll, "SDL_SetWindowPosition"));
+    getWindowBordersSize = reinterpret_cast<bool(*)(void*, int*, int*, int*, int*)>(
+        dlsym(dll, "SDL_GetWindowBordersSize"));
     setWindowTitle = reinterpret_cast<void(*)(void*, const char*)>(dlsym(dll, "SDL_SetWindowTitle"));
     getMouseState = reinterpret_cast<unsigned(*)(float*, float*)>(dlsym(dll, "SDL_GetMouseState"));
     getMouseFocus = reinterpret_cast<void*(*)()>(dlsym(dll, "SDL_GetMouseFocus"));
@@ -473,8 +503,126 @@ void App::syncRootToWindow() {
         std::printf("[App] window resized to %dx%d, root->SetRect\n", w, h);
     }
 
+    // 普通态持续记录最新客户区尺寸；最大化/最小化不覆盖正常尺寸。
+    if (m_sdl.getWindowFlags) {
+        const unsigned long long flags = m_sdl.getWindowFlags(win);
+        const bool maximized = (flags & kSdlWindowMaximizedFlag) != 0;
+        const bool minimized = (flags & kSdlWindowMinimizedFlag) != 0;
+        if (!maximized && !minimized && w <= kMaxSavedWindowSide && h <= kMaxSavedWindowSide) {
+            m_windowW = w;
+            m_windowH = h;
+        }
+    }
     m_lastWinW = w;
     m_lastWinH = h;
+}
+
+// 当前主窗口所在显示器的可用工作区：窗口显示器不可用时回退主显示器；
+// 可用区查询失败时回退 display bounds。
+bool App::queryUsableDisplayBounds(int& x, int& y, int& w, int& h) const {
+    x = 0;
+    y = 0;
+    w = 0;
+    h = 0;
+    if (!m_sdl.loaded) return false;
+    unsigned display = 0;
+    if (m_sdl.getDisplayForWindow && m_sdl.mainWindow)
+        display = m_sdl.getDisplayForWindow(m_sdl.mainWindow);
+    if (!display && m_sdl.getPrimaryDisplay) display = m_sdl.getPrimaryDisplay();
+    if (!display) return false;
+    SdlApi::SdlRect r{};
+    if (m_sdl.getDisplayUsableBounds && m_sdl.getDisplayUsableBounds(display, &r) &&
+        r.w > 0 && r.h > 0) {
+        x = r.x;
+        y = r.y;
+        w = r.w;
+        h = r.h;
+        return true;
+    }
+    r = SdlApi::SdlRect{};
+    if (m_sdl.getDisplayBounds && m_sdl.getDisplayBounds(display, &r) &&
+        r.w > 0 && r.h > 0) {
+        x = r.x;
+        y = r.y;
+        w = r.w;
+        h = r.h;
+        return true;
+    }
+    return false;
+}
+
+// 启动窗口几何：恢复上次正常尺寸；若尺寸超过当前屏幕可用区或上次为最大化，则最大化。
+void App::applyStartupWindowGeometry() {
+    if (!m_sdl.loaded || !m_sdl.getWindowSize || !m_sdl.mainWindow) return;
+    int curW = 0, curH = 0;
+    if (!m_sdl.getWindowSize(m_sdl.mainWindow, &curW, &curH) || curW <= 0 || curH <= 0) return;
+    const int savedW = m_windowW;
+    const int savedH = m_windowH;
+    const bool savedMax = m_windowMaximized;
+    int normalW = (savedW > 0 ? savedW : curW);
+    int normalH = (savedH > 0 ? savedH : curH);
+    if (normalW < kMinWindowWidth) normalW = kMinWindowWidth;
+    if (normalH < kMinWindowHeight) normalH = kMinWindowHeight;
+    int availX = 0, availY = 0, availW = 0, availH = 0;
+    const bool haveBounds = queryUsableDisplayBounds(availX, availY, availW, availH);
+    int borderT = 0, borderL = 0, borderB = 0, borderR = 0;
+    if (haveBounds && m_sdl.getWindowBordersSize)
+        m_sdl.getWindowBordersSize(m_sdl.mainWindow, &borderT, &borderL, &borderB, &borderR);
+    const int maxClientW = (availW - borderL - borderR > 0) ? availW - borderL - borderR : availW;
+    const int maxClientH = (availH - borderT - borderB > 0) ? availH - borderT - borderB : availH;
+    bool wantMax = savedMax;
+    if (haveBounds) {
+        if (normalW > maxClientW || normalH > maxClientH) {
+            wantMax = true;
+            if (normalW > maxClientW) normalW = maxClientW;
+            if (normalH > maxClientH) normalH = maxClientH;
+        }
+    } else {
+        // 无法查询显示器尺寸：保留创建/运行期已收口尺寸，不反向放大到超大保存值。
+        if (normalW > curW) normalW = curW;
+        if (normalH > curH) normalH = curH;
+    }
+    bool resized = false;
+    if (normalW != curW || normalH != curH) {
+        if (m_sdl.setWindowSize &&
+            m_sdl.setWindowSize(m_sdl.mainWindow, normalW, normalH)) {
+            resized = true;
+        }
+    }
+    if (haveBounds && m_sdl.setWindowPosition && (resized || wantMax)) {
+        // 调整尺寸或即将最大化前居中到当前显示器可用区（计入窗口边框），
+        // 避免取消最大化后窗口标题栏/边框/内容落出屏幕。
+        const int outerW = normalW + borderL + borderR;
+        const int outerH = normalH + borderT + borderB;
+        const int px = availX + (availW > outerW ? (availW - outerW) / 2 : 0) + borderL;
+        const int py = availY + (availH > outerH ? (availH - outerH) / 2 : 0) + borderT;
+        m_sdl.setWindowPosition(m_sdl.mainWindow, px, py);
+    }
+    if (wantMax && m_sdl.maximizeWindow) m_sdl.maximizeWindow(m_sdl.mainWindow);
+    m_windowW = normalW;
+    m_windowH = normalH;
+    m_windowMaximized = wantMax;
+    std::printf("[App] startup window saved=%dx%d max=%d usable=%dx%d normal=%dx%d -> maximize=%d\n",
+                savedW, savedH, savedMax ? 1 : 0, availW, availH, normalW, normalH,
+                wantMax ? 1 : 0);
+}
+
+// 退出保存：最大化时保留上次正常尺寸并记录最大化；普通态记录当前客户区尺寸。
+void App::captureWindowGeometry() {
+    if (!m_sdl.loaded || !m_sdl.mainWindow) return;
+    if (!m_sdl.getWindowFlags) return;   // 无法判定窗口形态时不改写已有正常尺寸/最大化记录
+    const unsigned long long flags = m_sdl.getWindowFlags(m_sdl.mainWindow);
+    const bool maximized = (flags & kSdlWindowMaximizedFlag) != 0;
+    const bool minimized = (flags & kSdlWindowMinimizedFlag) != 0;
+    m_windowMaximized = maximized;
+    if (!maximized && !minimized && m_sdl.getWindowSize) {
+        int w = 0, h = 0;
+        if (m_sdl.getWindowSize(m_sdl.mainWindow, &w, &h) && w > 0 && h > 0 &&
+            w <= kMaxSavedWindowSide && h <= kMaxSavedWindowSide) {
+            m_windowW = w;
+            m_windowH = h;
+        }
+    }
 }
 
 void App::emitStartupProgress(const char* phase, int progress) const {
@@ -515,11 +663,40 @@ void App::detachConsoleToLog() {
 }
 
 bool App::init() {
+    // 设置需在窗口创建前加载（窗口尺寸/最大化状态参与初始窗口几何）
+    loadSettings();   // 对话框记忆目录（exe 同目录 designer_settings.json）
+    if (m_autoModeHint) {
+        // 自动化回归使用确定性窗口基线，不受用户保存的尺寸/最大化状态影响
+        m_windowW = kDefaultWindowWidth;
+        m_windowH = kDefaultWindowHeight;
+        m_windowMaximized = false;
+    } else {
+        if (m_windowW <= 0) m_windowW = kDefaultWindowWidth;
+        if (m_windowH <= 0) m_windowH = kDefaultWindowHeight;
+    }
+    int initW = m_windowW;
+    int initH = m_windowH;
+#ifdef _WIN32
+    // 创建期先按主显示器工作区收口，避免超大恢复尺寸创建过大的离屏缓冲；
+    // 实际最大化判定随后按窗口所在显示器可用工作区执行。
+    // auto 回归模式不按工作区收口，保持确定性窗口基线（即使主机可用区较小）。
+    if (!m_autoModeHint) {
+        RECT workArea{};
+        if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0)) {
+            const int workW = static_cast<int>(workArea.right - workArea.left);
+            const int workH = static_cast<int>(workArea.bottom - workArea.top);
+            if (workW > 0 && workH > 0) {
+                if (initW > workW) initW = workW;
+                if (initH > workH) initH = workH;
+            }
+        }
+    }
+#endif
     m_ui = UICornerstone::UICornerstone::Create(
         UICornerstone::UICornerstone::Config{}
             .WithBackend("sdl3")
             .WithResourceRoot(exeRelative("assets"))
-            .WithWindow("CornerstoneDesigner", 1920, 1080)
+            .WithWindow("CornerstoneDesigner", initW, initH)
             .WithWindowFlags(UIWindowFlags::Resizable |
                              (m_startupHidden ? UIWindowFlags::Hidden : 0u)));
     if (!m_ui) {
@@ -532,7 +709,7 @@ bool App::init() {
     }
     // 动作注册必须先于布局解析：引擎在 LoadLayout 解析期将 instance->actions 注入
     // parser handlers 绑定菜单项 onClick——先解析后注册会导致所有菜单项无回调（静默失效）
-    loadSettings();   // 对话框记忆目录（exe 同目录 designer_settings.json）
+    Palette::SetLight(m_designerTheme == "light");
     registerActions();
     emitStartupProgress("layout_start", 20);
     if (!loadSkeleton()) {
@@ -553,6 +730,7 @@ bool App::init() {
     // 注：引擎 binding 的 GetNativeWindowHandle() 返回的不是 SDL_Window*（与 SDL_GetMouseFocus
     // 的指针空间不一致），曾致守卫恒阻塞——设计器 SDL 全部输入失效（工具拖放/页签拖动死、假框选消失）。
     m_sdl.mainWindow = m_sdl.windowHandle();
+    if (!m_autoModeHint) applyStartupWindowGeometry();
     setupCanvas();
     emitStartupProgress("canvas", 80);
     setupTreeContextMenu();   // P0-105：控件树右键菜单
@@ -614,14 +792,19 @@ bool App::init() {
         if (auto b = m_ui->FindControl("propSlots"); b.IsValid())
             b.SetCallback(PropertyNames::kEventClick,
                           [this](const Event&) { if (m_canvas) m_canvas->ShowSlotManagerDialog(); });
+        if (auto b = m_ui->FindControl("propReset"); b.IsValid())
+            b.SetCallback(PropertyNames::kEventClick,
+                          [this](const Event&) { if (m_canvas) m_canvas->ResetSelectedDefaults(); });
     }
 
-    // 初始化基准尺寸（同时捕获主窗口句柄——仅此一窗时 [0] 即主窗）
+    // 捕获主窗口句柄并按初始/恢复后的窗口尺寸同步 root（最大化可能在下一帧才反映到 SDL 尺寸）
     if (m_sdl.loaded && m_sdl.getWindowSize) {
         void* win = m_sdl.windowHandle();
         if (win) {
             m_sdl.mainWin = win;
-            m_sdl.getWindowSize(win, &m_lastWinW, &m_lastWinH);
+            m_lastWinW = 0;
+            m_lastWinH = 0;
+            syncRootToWindow();
         }
     }
     // 设计 21 阶段 2：子类化主窗口 WndProc 拦截 WM_CLOSE（设置宿主标志，下一帧统一处理退出请求）
@@ -630,7 +813,13 @@ bool App::init() {
     emitStartupProgress("recent", 85);
     refreshRecentMenu();
     emitStartupProgress("theme_start", 90);
-    applyDesignerTheme();   // 设计器 UI 主题（独立于项目 theme；缺失时降级）
+    if (!applyDesignerTheme()) {
+        if (m_designerTheme != "dark") {
+            std::printf("[Theme] designer theme fallback to dark\n");
+            m_designerTheme = "dark";
+            applyDesignerTheme();
+        }
+    }
     emitStartupProgress("theme_done", 95);
     updateWindowTitle();
     if (m_startupHidden) {
@@ -720,7 +909,8 @@ static std::string canonicalRecentPath(std::string path) {
 // 文件缺失/非法时仅诊断，不阻塞启动；菜单“视图→重新加载设计器主题”可热重载。
 bool App::applyDesignerTheme() {
     if (!m_ui) return false;
-    const std::string path = exeRelative("designer_theme.json");
+    const bool light = (m_designerTheme == "light");
+    const std::string path = exeRelative(light ? "designer_theme_light.json" : "designer_theme.json");
     std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
     if (!f) {
         std::printf("[Theme] designer theme not found: %s\n", path.c_str());
@@ -737,7 +927,9 @@ bool App::applyDesignerTheme() {
         std::printf("[Theme] ApplyTheme failed: %s\n", m_ui->GetLastError().c_str());
         return false;
     }
-    std::printf("[Theme] designer UI theme applied: %s\n", path.c_str());
+    Palette::SetLight(light);
+    if (m_canvas) m_canvas->OnDesignerThemeChanged();
+    std::printf("[Theme] designer UI theme applied (%s): %s\n", light ? "light" : "dark", path.c_str());
     return true;
 }
 
@@ -796,8 +988,24 @@ void App::loadSettings() {
     if (!f) return;
     const nlohmann::json j = nlohmann::json::parse(f, nullptr, false);
     if (!j.is_object()) return;
-    m_lastFileDir = j.value("lastFileDir", std::string());
-    m_lastFolderDir = j.value("lastFolderDir", std::string());
+    if (j.contains("lastFileDir") && j["lastFileDir"].is_string())
+        m_lastFileDir = j["lastFileDir"].get<std::string>();
+    if (j.contains("lastFolderDir") && j["lastFolderDir"].is_string())
+        m_lastFolderDir = j["lastFolderDir"].get<std::string>();
+    if (!m_autoSettingsGuard && j.contains("designerTheme") && j["designerTheme"].is_string()) {
+        const std::string dt = j["designerTheme"].get<std::string>();
+        if (dt == "light" || dt == "dark") m_designerTheme = dt;
+    }
+    if (j.contains("windowWidth") && j["windowWidth"].is_number_integer()) {
+        const long long v = j["windowWidth"].get<long long>();
+        if (v > 0 && v <= kMaxSavedWindowSide) m_windowW = static_cast<int>(v);
+    }
+    if (j.contains("windowHeight") && j["windowHeight"].is_number_integer()) {
+        const long long v = j["windowHeight"].get<long long>();
+        if (v > 0 && v <= kMaxSavedWindowSide) m_windowH = static_cast<int>(v);
+    }
+    if (j.contains("windowMaximized") && j["windowMaximized"].is_boolean())
+        m_windowMaximized = j["windowMaximized"].get<bool>();
     if (j.contains("codeEditor") && j["codeEditor"].is_object()) {
         const nlohmann::json& eo = j["codeEditor"];
         if (eo.contains("font") && eo["font"].is_string()) m_codeEditorOptions.fontName = eo["font"].get<std::string>();
@@ -816,13 +1024,17 @@ void App::loadSettings() {
         }
     }
     m_recentFiles.clear();
-    for (const auto& raw : j.value("recentFiles", std::vector<std::string>{})) {
-        if (m_recentFiles.size() >= 10) break;
-        if (raw.empty()) continue;
-        const std::string p = canonicalRecentPath(raw);
-        if (std::find(m_recentFiles.begin(), m_recentFiles.end(), p) != m_recentFiles.end())
-            continue;   // 旧设置里 '/' 与 '\' 变体只保留最前一条
-        m_recentFiles.push_back(p);
+    if (j.contains("recentFiles") && j["recentFiles"].is_array()) {
+        for (const auto& raw : j["recentFiles"]) {
+            if (!raw.is_string()) continue;
+            if (m_recentFiles.size() >= 10) break;
+            const std::string& value = raw.get_ref<const std::string&>();
+            if (value.empty()) continue;
+            const std::string p = canonicalRecentPath(value);
+            if (std::find(m_recentFiles.begin(), m_recentFiles.end(), p) != m_recentFiles.end())
+                continue;   // 旧设置里 '/' 与 '\' 变体只保留最前一条
+            m_recentFiles.push_back(p);
+        }
     }
     // 启动清理：已删除/不可达路径不保留（用户报障：资源管理器删除后仍留在列表）
     // 注：exists 走 appFsPath（\\?\ 前缀）——超长路径（>260）不再被误判为失效 ✗
@@ -835,9 +1047,14 @@ void App::loadSettings() {
 }
 
 void App::saveSettings() const {
+    if (m_autoSettingsWriteBlocked) return;
     nlohmann::json j;
     j["lastFileDir"] = m_lastFileDir;
     j["lastFolderDir"] = m_lastFolderDir;
+    j["designerTheme"] = m_autoSettingsGuard ? m_autoOriginalDesignerTheme : m_designerTheme;
+    j["windowWidth"] = m_windowW;
+    j["windowHeight"] = m_windowH;
+    j["windowMaximized"] = m_windowMaximized;
     j["recentFiles"] = m_recentFiles;   // F5.4 最近文件（≤10）
     j["codeEditor"] = {
         { "font", m_codeEditorOptions.fontName },
@@ -866,7 +1083,7 @@ void App::recordRecentFile(const std::string& path, bool persist, bool deferRefr
 
 // F5.4：动态重建"最近文件"子菜单（P0-98 已闭环——SetCallback("click") 对动态项生效 ✓）。
 // 自持面板复用：RemoveItem 旧项 → AddItem 新项（零面板泄漏）；仅实际项、无预留空槽；
-// 标题=压缩路径；点击=索引回调（即时打开）。
+// 标题=压缩路径；点击=索引回调（即时打开）。主题由引擎菜单遍历/挂接继承自动同步。
 void App::refreshRecentMenu() {
     if (!m_ui) return;
     auto item = m_ui->FindControl("recentMenu");
@@ -1094,6 +1311,7 @@ void App::registerActions() {
         "onMenuZoom25", "onMenuZoom50", "onMenuZoom75", "onMenuZoom100",
         "onMenuZoom150", "onMenuZoom200",
         "onMenuToggleGrid", "onMenuToggleSnap", "onMenuPreview",
+        "onMenuDesignerThemeDark", "onMenuDesignerThemeLight",
         "onMenuReloadDesignerTheme", "onMenuAbout",
     };
     static const wchar_t* kCsdFilter =
@@ -1240,6 +1458,23 @@ void App::registerActions() {
                 }
                 m_reportPendingDir = rdir;
                 m_reportPendingDelay = 2;                // 等预览渲染两帧后泵内捕获
+            }));
+        } else if (std::string(name) == "onMenuDesignerThemeDark" ||
+                   std::string(name) == "onMenuDesignerThemeLight") {
+            const bool light = (std::string(name) == "onMenuDesignerThemeLight");
+            m_ui->RegisterAction(name, guard([this, light](Control) {
+                const std::string prev = m_designerTheme;
+                m_designerTheme = light ? "light" : "dark";
+                if (applyDesignerTheme()) {
+                    saveSettings();
+                    if (m_canvas)
+                        m_canvas->SetStatusHint(light ? u8"设计器主题：明亮（极光玻璃）"
+                                                      : u8"设计器主题：暗色");
+                } else {
+                    m_designerTheme = prev;   // 应用失败保留原主题选择
+                    if (m_canvas)
+                        m_canvas->SetStatusHint(u8"设计器主题切换失败：保留当前主题");
+                }
             }));
         } else if (std::string(name) == "onMenuReloadDesignerTheme") {
             m_ui->RegisterAction(name, guard([this](Control) { applyDesignerTheme(); }));
@@ -1698,16 +1933,16 @@ void App::openOptionsDialog() {
         DialogStyle::styleDialogChrome(m_ui.get(), m_optionsDlg);
         Control title = m_ui->CreateLabel(u8"代码编辑选项", 18.0f, 24, 16, 240, 30);
         Control lbFont = m_ui->CreateLabel(u8"字体名", 16.0f, 24, 58, 90, 28);
-        m_optFontCombo = m_ui->CreateComboBox(128, 56, 380, 30);
+        m_optFontCombo = Palette::CreateThemedComboBox(m_ui.get(), 128, 56, 380, 30);
         Control lbSize = m_ui->CreateLabel(u8"字号", 16.0f, 24, 98, 90, 28);
-        m_optSizeCombo = m_ui->CreateComboBox(128, 96, 160, 30);
+        m_optSizeCombo = Palette::CreateThemedComboBox(m_ui.get(), 128, 96, 160, 30);
         Control lbLine = m_ui->CreateLabel(u8"行高", 16.0f, 24, 138, 90, 28);
-        m_optLineHeightCombo = m_ui->CreateComboBox(128, 136, 160, 30);
+        m_optLineHeightCombo = Palette::CreateThemedComboBox(m_ui.get(), 128, 136, 160, 30);
         Control lbStyle = m_ui->CreateLabel(u8"样式", 16.0f, 24, 180, 90, 28);
         m_optShowLineNumbers = m_ui->CreateCheckBox(u8"显示行号", 128, 178, 170, 28);
         m_optCurrentLineHighlight = m_ui->CreateCheckBox(u8"当前行高亮", 316, 178, 190, 28);
         Control lbIndent = m_ui->CreateLabel(u8"缩进宽度", 16.0f, 24, 218, 90, 28);
-        m_optTabWidthCombo = m_ui->CreateComboBox(128, 216, 160, 30);
+        m_optTabWidthCombo = Palette::CreateThemedComboBox(m_ui.get(), 128, 216, 160, 30);
         DialogStyle::styleLabel(title, 18);
         DialogStyle::styleLabel(lbFont);
         DialogStyle::styleLabel(lbSize);
@@ -2227,7 +2462,7 @@ void App::openProjectDialog(ProjectDialogMode mode) {
         m_projParent = m_ui->CreateEditBox(116, 94, 430, 30);
         auto btnBrowse = m_ui->CreateButton(u8"浏览…", 552, 94, 76, 30);
         auto lbLang = m_ui->CreateLabel(u8"工程类型", 16.0f, 20, 135, 90, 28);
-        m_projLang = m_ui->CreateComboBox(116, 134, 220, 30);
+        m_projLang = Palette::CreateThemedComboBox(m_ui.get(), 116, 134, 220, 30);
         m_projHint = m_ui->CreateLabel(u8"", 16.0f, 20, 188, 600, 96);
         DialogStyle::styleLabel(lbName);
         DialogStyle::styleLabel(lbParent);
@@ -5003,6 +5238,48 @@ int App::run(int autoSeconds) {
     SetUnhandledExceptionFilter(&unhandledExceptionLog);   // P0-105：挂死/退出定位
 #endif
     std::printf("[App] CornerstoneDesigner build %s\n", CORNERSTONE_BUILD_TIMESTAMP);
+    const bool autoMode = autoSeconds > 0;
+    const std::string originalDesignerTheme = m_designerTheme;
+    std::chrono::steady_clock::time_point deadline;
+    struct AutoSettingsRestore {
+        bool active = false;
+        bool existed = false;
+        std::string path;
+        std::string bytes;
+        ~AutoSettingsRestore() {
+            if (!active) return;
+            if (existed) {
+                if (!appWriteFileBytes(path, bytes))
+                    std::printf("[App] failed to restore designer_settings.json\n");
+            } else {
+                std::error_code ec;
+                std::filesystem::remove(appFsPath(path), ec);
+            }
+        }
+    } autoSettingsRestore;
+    if (autoMode) {
+        // 快照必须先于任何落盘（含命令行路径打开的最近文件写入），退出还原原始字节
+        m_autoSettingsGuard = true;
+        m_autoOriginalDesignerTheme = originalDesignerTheme;
+        autoSettingsRestore.path = exeRelative(kSettingsFileName);
+        std::error_code existsEc;
+        const bool existed = std::filesystem::exists(appFsPath(autoSettingsRestore.path), existsEc);
+        if (existsEc) {
+            m_autoSettingsWriteBlocked = true;
+            std::printf("[App] auto mode cannot inspect designer_settings.json (%s); persistence disabled\n",
+                        existsEc.message().c_str());
+        } else if (existed) {
+            if (appReadFileBytes(autoSettingsRestore.path, autoSettingsRestore.bytes)) {
+                autoSettingsRestore.existed = true;
+                autoSettingsRestore.active = true;
+            } else {
+                m_autoSettingsWriteBlocked = true;
+                std::printf("[App] auto mode cannot read existing designer_settings.json; leaving it untouched\n");
+            }
+        } else {
+            autoSettingsRestore.active = true;   // 原本不存在：退出时删除自动模式新建的文件
+        }
+    }
     // 命令行路径参数：启动即打开（超长路径不经文件对话框——不依赖系统长路径注册表）
     if (!m_openPathArg.empty() && m_canvas) {
         std::string ext;
@@ -5020,8 +5297,15 @@ int App::run(int autoSeconds) {
             updateWindowTitle();
         }
     }
-    std::chrono::steady_clock::time_point deadline;
-    bool autoMode = autoSeconds > 0;
+    if (autoMode && m_designerTheme != "dark") {
+        // 自动化回归以暗色设计器主题为确定性基线（仅运行期覆盖；退出恢复设置文件与原主题）
+        m_designerTheme = "dark";
+        if (!applyDesignerTheme()) {
+            std::printf("[Theme] auto dark base apply failed; restoring previous designer theme\n");
+            m_designerTheme = originalDesignerTheme;
+            applyDesignerTheme();
+        }
+    }
     if (autoMode) {
         // auto=3（预览冒烟）需更多帧完成像素校验（Present 前捕获额外一帧）
         // auto=2/3 需容纳新引擎 Debug 启动 + 自测/预览；仍由帧末 deadline 收尾
@@ -5237,11 +5521,25 @@ int App::run(int autoSeconds) {
                 // P0-98 动态端到端：自持面板项数与列表一致（Remove/Add 复用重建 ✓）
                 const bool menuOk = rm.IsValid() && rm.GetBool(PropertyNames::kEnabled) &&
                                     m_recentItems.size() == m_recentFiles.size();
-                std::printf("[AUTO1] recent order=%d sep=%d cap=%d menu=%d dyn=%zu -> %s\n",
+                auto sameRgb = [](const UIColor& a, const UIColor& b) {
+                    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+                };
+                const UIColor rpBg = m_recentPanel.IsValid()
+                    ? m_recentPanel.GetColor(PropertyNames::kBackground) : UIColor{};
+                const UIColor rpText = m_recentPanel.IsValid()
+                    ? m_recentPanel.GetColor(PropertyNames::kText) : UIColor{};
+                const UIColor rpHover = m_recentPanel.IsValid()
+                    ? m_recentPanel.GetColor(PropertyNames::kStateHover) : UIColor{};
+                const bool recentPanelStyleOk = m_recentPanel.IsValid() &&
+                    sameRgb(rpBg, Palette::PanelBg()) && sameRgb(rpText, Palette::Text()) &&
+                    sameRgb(rpHover, Palette::MenuHoverBg()) &&
+                    m_recentPanel.GetBool(PropertyNames::kBorderVisible);
+                std::printf("[AUTO1] recent order=%d sep=%d cap=%d menu=%d dyn=%zu panelTheme=%d -> %s\n",
                             orderOk ? 1 : 0, sepOk ? 1 : 0,
                             (int)m_recentFiles.size(), menuOk ? 1 : 0,
-                            m_recentItems.size(),
-                            (orderOk && sepOk && capOk && menuOk) ? "RECENT-OK" : "RECENT-FAIL");
+                            m_recentItems.size(), recentPanelStyleOk ? 1 : 0,
+                            (orderOk && sepOk && capOk && menuOk && recentPanelStyleOk)
+                                ? "RECENT-OK" : "RECENT-FAIL");
                 m_recentFiles.clear();
                 refreshRecentMenu();
                 const bool emptyOk = rm.IsValid() && !rm.GetBool(PropertyNames::kEnabled) &&
@@ -5282,7 +5580,9 @@ int App::run(int autoSeconds) {
                     m_ui->PushEvent(ue);
                 }
                 // 代码编辑显示选项：codeEditor 设置读写往返（恢复原设置文件）
-                {
+                if (m_autoSettingsWriteBlocked) {
+                    std::printf("[AUTO1] code-editor options probe skipped (settings persistence blocked)\n");
+                } else {
                     const std::string sp = exeRelative(kSettingsFileName);
                     std::string orig;
                     const bool hadOrig = appReadFileBytes(sp, orig);
@@ -5459,6 +5759,16 @@ int App::run(int autoSeconds) {
         frame++;
     }
 
+    if (!autoMode) {
+        captureWindowGeometry();
+        saveSettings();
+    }
+    if (autoMode) {
+        m_designerTheme = originalDesignerTheme;
+        m_autoSettingsGuard = false;
+        m_autoOriginalDesignerTheme.clear();
+        m_autoSettingsWriteBlocked = false;
+    }
     std::printf("[App] exit cleanly, %d frames\n", frame);
     return 0;
 }

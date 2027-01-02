@@ -61,7 +61,7 @@ CornerstoneLauncher.exe
 build_scripts\make_release.bat
 ```
 
-输出到项目根目录 `release/`（已加入 `.gitignore`），包含 Release exe、运行时 DLL、`assets/`、`themes/`、`schema/`、`sdk/`、用户手册、README、LICENSE，以及官方 `vc_redist.x64.exe` + `install_vc_runtime.bat` + `VC_Runtime_README_zh-CN.txt`；不包含日志、`designer_settings.json` 或 `Temp/`。
+输出到项目根目录 `release/`（已加入 `.gitignore`），包含 Release exe、运行时 DLL、`assets/`、`themes/`、`schema/`、`sdk/`、用户手册、README、LICENSE，以及官方 `vc_redist.x64.exe` + `install_vc_runtime.bat` + `VC_Runtime_README_zh-CN.txt`；全新生成时不创建日志、`designer_settings.json` 或 `Temp/`；若 `release/` 中已有 `designer_settings.json`（最近文件、设计器主题选择、窗口尺寸与最大化状态），本地重建会先备份并在打包后保留，分发前请勿携带本地设置。
 
 Release 使用 MSVC 动态运行库；目标机器需要 **Microsoft Visual C++ 2015–2022 x64 运行库**。建议随包提供微软官方 `VC_redist.x64.exe`，不要只复制单个运行库 DLL。
 

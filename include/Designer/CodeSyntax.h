@@ -22,10 +22,10 @@ enum class Language {
     Json,
 };
 
-// 当前设计器暗色主题的样式定义 JSON（v1，仅 foreground）。
-std::string CppDarkStyleDefsJson();
-std::string JsonDarkStyleDefsJson();
-std::string StyleDefsJson(Language language);
+// 代码高亮样式定义 JSON（v1，仅 foreground）；按当前主题背景选择亮色或暗色配色。
+std::string CppStyleDefsJson(bool light);
+std::string JsonStyleDefsJson(bool light);
+std::string StyleDefsJson(Language language, bool light);
 Language LanguageForPath(const std::string& relPath);
 
 // 对规范化为 LF 的 UTF-8 源码做轻量词法分析，返回有序、不重叠的样式区间。

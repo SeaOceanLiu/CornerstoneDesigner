@@ -5,5 +5,6 @@
 namespace Designer::ConstDef {
 
 inline constexpr float kMinGridCell = 5.0f;   // 画布网格间距 / 网格吸附最小单元格（像素）
+inline constexpr float kScrollbarThickness = 8.0f;   // 设计器统一滚动条厚度（逻辑像素）
 
 }  // namespace Designer::ConstDef

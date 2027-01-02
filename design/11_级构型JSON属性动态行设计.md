@@ -1,4 +1,4 @@
-# 11_级构型 JSON 属性动态行设计
+﻿# 11_级构型 JSON 属性动态行设计
 
 > 提出方：CornerstoneDesigner
 > 状态：**v1.2.2（2026-12-11 schema 已交付；CanvasPane inc()/kUnsafe 已按 v1.2.1 条件化同步）**
@@ -397,6 +397,8 @@ V1 明确保留以下 adapter，不递归：
 | MenuItem / cellControls / leadingControl | 动态引用 | — | false | false | 排除 |
 
 WinFrame `title-label` 的 schema/parser 在 CR20261203005 M2 补齐，作为 V1.5/M2 增量，不在 CR20261116001 V1 阻塞。
+
+> as-built（2027-01-01，CR20261230002 D7）：上表 ComboBox 的 `list-scroll-bar` 与 TreeView（以及后续交付的 ListView/TextArea/CodeEditor）的 `scroll-bar`/`h-scroll-bar` 已改为 `x-embedded-control` 声明的 `part-scroll-bar` 内嵌部件（`serializable:true`），由 `part-scroll-bar` schema（仅 `thickness`+4 色）与设计器通用内嵌部件行持久化/导出/回放；旧的“不纳入 V1/内部件 serializable:false”仅代表 CR20261116001 当时快照。
 
 #### 5.8.6 UI 形态：树形行 vs TreeView
 

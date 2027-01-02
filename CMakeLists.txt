@@ -116,6 +116,9 @@ if(WIN32)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             ${CMAKE_CURRENT_SOURCE_DIR}/layouts/designer_theme.json
             $<TARGET_FILE_DIR:CornerstoneDesigner>/designer_theme.json
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${CMAKE_CURRENT_SOURCE_DIR}/layouts/designer_theme_light.json
+            $<TARGET_FILE_DIR:CornerstoneDesigner>/designer_theme_light.json
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             ${CMAKE_CURRENT_SOURCE_DIR}/themes
             $<TARGET_FILE_DIR:CornerstoneDesigner>/themes

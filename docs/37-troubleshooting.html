@@ -78,15 +78,18 @@
 <h2>43.7 设计器主题不生效</h2>
 
 <ul>
-  <li>确认修改的是 exe 同目录的 <code>designer_theme.json</code>，不是源码目录里的文件。</li>
+  <li>确认修改的是 exe 同目录的 <code>designer_theme.json</code>（暗色）或 <code>designer_theme_light.json</code>（明亮极光），不是源码目录里的文件；当前选择由 <span class="menu-path">视图 → 设计器主题：暗色 / 设计器主题：明亮（极光玻璃）</span> 决定（记入 <code>designer_settings.json</code> 的 <code>designerTheme</code>）。</li>
   <li>修改后选择 <span class="menu-path">视图 → 重新加载设计器主题</span>。</li>
-  <li>查看控制台 <code>[Theme]</code> 日志：文件缺失、JSON 非法或 ApplyTheme 失败都会打印。</li>
-  <li>设计器主题只影响设计器 UI，不影响项目画布/预览。</li>
+  <li>查看控制台 <code>[Theme]</code> 日志：文件缺失、JSON 非法或 ApplyTheme 失败都会打印；菜单切换失败会保留当前设计器主题并提示，启动时若所选明亮主题不可用则回退暗色主题。</li>
+  <li>设计器主题只影响设计器 UI，不影响项目画布/预览；代码编辑区随设计器主题切换亮/暗表面配色与语法高亮。项目主题中的 <code>code-editor</code> 规则只影响预览/工程运行。</li>
+  <li>明亮主题下取色器弹窗、下拉框滚动条、最近文件子菜单与 NumericUpDown 箭头 7 色会由引擎按当前主题直接绘制；TreeView/ListView/ComboBox/TextArea/CodeEditor 的内嵌滚动条随 <code>scroll-bar</code> 主题规则（设计器统一 <code>thickness: 8</code>）或宿主内嵌部件行生效。若旧工程仍含 TextArea/CodeEditor 顶层 <code>scrollbar-thickness</code>，strict 校验会拒绝并提示迁移，请改为宿主节点内的 <code>scroll-bar.thickness</code>（详见 32.3 主题说明与属性面板“内嵌滚动条”组）。</li>
 </ul>
 
 <h2>43.8 最近文件/路径问题</h2>
 
 <ul>
+  <li>最近文件或设计器主题选择丢失：设置保存在 exe 同目录 <code>designer_settings.json</code>；确认清理脚本没有删除它（<code>make_release.bat</code> 重建 <code>release/</code> 会保留已有设置文件，视图菜单切换主题与打开/保存工程会立即写盘，下次启动自动恢复）。</li>
+  <li>启动后窗口大小/最大化异常：启动会恢复上次窗口大小与最大化状态，若保存尺寸超过当前屏幕可用区域会自动最大化；可调整窗口大小后正常退出以重新记录，或编辑/删除 <code>designer_settings.json</code> 中的 <code>windowWidth</code>/<code>windowHeight</code>/<code>windowMaximized</code> 后重启。</li>
   <li>最近文件失效：打开时会自动移除；检查文件是否被移动/删除。</li>
   <li>最近文件重复：同一路径的 <code>/</code> 与 <code>\</code> 分隔符会规范为同一条记录，旧 <code>designer_settings.json</code> 中的重复项会在启动读取时自动合并。</li>
   <li>超长路径：设计器内部使用长路径兼容处理；仍建议避免过深目录。</li>

@@ -97,7 +97,7 @@
 
 <p><strong>提示文本（悬停 / tooltip）</strong>：所有可放置控件都提供“提示文本（悬停）”单行字段（原始 JSON 键 <code>tooltip</code>）。非空时，鼠标悬停显示该文本（与文本是否截断无关）；留空时回退引擎的“截断自动提示”。子控件/内部条目（树行、列表单元格、页签、状态栏段、菜单项等）的提示优先于容器显式提示；提示浮层不参与布局、命中与焦点。</p>
 
-<p>提示浮层的<strong>外观只能通过主题</strong>调整（引擎没有逐控件/实例级样式 API；实例级只有开关、延迟、最大宽度）：类 <code>label.tooltip</code>，可配置背景、文字色、边框、圆角、内边距、字体与字号。项目主题（<span class="menu-path">编辑 → 主题…</span> 或 <span class="menu-path">编辑 → 主题 JSON…</span>）作用于预览和工程运行的界面（设计画布不套用项目主题），界面操作步骤见 <a href="19-theme-declarations.html">主题：声明 → 19.7 用主题管理器配置 Tooltip</a>；设计器自身的提示使用 <code>layouts/designer_theme.json</code> 中的同名规则（<span class="menu-path">视图 → 重新加载设计器主题</span> 生效）。最小配置示例：</p>
+<p>提示浮层的<strong>外观只能通过主题</strong>调整（引擎没有逐控件/实例级样式 API；实例级只有开关、延迟、最大宽度）：类 <code>label.tooltip</code>，可配置背景、文字色、边框、圆角、内边距、字体与字号。项目主题（<span class="menu-path">编辑 → 主题…</span> 或 <span class="menu-path">编辑 → 主题 JSON…</span>）作用于预览和工程运行的界面（设计画布不套用项目主题），界面操作步骤见 <a href="19-theme-declarations.html">主题：声明 → 19.7 用主题管理器配置 Tooltip</a>；设计器自身的提示使用当前设计器主题（暗色 <code>layouts/designer_theme.json</code> / 明亮极光 <code>layouts/designer_theme_light.json</code>）中的同名 <code>label.tooltip</code> 规则，修改后通过 <span class="menu-path">视图 → 重新加载设计器主题</span> 生效（视图菜单可切换设计器主题）。最小配置示例：</p>
 
 <pre><code>{ "selector": "label.tooltip", "declarations": {
     "background": "#2D3440", "text-color": "#DCE5F2",
@@ -108,7 +108,9 @@
 
 <p>Shape 的属性行会按当前“图形类型”过滤：只生成该类型真正生效的字段（例如 radius 仅 round-rect、ring-width 仅 circle/ellipse、points 仅 polyline/polygon）。切换图形类型后属性行会自动重建，下拉框下方同时显示当前类型的生效属性提示。Shape 的 <code>clip</code>（默认 true）控制单图元/多图元是否裁剪到控件 rect；<code>clip=false</code> 保留旧溢出行为。Shape 还提供“多图元”分组：通过“＋ 添加图元”逐个添加图形，每个图元有独立的形状、矩形、颜色、线宽等字段控件；每个图元标题右侧提供“上移 / 下移 / 删除”。图元列表按 <strong>前 → 后</strong> 显示（最上面是前景、最下面是背景）：上移为前移一层，下移为后移一层。引擎按 <code>primitives</code> 数组顺序绘制（数组中靠后的图元覆盖靠前的），面板显示顺序与数组顺序相反。<code>primitives</code> 非空时替代顶层单图元绘制，属性面板同时隐藏顶层的图形类型/填充/描边/线宽/半径/环宽/点集等单图元字段，只保留“图元列表”；清空全部图元后自动恢复。详见 <a href="12-controls-media.html">媒体控件：Shape</a>。</p>
 
-<p>Button / CheckBox 的“内嵌文本”组由 schema 的 <code>x-embedded-control</code> 注解生成：展开后可编辑内嵌 caption Label 的 <code>alignment</code>、<code>line-height</code>、<code>line-spacing-ratio</code>、<code>shadow.blur</code>。caption、字体、颜色、阴影启用/偏移仍由当前控件自身的属性组负责；Button/CheckBox 无论独立放置还是作为槽控件，规则完全相同，槽控件也是独立控件、各槽互不影响，避免重复。引擎 CR20261127003 后，空 caption Button 通过 `GetPtr("caption-label")` 懒创建内嵌 Label，也可展开配置内嵌属性；内嵌组默认折叠，展开时才解析目标 Label 的字段。展开“内嵌文本”时面板会提示“字体/字号/文字色：用上方‘字体及阴影/背景色’组”；槽控件没有额外的槽专用限制：与独立 Button/CheckBox 相同，请用该控件自身的“字体及阴影/背景色”组，而不是在内嵌组中找字体行；外层 ListView/TreeView 不会写入槽控件字体。</p>
+<p>Button / CheckBox 的“内嵌文本”组由 schema 的 <code>x-embedded-control</code> 注解生成：展开后可编辑内嵌 caption Label 的 <code>alignment</code>、<code>line-height</code>、<code>line-spacing-ratio</code>、<code>shadow.blur</code>。caption、字体、颜色、阴影启用/偏移仍由当前控件自身的属性组负责；Button/CheckBox 无论独立放置还是作为槽控件，规则完全相同，槽控件也是独立控件、各槽互不影响，避免重复。引擎 CR20261127003 后，空 caption Button 通过 <code>GetPtr("caption-label")</code> 懒创建内嵌 Label，也可展开配置内嵌属性；内嵌组默认折叠，展开时才解析目标 Label 的字段。展开“内嵌文本”时面板会提示“字体/字号/文字色：用上方‘字体及阴影/背景色’组”；槽控件没有额外的槽专用限制：与独立 Button/CheckBox 相同，请用该控件自身的“字体及阴影/背景色”组，而不是在内嵌组中找字体行；外层 ListView/TreeView 不会写入槽控件字体。</p>
+
+<p>TreeView / ListView / TextArea / CodeEditor / ComboBox 的“内嵌滚动条”组同样由 <code>x-embedded-control</code> 注解生成，默认折叠；展开后可编辑受管内建滚动条：主条（<code>scroll-bar</code> / ComboBox 的 <code>list-scroll-bar</code>）包含 <code>thickness</code> 数值与 <code>track</code> / <code>thumb</code> / <code>thumb-hover</code> / <code>thumb-pressed</code> 四个颜色字段，横向滚动条 <code>h-scroll-bar</code> 只有四个颜色字段（无厚度）。字段标签以句柄名加点号显示（如 <code>scroll-bar.track</code>、<code>h-scroll-bar.thumb</code>），同一分组的多个部件共用一个“内嵌滚动条”分组标题；修改后即时写回控件的内嵌滚动条并持久化到宿主布局 JSON，重新打开工程后保持。旧版 TextArea/CodeEditor 顶层的 <code>scrollbar-thickness</code> 属性已移除，strict 校验会拒绝并提示改用内嵌 <code>scroll-bar.thickness</code>。组件部件目录不会列出仅服务宿主的 <code>part-scroll-bar</code> 类型。</p>
 
 <h2>10.6 多选编辑</h2>
 
@@ -135,7 +137,8 @@
 <h2>10.8 重置与滚动</h2>
 
 <ul>
-  <li>“重置默认值”只重置当前选中控件的属性，不是删除控件。</li>
+  <li>“重置默认值”只重置当前选中控件（或组件实例）的显式外观覆盖，不是删除控件：清除颜色/字体/阴影/圆角/内边距、控件专有独立色键（如进度条进度色、树/状态栏状态色、取色器弹出层/关闭色、窗体背景/标题色、Shape 多图元图元外观、宿主内嵌滚动条 <code>scroll-bar</code>/<code>h-scroll-bar</code>/<code>list-scroll-bar</code> 部件对象等）并恢复该类型设计默认值（如 Label 默认字号），保留控件 id、位置尺寸、子控件、内容文本、事件绑定和布局锚定。多选时重置全部选中项并保留多选；操作可撤销。</li>
+  <li>对组件实例，“重置默认值”会清空实例属性覆盖（<code>props</code> 与部件 <code>parts</code> 覆盖，回到组件声明的默认值/模板默认），组件模板中放置时的默认外观颜色在预览/导出时也会按项目主题剥离。</li>
   <li>属性条目较多时，面板内容区可滚动；滚动时不改变选择。</li>
   <li>面板宽度可以通过左侧分隔条调整。</li>
 </ul>
@@ -144,8 +147,8 @@
 
 <ol class="steps">
   <li>确认选中的是目标控件，而不是它的父容器。</li>
-  <li>查看该属性是否被项目主题规则覆盖；显式属性优先，但主题可能改变其他未显式设置的通道。</li>
-  <li>对组件实例，确认属性是实例 prop 还是模板内部控件的属性。</li>
+  <li>查看该属性是否被项目主题规则覆盖；显式属性优先于主题，可点击“重置默认值”清除显式外观覆盖（组件实例恢复声明默认值）后重新查看预览；注意 Label 默认字号 14、CheckBox 默认文字色重置后仍为设计态显式值，不随主题字号/文字色变化。</li>
+  <li>对组件实例，确认属性是实例 prop 还是模板内部控件的属性；实例属性覆盖会优先于模板与主题，重置默认值可清空实例覆盖。</li>
   <li>如果字段被禁用，通常表示该控件类型不支持此属性，或当前处于组件编辑/预览状态。</li>
 </ol>
 

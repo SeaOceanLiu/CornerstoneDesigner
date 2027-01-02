@@ -39,6 +39,7 @@ int main(int argc, char* argv[]) {
     // Release 为 GUI 子系统，无 Console：运行日志追加到 exe 同目录 designer.log。
     app.enableLogFile("CornerstoneDesigner release");
 #endif
+    app.setAutoModeHint(autoSeconds > 0);
     app.setStartupOptions(startupHidden, startupProgressStdio);
     app.setStartupProgressFile(startupProgressFile);
     app.setDetachConsoleAfterReady(detachConsoleAfterReady);

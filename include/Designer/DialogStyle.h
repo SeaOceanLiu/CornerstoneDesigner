@@ -1,13 +1,14 @@
 ﻿// DialogStyle.h
 // CornerstoneDesigner
 //
-// 设计器对话框/弹窗统一字体与按钮状态样式（与 layouts/designer_theme.json 一致）。
+// 设计器对话框/弹窗统一字体与按钮状态样式（与 current designer palette 一致）。
 
 #pragma once
 
 #include "Control.h"
 #include "PropertyNames.h"
 #include "UICornerstone.h"
+#include "Designer/DesignerPalette.h"
 
 namespace Designer::DialogStyle {
 
@@ -19,33 +20,56 @@ inline void styleLabel(Control c, int fontSize = kFontSize) {
     if (!c.IsValid()) return;
     c.SetString(PropertyNames::kFont, kFontName);
     c.SetInt(PropertyNames::kFontSize, fontSize);
+    c.SetColor(PropertyNames::kText, Palette::Text());
 }
 
 inline void styleInput(Control c, int fontSize = kFontSize) {
     if (!c.IsValid()) return;
     c.SetString(PropertyNames::kFont, kFontName);
     c.SetInt(PropertyNames::kFontSize, fontSize);
+    const std::string type = c.GetType();
+    if (type == "label") {   // 槽管理弹窗等统一字号列表会混入 Label：不得套输入框底色/边框
+        c.SetColor(PropertyNames::kText, Palette::Text());
+        return;
+    }
+    const UIColor text = Palette::Text();
+    if (type == "check-box") {
+        c.SetColor(PropertyNames::kText, text);
+        return;
+    }
+    if (type == "color-picker") {
+        // 取色器收起态由主题/引擎保持透明无框；此处仅同步文字色，避免显式底色/边框破坏约定
+        c.SetColor(PropertyNames::kText, text);
+        return;
+    }
+    const UIColor bg = Palette::FieldBg();
+    const UIColor line = Palette::Line();
+    const UIColor focus = Palette::Accent();
+    c.SetStateColor(PropertyNames::kBackground, UIStateColor{bg, bg, bg, bg});
+    c.SetStateColor(PropertyNames::kText, UIStateColor{text, text, text, text});
+    c.SetStateColor(PropertyNames::kBorder, UIStateColor{line, focus, focus, line});
+    c.SetBool(PropertyNames::kBorderVisible, true);
 }
 
 inline void styleButton(Control b, int fontSize = kFontSize) {
     if (!b.IsValid()) return;
     b.SetStateColor(PropertyNames::kBackground, UIStateColor{
-        UIColor{0x2D, 0x34, 0x40, 255},   // normal --ds-panel-alt
-        UIColor{0x4C, 0x8D, 0xFF, 255},   // hover --ds-accent
-        UIColor{0x3B, 0x73, 0xD1, 255},   // pressed --ds-accent-pressed
-        UIColor{0x2B, 0x30, 0x38, 255}    // disabled
+        Palette::DialogButtonBg(),        // normal
+        Palette::DialogButtonHover(),     // hover
+        Palette::DialogButtonPress(),     // pressed
+        Palette::DialogButtonDisBg()      // disabled
     });
     b.SetStateColor(PropertyNames::kBorder, UIStateColor{
-        UIColor{0x3C, 0x46, 0x55, 255},   // normal --ds-line
-        UIColor{0x6A, 0xA3, 0xFF, 255},   // hover --ds-accent-hover
-        UIColor{0x3B, 0x73, 0xD1, 255},
-        UIColor{0x34, 0x3B, 0x46, 255}
+        Palette::DialogButtonBorder(),
+        Palette::DialogButtonHoverBorder(),
+        Palette::DialogButtonPressBorder(),
+        Palette::DialogButtonDisBorder()
     });
     b.SetStateColor(PropertyNames::kText, UIStateColor{
-        UIColor{0xDC, 0xE5, 0xF2, 255},   // normal --ds-text
-        UIColor{0xFF, 0xFF, 0xFF, 255},
-        UIColor{0xFF, 0xFF, 0xFF, 255},
-        UIColor{0x9A, 0xA7, 0xB8, 255}    // disabled --ds-muted
+        Palette::DialogButtonText(),
+        Palette::DialogButtonHoverText(),
+        Palette::DialogButtonHoverText(),
+        Palette::DialogButtonDisText()
     });
     b.SetBool(PropertyNames::kBorderVisible, true);
     b.SetBool(PropertyNames::kTransparent, false);
@@ -56,8 +80,8 @@ inline void styleButton(Control b, int fontSize = kFontSize) {
 
 inline void styleDialogChrome(UICornerstone::UICornerstone* ui, Control dlg, int fontSize = kFontSize) {
     if (!dlg.IsValid()) return;
-    dlg.SetColor(PropertyNames::kBackground, UIColor{0x25, 0x2B, 0x35, 255});   // --ds-panel
-    dlg.SetColor(PropertyNames::kBorder, UIColor{0x3C, 0x46, 0x55, 255});       // --ds-line
+    dlg.SetColor(PropertyNames::kBackground, Palette::DialogBg());
+    dlg.SetColor(PropertyNames::kBorder, Palette::DialogBorder());
     dlg.SetBool(PropertyNames::kBorderVisible, true);
     if (!ui) return;
     if (void* h = dlg.GetPtr(PropertyNames::kConfirmButton)) {
